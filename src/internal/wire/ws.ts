@@ -558,7 +558,7 @@ export interface MlineEventBody {
 
 /** PUB.op.PUBLISH_TRACKS.req — 0x0301 보낼 트랙 발행 */
 export type PublishTracksReq =
-  | { readonly action?: "add" | "remove"; readonly join_id: string; readonly room_id: string; readonly tracks: PublishTrack[]; readonly twcc_extmap_id?: number; readonly rid_extmap_id?: number; readonly repair_rid_extmap_id?: number; readonly mid_extmap_id?: number; readonly audio_level_extmap_id?: number }
+  | { readonly action?: "add" | "remove"; readonly join_id: string; readonly room_id: string; readonly tracks: PublishTrack[]; readonly twcc_extmap_id?: number; readonly rid_extmap_id?: number; readonly repair_rid_extmap_id?: number; readonly mid_extmap_id?: number; readonly audio_level_extmap_id?: number; readonly dd_extmap_id?: number }
   | { readonly action: "remove"; readonly room_id: string; readonly join_id: string; readonly track_ids: string[] }
 
 /** PUB.op.PUBLISH_TRACKS.res — 0x0301 보낼 트랙 발행 */

@@ -403,6 +403,7 @@ export class PeerLink {
       else if (e.uri === 'urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id') ext['repair_rid_extmap_id'] = e.id
       else if (e.uri === 'urn:ietf:params:rtp-hdrext:sdes:mid') ext['mid_extmap_id'] = e.id
       else if (e.uri === 'urn:ietf:params:rtp-hdrext:ssrc-audio-level') ext['audio_level_extmap_id'] = e.id
+      else if (e.uri === 'https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension') ext['dd_extmap_id'] = e.id
     }
     return { track: t, ext }
   }
