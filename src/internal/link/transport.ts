@@ -24,6 +24,7 @@ export interface Encoding {
   readonly scaleResolutionDownBy?: number
   readonly maxBitrate?: number
   readonly maxFramerate?: number
+  readonly scalabilityMode?: string
 }
 
 /** 발행 자리 하나 — 트랜시버 풀의 한 칸(SDK:IMPL-SRC-BLOCKS 조립 = 형 staged) */

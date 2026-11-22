@@ -4,7 +4,7 @@ export const DEFAULTS = {
   micColdAfterMs: 30000,   // 무발화 뒤 `cold` 진입
   deviceAcquireTimeoutMs: 30000,   // `getUserMedia` 대기 상한(프롬프트 방치 포함)
   opusFmtpDefault: {"usedtx":1,"useinbandfec":1,"stereo":0},   // `1pc` 에서 `PeerLink` 단위로 굳는 opus `fmtp` 선호
-  simulcastLayers: [{"rid":"l","scaleResolutionDownBy":2,"maxBitrate":250000,"maxFramerate":15},{"rid":"h","scaleResolutionDownBy":1,"maxBitrate":1650000,"maxFramerate":30}],   // 카메라 시뮬캐스트 두 단 — `sendEncodings`(낮은 품질부터 `l` → `h`)
+  simulcastLayers: [{"rid":"l","scaleResolutionDownBy":4,"maxBitrate":160000,"maxFramerate":20,"scalabilityMode":"L1T3"},{"rid":"m","scaleResolutionDownBy":2,"maxBitrate":450000,"maxFramerate":20,"scalabilityMode":"L1T3"},{"rid":"h","scaleResolutionDownBy":1,"maxBitrate":1650000,"maxFramerate":30,"scalabilityMode":"L1T3"}],   // 카메라 시뮬캐스트 세 단 — `sendEncodings`(낮은 품질부터 `l` → `m` → `h` · 층마다 시간 층 셋)
   cameraCapture: {"width":1280,"height":720,"frameRate":30},   // 카메라 획득 제약 기본
   screenShare: {"simulcast":false,"contentHint":"detail","degradationPreference":"maintain-resolution","maxBitrate":1500000,"maxFramerate":15},   // 화면공유 발행 기본
   playoutDelayMs: null,   // 수신 지터 버퍼 목표
@@ -19,4 +19,5 @@ export const DEFAULTS = {
   wakeDetectMs: 2000,   // 깨어남 판정 문턱
   statsIntervalMs: 5000,   // `diagnostics.stats` 주기
   quality: {"excellent":{"lossPct":2,"rttMs":150},"good":{"lossPct":5,"rttMs":400}},   // 4단 문턱
+  adaptiveStream: {"tolerance":0.9,"shortSides":[180,360]},   // 타일 크기 문턱 — 엘리먼트의 짧은 변 쪽 길이(가로 영상은 높이 · 세로 영상은 폭 · 물리 픽셀 = CSS × DPR)
 } as const

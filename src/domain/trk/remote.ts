@@ -9,6 +9,7 @@ import { bugFault } from '../../platform/fault.js'
 import type { RoomCore } from '../room/core.js'
 import type { RoomTracks } from './tracks.js'
 import type { LayerTarget } from './sub.js'
+import { DEFAULTS } from '../gen/sdk_defaults.js'
 
 /** 받는 트랙의 정체만 — trackUnreachable 의 페이로드(핸들이 아니다) */
 export interface RemoteInfo {
@@ -31,8 +32,18 @@ export interface LayerAsk { spatial?: number; temporal?: number; paused?: boolea
 /** adaptiveStream — 보이는 트랙 200 · 안 보이는 트랙 1(SDK:IMPL-TRK-RECEIVE) */
 const PRIO_VISIBLE = 200
 const PRIO_HIDDEN = 1
-/** 작은 타일 문턱 — 물리 픽셀 폭 480 미만이면 가장 낮은 공간 단(정책:sdk.adaptiveStream) */
-const SMALL_TILE = 480
+/** 타일 크기 → 공간 단 — 엘리먼트(짧은 변 쪽 물리 픽셀 × 허용)를 덮는 가장 작은 단 · 문턱을 넘으면 최고 단(정책:sdk.adaptiveStream — 선례 LiveKit GetQualityForDimension) */
+export function tileLayer(phys: number, top: number): number {
+  const { tolerance, shortSides } = DEFAULTS.adaptiveStream
+  const want = phys * tolerance
+  const i = shortSides.findIndex((s) => want <= s)
+  return Math.min(i < 0 ? top : i, top)
+}
+
+/** 견줄 엘리먼트 길이 — 가로 영상은 높이 · 세로 영상은 폭(층의 짧은 변과 같은 축 · 선례 LiveKit GetQualityForDimension) · 영상 크기를 아직 모르면 가로로 본다 */
+export function shortSide(box: { width: number; height: number }, el?: { videoWidth?: number; videoHeight?: number }): number {
+  return (el?.videoHeight ?? 0) > (el?.videoWidth ?? 0) ? box.width : box.height
+}
 
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, Math.floor(v)))
 
@@ -65,7 +76,7 @@ export class RemoteCore {
   private readonly attached = new Set<HTMLMediaElement>()
   private io: IntersectionObserver | null = null
   private ro: ResizeObserver | null = null
-  private readonly seenAt = new Map<HTMLMediaElement, { visible: boolean; width: number }>()
+  private readonly seenAt = new Map<HTMLMediaElement, { visible: boolean; width: number; height: number }>()
   private readonly settle: Timer
   private lastLayer = ''
   private docWatched = false
@@ -228,18 +239,18 @@ export class RemoteCore {
   /** 가시성은 IntersectionObserver · 문서 visibilitychange, 크기는 ResizeObserver(SDK:IMPL-TRK-RECEIVE attach) */
   private observe(el: HTMLMediaElement): void {
     if (!this.io) this.io = intersectionObserver((es) => { for (const e of es) this.seen(e.target as HTMLMediaElement, { visible: e.isIntersecting }) })
-    if (!this.ro) this.ro = resizeObserver((es) => { for (const e of es) this.seen(e.target as HTMLMediaElement, { width: e.contentRect.width }) })
+    if (!this.ro) this.ro = resizeObserver((es) => { for (const e of es) this.seen(e.target as HTMLMediaElement, { width: e.contentRect.width, height: e.contentRect.height }) })
     this.io?.observe(el)
     this.ro?.observe(el)
     const doc = documentTarget()
     if (doc && !this.docWatched) { this.docWatched = true; doc.addEventListener('visibilitychange', this.docSeen) }
-    this.seenAt.set(el, { visible: true, width: el.clientWidth || 640 })
+    this.seenAt.set(el, { visible: true, width: el.clientWidth || 640, height: el.clientHeight || 360 })
     this.adapt()
   }
 
-  private seen(el: HTMLMediaElement, v: { visible?: boolean; width?: number }): void {
-    const cur = this.seenAt.get(el) ?? { visible: true, width: 640 }
-    this.seenAt.set(el, { visible: v.visible ?? cur.visible, width: v.width ?? cur.width })
+  private seen(el: HTMLMediaElement, v: { visible?: boolean; width?: number; height?: number }): void {
+    const cur = this.seenAt.get(el) ?? { visible: true, width: 640, height: 360 }
+    this.seenAt.set(el, { visible: v.visible ?? cur.visible, width: v.width ?? cur.width, height: v.height ?? cur.height })
     this.adapt()
   }
 
@@ -250,12 +261,12 @@ export class RemoteCore {
       const doc = documentTarget()
       const hiddenDoc = doc ? doc.visibilityState === 'hidden' : false
       let any = false
-      let maxW = 0
-      for (const v of this.seenAt.values()) if (v.visible) { any = true; maxW = Math.max(maxW, v.width) }
+      let need = 0
+      for (const [el, v] of this.seenAt) if (v.visible) { any = true; need = Math.max(need, shortSide(v, el as HTMLVideoElement)) }
       const shown = any && !hiddenDoc
       const L = /^L(\d+)/.exec(this.scalability ?? '')
       const v: LayerAsk = { paused: !shown, priority: shown ? PRIO_VISIBLE : PRIO_HIDDEN }
-      if (L) v.spatial = maxW * pixelRatio() < SMALL_TILE ? 0 : Number(L[1]) - 1
+      if (L) v.spatial = tileLayer(need * pixelRatio(), Number(L[1]) - 1)
       const key = JSON.stringify(v)
       if (key === this.lastLayer) return
       this.lastLayer = key

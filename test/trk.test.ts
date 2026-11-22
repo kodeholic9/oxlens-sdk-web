@@ -571,3 +571,31 @@ test('K-sym-IMPL-TRK-RECEIVE-1 — 다방 지령대: 받는 트랙마다 roomId 
   }
   await r.c.close()
 })
+
+test('SD-API-REMOTE-TRACK-SET-LAYER — adaptiveStream 타일 크기 → 공간 단(짧은 변 쪽 길이 · 엘리먼트를 덮는 가장 작은 단 · 허용 0.9 · 정책:sdk.adaptiveStream · context 20261122a S4)', async () => {
+  const { tileLayer, shortSide } = await import('../src/domain/trk/remote.js')
+  assert.equal(tileLayer(150, 2), 0, '물리 길이 150 → l(짧은 변 180)')
+  assert.equal(tileLayer(200, 2), 0, '200 × 0.9 = 180 ≤ 180 → l')
+  assert.equal(tileLayer(201, 2), 1, '201 × 0.9 = 180.9 > 180 → m')
+  assert.equal(tileLayer(400, 2), 1, '400 × 0.9 = 360 → m')
+  assert.equal(tileLayer(401, 2), 2, '401 × 0.9 > 360 → h')
+  assert.equal(tileLayer(2000, 2), 2, '큰 타일 → 최고 단')
+  assert.equal(tileLayer(300, 1), 1, 'scalability 가 L2 면 최고 단 1 로 자른다')
+  assert.equal(tileLayer(2000, 0), 0, 'L1 이면 0')
+  assert.equal(shortSide({ width: 640, height: 360 }, { videoWidth: 1280, videoHeight: 720 }), 360, '가로 영상은 엘리먼트 높이로 견준다')
+  assert.equal(shortSide({ width: 300, height: 600 }, { videoWidth: 720, videoHeight: 1280 }), 300, '세로 영상은 엘리먼트 폭으로 견준다')
+  assert.equal(shortSide({ width: 300, height: 600 }), 600, '영상 크기를 모르면 가로로 본다')
+})
+
+test('PL-SDK-SIMULCAST-LAYERS — 캡처 긴 변으로 층 수 · 축소를 고른다(≥ 960 셋 · ≥ 480 맨 아래와 맨 위 · 그 밖 맨 위 · 아래 층 목표 크기 유지 · context 20261122a S4 Fable 검토)', async () => {
+  const { fitLayers } = await import('../src/domain/pub/local.js')
+  const L = [{ rid: 'l', scaleResolutionDownBy: 4 }, { rid: 'm', scaleResolutionDownBy: 2 }, { rid: 'h', scaleResolutionDownBy: 1 }]
+  const at = (long: number) => fitLayers(L, long, 1280).map((x) => `${x.rid}:${x.scaleResolutionDownBy}`)
+  assert.deepEqual(at(1280), ['l:4', 'm:2', 'h:1'], '기준 캡처는 그대로')
+  assert.deepEqual(at(1920), ['l:6', 'm:3', 'h:1'], '큰 캡처는 l 320 · m 640 폭을 지킨다')
+  assert.deepEqual(at(960), ['l:3', 'm:1.5', 'h:1'], '960 → 셋(libwebrtc 960×540 은 셋)')
+  assert.deepEqual(at(640), ['l:2', 'h:1'], '640×480 웹캠 → l(320) · h(원본) 둘 — 셋을 주면 libwebrtc 가 원본 층을 자른다')
+  assert.deepEqual(at(480), ['l:1.5', 'h:1'], '480 → 둘')
+  assert.deepEqual(at(320), ['h:1'], '작은 캡처는 원본 하나')
+  assert.deepEqual(at(0), ['l:4', 'm:2', 'h:1'], '크기를 모르면 그대로')
+})

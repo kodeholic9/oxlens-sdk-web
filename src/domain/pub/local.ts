@@ -11,6 +11,7 @@ import { Fault, fromFailure, stateFault, closedFault, negotiationFault } from '.
 import { capture } from '../../platform/env.js'
 import { Timer, sleep } from '../../platform/clock.js'
 import type { Layer } from '../defaults.js'
+import { DEFAULTS } from '../gen/sdk_defaults.js'
 import type { LinkCore } from '../link/core.js'
 import type { MediaRegistry, PubRoom } from './registry.js'
 
@@ -75,6 +76,16 @@ interface Waiter { resolve: () => void; reject: (f: Fault) => void }
 
 const PRESET: Record<'telephone' | 'speech' | 'music', number> = { telephone: 12000, speech: 24000, music: 48000 }
 const H264_FMTP = 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f'
+
+/** 캡처 긴 변으로 시뮬캐스트 층을 고른다(정책:sdk.simulcastLayers — 선례 LiveKit publishUtils · libwebrtc 해상도별 층 수 표): 긴 변 ≥ 960 셋 이상 그대로 · ≥ 480 맨 아래와 맨 위 · 그 밖은 맨 위 하나.
+ *  축소 값은 기준 폭(ref)에서의 값이라 아래 층은 목표 크기(ref ÷ 축소)를 지키도록 다시 셈한다 · 맨 위(원본)는 늘 남는다 · 크기를 모르면 그대로 */
+export function fitLayers(ls: readonly Layer[], long: number, ref: number): Layer[] {
+  if (!(long > 0) || !(ref > 0) || ls.length < 2) return [...ls]
+  const top = ls[ls.length - 1]!
+  const below = ls.slice(0, -1)
+  const keep = long >= 960 ? below : long >= 480 ? below.slice(0, 1) : []
+  return [...keep.map((l) => ({ ...l, scaleResolutionDownBy: Math.max(1, long / (ref / (l.scaleResolutionDownBy ?? 1))) })), top]
+}
 
 /** 권한 비트 사상(연:RULE-ROOM-PERMISSION-MAP) — kind 가 아니라 source 로 가른다(카메라 · 화면은 둘 다 video) */
 export function bitOf(kind: 'audio' | 'video', source: Source): 'publish_audio' | 'publish_video' | 'publish_screen' {
@@ -397,7 +408,9 @@ export class LocalCore {
   /** 시뮬캐스트 레이어 — sendEncodings 는 낮은 품질부터(축소 큰 것 → 원본 · 같으면 비트레이트 낮은 것부터 — SDK:RULE-SRC-PROFILE · 연:RULE-LINK-SDP-PUB-MLINE) · 앱이 준 순서가 달라도 맞춘다 */
   private layers(): readonly Layer[] {
     const ls = this.opts.encoding?.layers ?? this.media.cfg.simulcastLayers
-    return [...ls].sort((a, b) => (b.scaleResolutionDownBy ?? 1) - (a.scaleResolutionDownBy ?? 1) || (a.maxBitrate ?? 0) - (b.maxBitrate ?? 0))
+    const sorted = [...ls].sort((a, b) => (b.scaleResolutionDownBy ?? 1) - (a.scaleResolutionDownBy ?? 1) || (a.maxBitrate ?? 0) - (b.maxBitrate ?? 0))
+    const s = this.track.getSettings?.() ?? {}
+    return fitLayers(sorted, Math.max(s.width ?? 0, s.height ?? 0), DEFAULTS.cameraCapture.width)
   }
 
   /** opus answer fmtp — 방 고정값 하나 · 트랙별 dtx · fec · stereo 는 wire 에 닿지 않는다(로그 — SDK:RULE-SRC-PROFILE 증상) */
@@ -446,6 +459,7 @@ export class LocalCore {
         if (l.maxBitrate !== undefined) enc.maxBitrate = l.maxBitrate
         if (l.maxFramerate !== undefined) enc.maxFramerate = l.maxFramerate
         if (l.scaleResolutionDownBy !== undefined) enc.scaleResolutionDownBy = l.scaleResolutionDownBy
+        if (l.scalabilityMode !== undefined) (enc as RTCRtpEncodingParameters & { scalabilityMode?: string }).scalabilityMode = l.scalabilityMode
       }
     } else if (this.source === 'screen') {
       const s = this.media.cfg.screenShare
@@ -459,7 +473,15 @@ export class LocalCore {
       if (e.maxFramerate !== undefined) p.encodings[0]!.maxFramerate = e.maxFramerate
     }
     if (cap) for (const enc of p.encodings) if (enc.maxBitrate === undefined || enc.maxBitrate > cap) enc.maxBitrate = cap
-    try { await sender.setParameters(p) } catch (err) { this.media.log.warn('setParameters 실패', { err: String(err) }) }
+    try {
+      await sender.setParameters(p)
+    } catch (err) {
+      const sm = p.encodings.filter((x) => (x as { scalabilityMode?: string }).scalabilityMode !== undefined)
+      if (!sm.length) { this.media.log.warn('setParameters 실패', { err: String(err) }); return }
+      for (const x of sm) delete (x as { scalabilityMode?: string }).scalabilityMode
+      this.media.log.warn('setParameters 가 scalabilityMode 를 거부 — 그 칸만 빼고 다시 싣는다(엔진이 시간 층을 지원하지 않음)', { err: String(err) })
+      try { await sender.setParameters(p) } catch (e2) { this.media.log.warn('setParameters 실패', { err: String(e2) }) }
+    }
   }
 
   /** 게이트 열기(효과 track.attach) — 보관한 source 를 sender 에 한 번 · cold 면 데우기 먼저 · 반이중이면 발언권에 RTP 송출 사실(연:FLR.C.PERM.rtp_tx) */

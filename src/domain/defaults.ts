@@ -8,6 +8,7 @@ export interface Layer {
   readonly scaleResolutionDownBy?: number
   readonly maxBitrate?: number
   readonly maxFramerate?: number
+  readonly scalabilityMode?: string
 }
 
 export interface ScreenShareDefaults {
