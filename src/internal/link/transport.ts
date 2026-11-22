@@ -2,7 +2,7 @@
 // spec: v1.2 @d626fda · SDK:IMPL-MOD-TABLE internal/transport · PeerLink · SDK:RULE-MOD-AREA-MIRROR internal/link · SDK:RULE-LINK-LAYERS 2pc 합성 · 연:RULE-LINK-SDP-RENEGOTIATE · 연:RULE-LINK-SDP-1PC-PROC · 연:RULE-LINK-SDP-DC-OPENER · 연:RULE-LINK-SDP-COMMON 재시작 조립 · model: claude-opus-5-5
 import type { ServerConfig, MlineEntry, ExtMap, PublishTrack } from '../wire/ws.js'
 import * as Sdp from './sdp.js'
-import { createPeerConnection, udpCandidateOn, tcpCandidateOn } from '../../platform/webrtc.js'
+import { createPeerConnection, udpCandidateOn, tcpCandidateOn, enableDependencyDescriptor } from '../../platform/webrtc.js'
 import { negotiationFault, type Fault } from '../../platform/fault.js'
 import { Queue } from '../../platform/queue.js'
 import { wall } from '../../platform/clock.js'
@@ -171,7 +171,7 @@ export class PeerLink {
   first1pc(): Promise<NumberTags> {
     return this.queued(async () => {
       this.pub.addTransceiver('audio', { direction: 'inactive' })
-      this.pub.addTransceiver('video', { direction: 'inactive' })
+      enableDependencyDescriptor(this.pub.addTransceiver('video', { direction: 'inactive' }))
       const offer = await this.pub.createOffer()
       await this.pub.setLocalDescription(offer)
       const tags = Sdp.numberTags(offer.sdp ?? '')
@@ -249,6 +249,7 @@ export class PeerLink {
       const init: RTCRtpTransceiverInit = { direction: 'sendonly' }
       if (simulcast) init.sendEncodings = encodings.map((e) => ({ ...e }))
       slot.transceiver = this.pub.addTransceiver(kind, init)
+      if (kind === 'video') enableDependencyDescriptor(slot.transceiver)
     } else {
       slot.mid = this.freeMid()
       this.book.push({ t: 'send', slot })

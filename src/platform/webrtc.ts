@@ -42,6 +42,22 @@ export function setPlayoutDelay(receiver: RTCRtpReceiver, ms: number | null): bo
   return false
 }
 
+const DD_URI = 'https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension'
+
+/** 발행 video 트랜시버가 dependency-descriptor 를 협상하게 켠다 — Chrome 은 기본이 stopped 라 offer 에 싣지 않는다(실측 Chrome 153 · H264 시간 층은 DD 로만 서버에 닿는다 — 연:PUB.op.PUBLISH_TRACKS dd_extmap_id) · 표준 RTP Header Extension Control · API 가 없거나 거부하면 그대로(시간 층만 못 고른다) */
+export function enableDependencyDescriptor(tr: RTCRtpTransceiver): boolean {
+  const t = tr as RTCRtpTransceiver & { getHeaderExtensionsToNegotiate?: () => { uri: string; direction: string }[]; setHeaderExtensionsToNegotiate?: (x: { uri: string; direction: string }[]) => void }
+  if (!t.getHeaderExtensionsToNegotiate || !t.setHeaderExtensionsToNegotiate) return false
+  try {
+    const list = t.getHeaderExtensionsToNegotiate()
+    if (!list.some((e) => e.uri === DD_URI && e.direction === 'stopped')) return list.some((e) => e.uri === DD_URI)
+    t.setHeaderExtensionsToNegotiate(list.map((e) => (e.uri === DD_URI ? { ...e, direction: 'sendrecv' } : e)))
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** 트랙 하나를 엘리먼트에 붙일 스트림 — 수신 트랙 장착 · 수신 오디오 재생(SDK:IMPL-SRC-BLOCKS Playback) */
 export function streamOf(t: MediaStreamTrack): MediaStream {
   return new MediaStream([t])
