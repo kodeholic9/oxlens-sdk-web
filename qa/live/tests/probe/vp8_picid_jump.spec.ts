@@ -58,19 +58,19 @@ async function measure(defaultBrowser: Browser, codec: 'VP8' | 'H264', legacyOff
     const tid = (await video(sub))!.id
     await wait(3_000)
     const hWidth = byRid(await pub.call<Enc[]>('encodings')).h!.frameWidth ?? 0
-    await sub.call('setLayer', tid, { spatial: 1 })
+    await sub.call('setLayer', tid, { spatial: 2 })
     await expect.poll(async () => (await video(sub))?.frameWidth ?? 0, { timeout: 30_000, intervals: [250], message: `${label} 첫 h` }).toBe(hWidth)
     await wait(2_000)
 
     const rows: string[] = []
     let a = (await video(sub))!
-    for (const [step, spatial] of [['→l', 0], ['→h', 1], ['→l', 0], ['→h', 1]] as const) {
+    for (const [step, spatial] of [['→l', 0], ['→h', 2], ['→l', 0], ['→h', 2]] as const) {
       await sub.call('setLayer', tid, { spatial })
       await wait(6_000)
       const b = (await video(sub))!
       const d = (k: keyof In) => ((b[k] as number | null) ?? 0) - ((a[k] as number | null) ?? 0)
-      const widthOk = spatial === 1 ? b.frameWidth === hWidth : (b.frameWidth ?? 0) < hWidth
-      rows.push(`  [picid] ${label.padEnd(12)} ${step} 폭 ${a.frameWidth}→${b.frameWidth}(목표 ${spatial === 1 ? hWidth : `<${hWidth}`} ${widthOk ? '도달' : '★미도달'}) · 6초 디코딩 Δ${d('framesDecoded')} · 키프레임 Δ${d('keyFramesDecoded')} · PLI Δ${d('pliCount')} · 얼어붙음 Δ${d('freezeCount')}`)
+      const widthOk = spatial === 2 ? b.frameWidth === hWidth : (b.frameWidth ?? 0) < hWidth
+      rows.push(`  [picid] ${label.padEnd(12)} ${step} 폭 ${a.frameWidth}→${b.frameWidth}(목표 ${spatial === 2 ? hWidth : `<${hWidth}`} ${widthOk ? '도달' : '★미도달'}) · 6초 디코딩 Δ${d('framesDecoded')} · 키프레임 Δ${d('keyFramesDecoded')} · PLI Δ${d('pliCount')} · 얼어붙음 Δ${d('freezeCount')}`)
       a = b
     }
     process.stdout.write(`\n${rows.join('\n')}\n`)
@@ -105,20 +105,20 @@ async function measurePair(defaultBrowser: Browser, round: number): Promise<void
     await wait(3_000)
     const hWidth = byRid(await pub.call<Enc[]>('encodings')).h!.frameWidth ?? 0
     const tids = { default: (await video(subs.default))!.id, off: (await video(subs.off))!.id }
-    await Promise.all(Object.entries(subs).map(([k, s]) => s.call('setLayer', tids[k as 'default' | 'off'], { spatial: 1 })))
+    await Promise.all(Object.entries(subs).map(([k, s]) => s.call('setLayer', tids[k as 'default' | 'off'], { spatial: 2 })))
     for (const [k, s] of Object.entries(subs)) {
       await expect.poll(async () => (await video(s))?.frameWidth ?? 0, { timeout: 30_000, intervals: [250], message: `짝${round} ${k} 첫 h` }).toBe(hWidth)
     }
     await wait(2_000)
     const rows: string[] = []
     let a = { default: (await video(subs.default))!, off: (await video(subs.off))! }
-    for (const [step, spatial] of [['→l', 0], ['→h', 1], ['→l', 0], ['→h', 1]] as const) {
+    for (const [step, spatial] of [['→l', 0], ['→h', 2], ['→l', 0], ['→h', 2]] as const) {
       await Promise.all(Object.entries(subs).map(([k, s]) => s.call('setLayer', tids[k as 'default' | 'off'], { spatial })))
       await wait(6_000)
       const b = { default: (await video(subs.default))!, off: (await video(subs.off))! }
       for (const k of ['default', 'off'] as const) {
         const d = (f: keyof In) => ((b[k][f] as number | null) ?? 0) - ((a[k][f] as number | null) ?? 0)
-        const widthOk = spatial === 1 ? b[k].frameWidth === hWidth : (b[k].frameWidth ?? 0) < hWidth
+        const widthOk = spatial === 2 ? b[k].frameWidth === hWidth : (b[k].frameWidth ?? 0) < hWidth
         rows.push(`  [picid] 짝${round} ${k.padEnd(7)} ${step} 폭 ${a[k].frameWidth}→${b[k].frameWidth}(${widthOk ? '도달' : '★미도달'}) · 6초 디코딩 Δ${d('framesDecoded')} · 키프레임 Δ${d('keyFramesDecoded')} · PLI Δ${d('pliCount')} · 얼어붙음 Δ${d('freezeCount')}`)
       }
       a = b

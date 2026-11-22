@@ -48,7 +48,7 @@ test('SIM-LAYER-01 기본 형상에서 h 층이 흐르고 층을 바꿔도 디�
   //   추정 300 kbps 에서 시작해 clean 유지 + backoff 15s 뒤 승격하므로 첫 h 는 그 뒤다(20261031 실측 14.4초 — 그동안 h 에 PLI 0 이 맞다).
   //   ★상한에 묶이면 승격이 영영 안 온다(발행자 h 가 서지 않으므로) — 30초 안에 서야 한다.
   expect(hWidth, 'h 층 인코딩 폭을 못 읽었다 · 판정 불가').toBeTruthy()
-  await sub.call('setLayer', tid, { spatial: 1 })
+  await sub.call('setLayer', tid, { spatial: 2 })
   const t0 = Date.now()
   await expect.poll(async () => (await video(sub))?.frameWidth ?? 0, { timeout: 30_000, intervals: [250], message: '구독자에게 h 층이 30초 안에 안 선다' }).toBe(hWidth)
   process.stdout.write(`\n  [sim_layer] 첫 h(자동 층 승격 포함) ${Date.now() - t0}ms\n`)
@@ -56,10 +56,10 @@ test('SIM-LAYER-01 기본 형상에서 h 층이 흐르고 층을 바꿔도 디�
   // ③ 그 뒤 수동 전환은 키프레임에서 바로 선다 — 길어야 스로틀 창 + 인코딩 지연(정:IMPL-SIM-SWITCH ④ · h 스로틀 1초 + 여유 → 3초) ·
   //   디코딩이 이어지고 새 층의 키프레임이 온다(target 층 키프레임 도착 = 전환 확정).
   let a = (await video(sub))!
-  for (const [step, spatial] of [['→l', 0], ['→h', 1], ['→l', 0], ['→h', 1]] as const) {
+  for (const [step, spatial] of [['→l', 0], ['→h', 2], ['→l', 0], ['→h', 2]] as const) {
     await sub.call('setLayer', tid, { spatial })
     const s0 = Date.now()
-    await expect.poll(async () => { const w = (await video(sub))?.frameWidth ?? 0; return spatial === 1 ? w === hWidth : w < (hWidth ?? 0) },
+    await expect.poll(async () => { const w = (await video(sub))?.frameWidth ?? 0; return spatial === 2 ? w === hWidth : w < (hWidth ?? 0) },
       { timeout: 15_000, intervals: [250], message: `${step} 수신 폭이 그 층으로 안 바뀐다` }).toBe(true)
     const took = Date.now() - s0
     process.stdout.write(`\n  [sim_layer] ${step} 폭 바뀜까지 ${took}ms\n`)
@@ -72,7 +72,7 @@ test('SIM-LAYER-01 기본 형상에서 h 층이 흐르고 층을 바꿔도 디�
     expect(dDec, `${step} 뒤 3초 동안 디코딩 ${dDec}프레임 — 층 전환에서 멎었다`).toBeGreaterThan(20)
     expect(dKey, `${step} 뒤 새 층의 키프레임이 안 왔다(정:IMPL-SIM-SWITCH)`).toBeGreaterThanOrEqual(1)
     if (hWidth) {
-      if (spatial === 1) expect(b.frameWidth, `${step} 뒤 수신 폭이 h 층 폭이 아니다`).toBe(hWidth)
+      if (spatial === 2) expect(b.frameWidth, `${step} 뒤 수신 폭이 h 층 폭이 아니다`).toBe(hWidth)
       else expect(b.frameWidth ?? 0, `${step} 뒤 수신 폭이 h 층보다 작지 않다`).toBeLessThan(hWidth)
     }
     a = b
