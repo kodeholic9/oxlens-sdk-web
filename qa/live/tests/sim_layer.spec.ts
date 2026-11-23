@@ -1,8 +1,8 @@
 // author: kodeholic (powered by Claude)
 // ★3층의 몫 — 실 인코더의 시뮬캐스트 h 층이 기본 형상(SDK 층 기본값 · 서버 업링크 상한 정책 기본값)에서 실제로 흐르고,
 //   층을 바꿔도 실 디코더가 멎지 않는가. 2층 봇은 인코더가 없어 상한에 묶인 h 를 못 본다(봇은 정해진 만큼 보낸다).
-//   20261028 3층 실측 — 업링크 상한(정책 media.max_bitrate_bps)이 800,000 이면 발행자 송신 추정이 거기 묶여 h 가 20초에 6프레임이었다
-//   (그때 층 합 1,900,000 보다 작다) → 결재로 기본 상향 · 교차 규칙 `bitrate-layers`(대장 C-111 · 지금 기본 2,500,000 ≥ 세 층 합 2,260,000 — 20261122a S4).
+//   20261028 3층 실측 — 업링크 상한(그때 정책 media.max_bitrate_bps · 20261123 부터 정책 media.ingress_remb_max_bps)이 800,000 이면 발행자 송신 추정이 거기 묶여 h 가 20초에 6프레임이었다
+//   (그때 층 합 1,900,000 보다 작다) → 결재로 기본 상향 · 교차 규칙 `bitrate-layers`(대장 C-111 · 지금 REMB 상한 기본 5,000,000 ≥ 세 층 합 2,260,000 — 20261122a S4 · 20261119c).
 import { test } from '@playwright/test'
 import { Participant, Scope, ensureRoom, expect } from '../fixtures/scope.js'
 
@@ -41,7 +41,7 @@ test('SIM-LAYER-01 기본 형상에서 h 층이 흐르고 층을 바꿔도 디�
   await wait(4_000)
   const e1 = byRid(await pub.call<Enc[]>('encodings'))
   const dh = (e1.h!.framesEncoded ?? 0) - (e0.h!.framesEncoded ?? 0)
-  expect(dh, `기본 형상에서 h 층이 4초에 ${dh}프레임 — 업링크 상한에 묶였다(정책 media.max_bitrate_bps 가 층 합보다 작다 · 대장 C-111)`).toBeGreaterThan(40)
+  expect(dh, `기본 형상에서 h 층이 4초에 ${dh}프레임 — 업링크 상한에 묶였다(정책 media.ingress_remb_max_bps 가 층 합보다 작다 · 대장 C-111)`).toBeGreaterThan(40)
   const hWidth = e1.h!.frameWidth ?? null
 
   // ② 구독자에게도 h 가 선다 — 실효 층 = 수동 상한과 자동 판단의 min(정:RULE-SIM-TICK). 자동 층(이 서버 형상 정책 `auto_layer = v2`)은

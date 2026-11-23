@@ -59,7 +59,7 @@ async function measure(browser: import('@playwright/test').Browser, perLayer: bo
   await perLayerPli(pubCtx, perLayer)
   const subCtx = await browser.newContext()
   await ensureRoom(room)
-  // ★두 층이 다 흘러야 잴 수 있다 — 서버 REMB 상한(정책 media.max_bitrate_bps 기본 800k)이 업링크 전체를 묶어 기본 h(1.65M)는 서지 않는다(20261028 실측 · 별도 규격 결함 후보).
+  // ★두 층이 다 흘러야 잴 수 있다 — 서버 REMB 상한(그때 정책 media.max_bitrate_bps 기본 800k · 지금은 정책 media.ingress_remb_max_bps 기본 5,000,000)이 업링크 전체를 묶어 기본 h(1.65M)는 서지 않았다(20261028 실측).
   //   이 실측만 층 비트레이트를 그 안으로 낮춘다(층별 키프레임 동작은 비트레이트와 무관하다).
   const pub = await S.open(pubCtx, { userId: S.user(perLayer ? 'PON' : 'POFF'), publishDefaults: { simulcastLayers: LAYERS } })
   await pub.call('join', room, 'talk')
