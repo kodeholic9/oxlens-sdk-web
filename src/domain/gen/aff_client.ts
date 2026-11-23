@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/aff/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 15ca70664a2b0513 · 영역 AFF 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 ef87069f6280c8ed · 영역 AFF 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
@@ -132,13 +132,13 @@ export function joinSelect(s: St, r: string): Step | null {
 /** 입장 응답의 affiliation — 입장이 곁들여 바꾼 발행 방(RULE-AFF-CAUSE-USER · cause 없음) · r = 그 입장의 방 · sel = 그 입장 요청이 select:true 였다(응답은 pid 로 제 요청과 짝지어진다 — RULE-TRN-ONE-REPLY) · p = 그 응답이 말한 발행 방(그 서버의 방 하나 또는 없음 — 부분 목록) · onPub = 지금 발행 방이 그 응답을 낸 서버의 방 · 읽는 것: pIn = ROOM.rs */
 export function implicit(s: St, r: string, sel: boolean, p: string, onPub: boolean, pIn: boolean): Step {
   if (s.back !== 'NONE' && s.back === r && p === r) {
-    return done(s, { ...s, pub: p, back: 'NONE' }, 'AFF.C.any.implicit_back_held', [], [], [{ fx: 'floor.pub_select', to: 'FLR', at: 'room' }], [])
+    return done(s, { ...s, pub: p, back: 'NONE' }, 'AFF.C.any.implicit_back_held', [], ['app.affiliation'], [{ fx: 'floor.pub_select', to: 'FLR', at: 'room' }], [])
   }
   if (s.back !== 'NONE' && s.back === r && s.wait === 'NONE') {
     return done(s, { ...s, back: 'NONE', wait: 'SELECT', want: r }, 'AFF.C.any.implicit_back', [{ ws: 'AFFILIATION', part: 'req', pub_select: r }], [], [], [])
   }
   if (s.back !== 'NONE' && s.back === r) {
-    return done(s, { ...s, back: 'NONE' }, 'AFF.C.any.implicit_back_busy', [], ['app.affiliation'], [], [])
+    return done(s, { ...s, back: 'NONE' }, 'AFF.C.any.implicit_back_busy', [], [], [], [])
   }
   if (sel && s.wait === 'JOIN' && s.want === r && p === r) {
     return done(s, { ...s, pub: p, wait: 'NONE', want: 'NONE' }, 'AFF.C.any.implicit_joined', [], ['app.affiliation'], [{ fx: 'floor.pub_select', to: 'FLR', at: 'room' }], [])
@@ -167,7 +167,7 @@ export function left(s: St, r: string): Step {
     return done(s, { ...s, pub: 'NONE', from: s.from === r ? 'NONE' : s.from }, 'AFF.C.any.left', [], ['app.affiliation'], [], [])
   }
   if (s.back !== 'NONE' && s.back === r) {
-    return done(s, { ...s, back: 'NONE' }, 'AFF.C.any.left_back', [], ['app.affiliation'], [], [])
+    return done(s, { ...s, back: 'NONE' }, 'AFF.C.any.left_back', [], [], [], [])
   }
   if (s.from !== 'NONE' && s.from === r) {
     return done(s, { ...s, from: 'NONE' }, 'AFF.C.any.left_from', [], [], [], [])
@@ -184,7 +184,7 @@ export function left(s: St, r: string): Step {
 /** 재구축이 방 r 을 내렸다 — 다시 들어간다(RULE-LINK-RECOVERY-REBUILD · RULE-SES-REBUILD) · 떠남과 달리 발행 방은 다시 들어간 뒤 되찾는다 */
 export function down(s: St, r: string): Step {
   if (s.pub !== 'NONE' && s.pub === r) {
-    return done(s, { ...s, pub: 'NONE', back: r }, 'AFF.C.any.down', [], [], [], [])
+    return done(s, { ...s, pub: 'NONE', back: r }, 'AFF.C.any.down', [], ['app.affiliation'], [], [])
   }
   if (s.wait === 'JOIN' && s.want === r) {
     return done(s, { ...s, wait: 'NONE', want: 'NONE', back: r }, 'AFF.C.any.down_join', [], [], [], [])
@@ -198,7 +198,7 @@ export function down(s: St, r: string): Step {
 /** 방 r 입장이 실패했다(응답이 실패 · 응답의 pc_mode 불일치로 되돌림) — select:true 입장이 건 기다림이면 푼다(소속 요청의 실패 응답이 AFF.C.any.fail 로 푸는 것과 같은 꼴) */
 export function joinFailed(s: St, r: string): Step {
   if (s.back !== 'NONE' && s.back === r) {
-    return done(s, { ...s, back: 'NONE' }, 'AFF.C.any.join_failed_back', [], ['app.affiliation'], [], [])
+    return done(s, { ...s, back: 'NONE' }, 'AFF.C.any.join_failed_back', [], [], [], [])
   }
   if (s.wait === 'JOIN' && s.want === r) {
     return done(s, { ...s, wait: 'NONE', want: 'NONE' }, 'AFF.C.any.join_failed', [], ['app.aff_failed'], [], [])

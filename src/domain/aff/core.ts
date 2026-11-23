@@ -39,8 +39,8 @@ export class AffCore {
 
   constructor(private readonly rooms: RoomTable, private readonly log: Logger) {}
 
-  /** 지금 발언 방 — 재구축이 내린 방을 되찾는 동안(위 상태 back)은 그 방을 그대로 보인다(SDK:IMPL-AFF-SPEAKING-ROOM 입구 down) */
-  get speakingRoom(): string | null { return this.st.pub !== NONE ? this.st.pub : this.st.back !== NONE ? this.st.back : null }
+  /** 지금 발언 방 — 늘 실제 발행 방이다 · 재구축이 내린 방을 되찾는 동안은 null(SDK:IMPL-AFF-SPEAKING-ROOM 입구 down · 연:PROP-AFF-APP-VIEW) */
+  get speakingRoom(): string | null { return this.st.pub !== NONE ? this.st.pub : null }
 
   // ── 앱 조작 ──────────────────────────────────────────────────────────
 

@@ -316,7 +316,22 @@ test('SD-ENTRY-AFF-LEFT — 듣던 방 떠남(위 이음매 aff.leave)이 ENTRY.
   } finally { spy.restore() }
 })
 
-test('SD-ENTRY-AFF-DOWN — 재구축이 방을 내림(위 이음매 aff.down)이 ENTRY.down 하나 · 발언 방이었으면 앱 이벤트 0 · speakingRoom 그대로 · 다시 들어간 뒤 pub_select 하나', async () => {
+/** 재구축으로 발언 방 r1 을 내리고 다시 들어가 AFFILIATION{pub_select} 이 나가기까지 — SD-ENTRY-AFF-DOWN 공용 */
+async function downAndRejoin(r: Rig, seen: (string | null)[]): Promise<void> {
+  await enter(r, 'r1', { mode: 'talk', pub: 'r1' })
+  await enter(r, 'r3', { sc: SB })
+  r.c.on('speakingRoom', (x) => seen.push(x?.id ?? null))
+  const joins = r.ws.requests(Op.ROOM_JOIN).length
+  linkOf(r, SA).fact({ t: 'sctp', state: 'closed' })
+  await tick()
+  for (let i = 0; i < 50 && r.ws.requests(Op.ROOM_JOIN).length === joins; i++) await tick()
+  assert.equal((joinFrame(r.ws, 'r1').body as { select: boolean }).select, false, '다시 들어감은 select:false')
+  linkOf(r, SA)
+  r.ws.answer(joinFrame(r.ws, 'r1'), joinBody(r, 'r1', { pub: null }))
+  await tick(); await tick()
+}
+
+test('SD-ENTRY-AFF-DOWN — 재구축이 방을 내림(위 이음매 aff.down)이 ENTRY.down 하나 · 발언 방이었으면 내리는 순간 speakingRoom null 을 알린다 · 다시 들어간 뒤 pub_select 하나 · 되찾으면 다시 알린다', async () => {
   const spy = spyOn(AB.ENTRY)
   try {
     assert.deepEqual([AFF.REACTS.down, AB.ENTRY_ALL.down], [['ROOM:aff.down'], true], 'SD-ENTRY-AFF-DOWN① — 위가 정한 부르는 곳 하나(ROOM aff.down) · SDK 사건으로 넣는 곳 0')
@@ -330,7 +345,7 @@ test('SD-ENTRY-AFF-DOWN — 재구축이 방을 내림(위 이음매 aff.down)�
     await tick()
     assert.deepEqual(spy.calls['down'], [['r1']], 'SD-ENTRY-AFF-DOWN① — 그 서버 재구축이 내린 방마다 ENTRY.down 하나(다른 서버 방은 0)')
     assert.equal(spy.took['down']!.every(Boolean), true, 'SD-ENTRY-AFF-DOWN① — 결합 코드 ENTRY 를 지난다')
-    assert.deepEqual([seen, speakingId(r), affs(r)], [[], 'r1', 0], 'SD-ENTRY-AFF-DOWN② — 앱 이벤트 0 · client.speakingRoom 은 그 방 그대로 · 소속 요청 0')
+    assert.deepEqual([seen, speakingId(r), affs(r)], [[null], null, 0], 'SD-ENTRY-AFF-DOWN② — 내리는 순간 speakingRoom 이벤트 null 하나 · client.speakingRoom 은 null · 소속 요청 0(연:PROP-AFF-APP-VIEW)')
     for (let i = 0; i < 50 && r.ws.requests(Op.ROOM_JOIN).length === joins; i++) await tick()
     assert.equal((joinFrame(r.ws, 'r1').body as { select: boolean }).select, false, '다시 들어감은 select:false')
     linkOf(r, SA)
@@ -338,9 +353,37 @@ test('SD-ENTRY-AFF-DOWN — 재구축이 방을 내림(위 이음매 aff.down)�
     await tick(); await tick()
     assert.deepEqual([affs(r), r.ws.last(Op.AFFILIATION).body], [1, { pub_select: 'r1', pub_select_join_id: 'j-r1' }], 'SD-ENTRY-AFF-DOWN③ — 다시 들어간 뒤 AFFILIATION{pub_select} 하나(위 경우 AFF.C.any.implicit_back)')
     await affReply(r, res(['r1'], 'r1'))
-    assert.deepEqual([speakingId(r), r.core.rooms.aff.st.back], ['r1', 'NONE'], 'SD-ENTRY-AFF-DOWN③ — 발언 방을 되찾는다')
+    assert.deepEqual([speakingId(r), r.core.rooms.aff.st.back, seen], ['r1', 'NONE', [null, 'r1']], 'SD-ENTRY-AFF-DOWN③ — 발언 방을 되찾고 speakingRoom 이벤트로 다시 알린다')
     await r.c.close()
   } finally { spy.restore() }
+})
+
+test('SD-ENTRY-AFF-DOWN ⑤ — 다시 입장 응답이 그 방을 발행 방으로 답하면(위 경우 AFF.C.any.implicit_back_held) 요청 없이 되찾고 speakingRoom 으로 다시 알린다', async () => {
+  const r = await up()
+  await enter(r, 'r1', { mode: 'talk', pub: 'r1' })
+  const seen: (string | null)[] = []
+  r.c.on('speakingRoom', (x) => seen.push(x?.id ?? null))
+  const joins = r.ws.requests(Op.ROOM_JOIN).length
+  linkOf(r, SA).fact({ t: 'sctp', state: 'closed' })
+  await tick()
+  for (let i = 0; i < 50 && r.ws.requests(Op.ROOM_JOIN).length === joins; i++) await tick()
+  linkOf(r, SA)
+  r.ws.answer(joinFrame(r.ws, 'r1'), joinBody(r, 'r1', { pub: 'r1' }))
+  await tick(); await tick()
+  assert.deepEqual([speakingId(r), affs(r), seen], ['r1', 0, [null, 'r1']], 'SD-ENTRY-AFF-DOWN⑤ — 소속 요청 0 · 발언 방 r1 · 이벤트는 내릴 때 null · 되찾을 때 r1(연:PROP-AFF-APP-VIEW)')
+  await r.c.close()
+})
+
+test('SD-ENTRY-AFF-DOWN ④ — 되찾는 선택을 서버가 거절하면 발언 방은 null 그대로 · speakingRoomFailed 하나(앱이 믿는 발언 방이 실제와 같다 — 연:PROP-AFF-APP-VIEW)', async () => {
+  const r = await up()
+  const seen: (string | null)[] = []
+  const failed: { code: number }[] = []
+  r.c.on('speakingRoomFailed', (e) => failed.push(e as unknown as { code: number }))
+  await downAndRejoin(r, seen)
+  assert.equal(affs(r), 1, 'SD-ENTRY-AFF-DOWN④ — 되찾는 AFFILIATION{pub_select} 하나')
+  await affReply(r, { code: 2006, name: 'NOT_AUTHORIZED', permanent: true }, false)
+  assert.deepEqual([speakingId(r), r.c.speakingRoom, seen, failed.map((x) => x.code)], [null, null, [null], [2006]], 'SD-ENTRY-AFF-DOWN④ — 발언 방 null 그대로 · 이벤트는 내릴 때의 null 하나 · speakingRoomFailed 2006 하나')
+  await r.c.close()
 })
 
 // ══ 효과 표 ════════════════════════════════════════════════════════════
