@@ -1,0 +1,100 @@
+// author: kodeholic (powered by Claude)
+// 연:PUB.op.TRACK_SET duplex — 산 마이크를 전이중 → 반이중 → 전이중으로 바꾼다. 웹 SDK setDuplex 를 실브라우저로 지나는 3층 칸
+// (2층 conf_duplex · peer_agent_duplex 는 봇 · oxpeer 라 이 SDK 를 안 지난다).
+// 판정은 셋을 교차한다 — 받는 쪽 실수신 차분(trackStats) · 보내는 쪽 송신 차분(localTracks) · 서버 사실(받는 쪽 m-line 배정 · 방 스냅숏).
+import { test } from '@playwright/test'
+import { Participant, Scope, ensureRoom, expect } from '../fixtures/scope.js'
+import { flowOf, TrackStat } from '../fixtures/delta.js'
+import { ROOT } from '../fixtures/env.js'
+
+const S = new Scope('duplex_switch')
+const ROOM = S.room()
+
+test.afterEach(async () => { await S.teardown() })
+
+const own = (t: TrackStat): boolean => t.kind === 'audio' && !t.id.startsWith('ptt-')
+const slot = (t: TrackStat): boolean => t.kind === 'audio' && t.id.startsWith('ptt-')
+const phase = (p: Participant): Promise<string> => p.call<{ phase: string }>('ptt', ROOM).then((s) => s.phase)
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** 서버 — 받는 사람의 구독 m-line 중 그 트랙을 배정받은 줄이 있나(정:IMPL-SUB-TABLE) */
+async function assigned(userId: string, trackId: string): Promise<boolean> {
+  const m = await (await fetch(`${ROOT}/admin/users/${userId}/media`)).json() as { code?: string; links?: { mlines: { entry: { track_id?: string } }[] }[] }
+  if (m.code) throw new Error(`admin users media ${m.code}`)
+  return (m.links ?? []).some((l) => l.mlines.some((r) => r.entry.track_id === trackId))
+}
+
+/** 서버 — 방 스냅숏(트랙의 active · 발언권) */
+async function snap(): Promise<{ active?: boolean; speaker: string | null; slotAudio: string | null }> {
+  const r = await (await fetch(`${ROOT}/admin/rooms/${ROOM}/snapshot`)).json() as {
+    code?: string; room?: { tracks: { track_id: string; type: string; active?: boolean }[]; floor?: { speaker?: string | null }; slots?: { audio?: string | null } }
+  }
+  if (!r.room) throw new Error(`admin room snapshot ${r.code ?? '없음'}`)
+  return {
+    active: r.room.tracks.find((t) => t.type === 'individual')?.active,
+    speaker: r.room.floor?.speaker ?? null,
+    slotAudio: r.room.slots?.audio ?? null,
+  }
+}
+
+/** 보내는 쪽 — 이 창 동안 그 트랙의 outbound packetsSent 차분 */
+async function sent(p: Participant, trackId: string, gapMs = 2_500): Promise<number> {
+  const at = async () => (await p.call<{ id: string; packets: number | null }[]>('localTracks')).find((t) => t.id === trackId)?.packets ?? 0
+  const a = await at()
+  await sleep(gapMs)
+  return (await at()) - a
+}
+
+const received = async (p: Participant, pick: (t: TrackStat) => boolean): Promise<number> => (await flowOf(p, pick))?.packets ?? 0
+
+test('DUPLEX-SWITCH-01 전이중 → 반이중이면 누를 때만 흐르고 · 다시 전이중이면 계속 흐른다', { annotation: { type: 'spec', description: 'SD-KNOB-SET-DUPLEX② · S-sym-RULE-FWD-STEPS-1' } }, async ({ browser }) => {
+  const ctx = await browser.newContext()
+  await ensureRoom(ROOM)
+  const a = await S.open(ctx, { userId: S.user('U01') })
+  await a.call('join', ROOM, 'talk')
+  const b = await S.open(ctx, { userId: S.user('U02') })
+  await b.call('join', ROOM, 'talk')
+  const mic = await a.call<{ id: string; duplex: string }>('enableMic')
+  expect(mic.duplex, '마이크는 전이중으로 시작한다').toBe('full')
+
+  // ① 전이중 — B 가 A 의 개인 트랙으로 받는다
+  await expect.poll(() => b.call<TrackStat[]>('trackStats').then((s) => s.filter(own).length), { message: 'B 에 A 의 트랙이 붙는다' }).toBe(1)
+  await expect.poll(() => assigned(b.userId, mic.id), { message: '서버가 B 의 m-line 에 A 의 트랙을 배정한다' }).toBe(true)
+  expect(await received(b, own), '① 전이중 — 흐른다').toBeGreaterThan(0)
+
+  // ② 반이중 · 누르지 않음 — 아무것도 흐르지 않는다
+  const half = await a.call<{ duplex: string }>('setLocalDuplex', mic.id, 'half')
+  expect(half.duplex).toBe('half')
+  await expect.poll(() => assigned(b.userId, mic.id), { message: '서버가 B 의 배정에서 A 의 개인 트랙을 뺀다' }).toBe(false)
+  expect((await snap()).active, '서버 — A 의 개인 트랙이 쉰다').toBe(false)
+  await sleep(500)
+  expect(await sent(a, mic.id), '② 반이중 · 안 누름 — A 가 보내지 않는다(송신 게이트)').toBe(0)
+  expect(await received(b, own) + await received(b, slot), '② 반이중 · 안 누름 — B 에 오디오가 없다').toBe(0)
+
+  // 반이중 중 음소거는 거절한다 — SDK 가 wire 에 보내기 전에 state 로(서버 규칙은 3006 — 연:PUB.op.TRACK_SET · SDK:IMPL-PUB-API)
+  const mute = await a.page.evaluate(async (id) => {
+    try { await (window as unknown as { qa: { setLocalMuted(i: string, m: boolean): Promise<unknown> } }).qa.setLocalMuted(id, true); return null } catch (e) { return { code: (e as { code?: number }).code ?? null, name: (e as { name?: string }).name ?? null } }
+  }, mic.id)
+  expect(mute, '반이중 트랙의 setMuted 는 STATE_HALF_DUPLEX_NO_MUTE(code 0)로 거절한다').toEqual({ code: 0, name: 'STATE_HALF_DUPLEX_NO_MUTE' })
+
+  // ③ 누름 — 슬롯으로 흐른다
+  await a.call('press', ROOM)
+  await expect.poll(() => phase(a), { message: '허가가 난다' }).toBe('has_permission')
+  expect(await received(b, slot), '③ 누름 — 슬롯으로 흐른다').toBeGreaterThan(0)
+  const held = await snap()
+  expect([held.speaker, held.slotAudio], '서버 — 발언권과 오디오 슬롯이 A').toEqual([a.userId, a.userId])
+
+  // ④ 놓음 — 멈춘다
+  await a.call('release', ROOM)
+  await expect.poll(() => phase(a), { message: '발언권이 끝난다' }).not.toBe('has_permission')
+  await expect.poll(() => snap().then((s) => s.speaker), { message: '서버 — 발언권이 비었다' }).toBeNull()
+  await sleep(500)
+  expect(await received(b, slot), '④ 놓음 — 슬롯이 멈춘다').toBe(0)
+
+  // ⑤ 다시 전이중 — 개인 트랙으로 다시 계속 흐른다
+  const full = await a.call<{ duplex: string }>('setLocalDuplex', mic.id, 'full')
+  expect(full.duplex).toBe('full')
+  await expect.poll(() => assigned(b.userId, mic.id), { message: '서버가 B 에 A 의 트랙을 다시 배정한다' }).toBe(true)
+  await expect.poll(() => received(b, own), { message: '⑤ 다시 전이중 — 흐른다', timeout: 15_000 }).toBeGreaterThan(0)
+  expect((await snap()).active, '서버 — A 의 개인 트랙이 다시 산다').not.toBe(false)
+})
