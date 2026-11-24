@@ -76,10 +76,10 @@ test('SD-FIELD-ENV — env 는 부재 허용(환경을 모르면 칸이 없다 �
   const r = await rig()
   navNow = undefined
   const a = await r.c.diagnostics.probe() as Record<string, unknown>
-  assert.deepEqual(['env' in a, 'error' in a], [false, false], 'SD-FIELD-ENV — 모르면 칸 부재(실패 아님)')
+  assert.deepEqual(['env' in a, 'error' in a], [false, false], 'SD-FIELD-ENV · CP-OP-TASK② — 모르면 칸 부재(실패 아님)')
   navWith()
   const b = await r.c.diagnostics.probe() as { env?: Record<string, unknown> }
-  assert.ok(b.env && b.env['ua'] === 'TestAgent/1.0' && noNull(b.env), 'SD-FIELD-ENV — 알면 아는 칸만(null 0)')
+  assert.ok(b.env && b.env['ua'] === 'TestAgent/1.0' && noNull(b.env), 'SD-FIELD-ENV · CP-OP-TASK② — 알면 아는 칸만(null 0)')
 })
 
 test('SD-FIELD-DEVICES — devices 는 부재 허용(장치 API 가 없거나 던지면 칸이 없다 — 빈 목록으로 「장치 0」을 지어내지 않는다)', async () => {

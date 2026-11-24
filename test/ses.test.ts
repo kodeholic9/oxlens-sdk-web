@@ -58,11 +58,11 @@ test('연:SES.C.CONNECTING.open — 소켓이 열리면 BIND 부터 · 토큰은
   const p = c.connect()
   await tick()
   const ws = FakeWS.made[0]!
-  assert.equal(ws.url, 'wss://hub.example/media/ws', 'C-sym-R-TRN-WS-AUTH-SYMPTOMS-1 · C-sym-R-SES-BIND-SYMPTOMS-1 — 질의값에 토큰 0(토큰은 BIND 몸)')
+  assert.equal(ws.url, 'wss://hub.example/media/ws', 'C-sym-R-TRN-WS-AUTH-SYMPTOMS-1 · C-sym-R-SES-BIND-SYMPTOMS-1 · C-proc-RULE-SES-DISC-CONNECT② — 질의값에 토큰 0(토큰은 BIND 몸)')
   ws.open()
   await tick()
   const bind = ws.last(Op.BIND)
-  assert.deepEqual(bind.body, { token: 'tok', client_ver: 1, pc_mode: '2pc' })
+  assert.deepEqual(bind.body, { token: 'tok', client_ver: 1, pc_mode: '2pc' }, 'C-proc-RULE-SES-DISC-CONNECT② — 토큰은 첫 프레임(BIND 몸)')
   ws.reply(Op.BIND, BIND_OK)
   await p
   assert.equal(c.session.state, 'active')
@@ -480,7 +480,7 @@ test('SD-ENTRY-SES-EXPIRE · SD-API-SESSION-REASON — 위가 건 타이머 만�
     mock.timers.tick(1)
     assert.deepEqual(spy.calls['expire']![0], ['TBind'], 'SD-ENTRY-SES-EXPIRE — T-bind 만료에 ENTRY.expire 하나')
     assert.ok(r.labels.includes('SES.C.any.TBind'))
-    assert.deepEqual(r.c.session.reason, { code: 0, name: 'BIND_TIMEOUT' }, 'SD-API-SESSION-REASON — T-bind 만료 = code:0 · BIND_TIMEOUT')
+    assert.deepEqual(r.c.session.reason, { code: 0, name: 'BIND_TIMEOUT' }, 'SD-API-SESSION-REASON · C-proc-RULE-SES-CONN-TBIND② — T-bind 만료 = code:0 · BIND_TIMEOUT')
     assert.deepEqual(spy.calls['expire']![1], ['Backoff'], 'SD-ENTRY-SES-EXPIRE — 첫 칸(0ms) 백오프 만료에 ENTRY.expire 하나')
     assert.equal(spy.n('expire'), 2)
     assert.deepEqual(armed(), SES.armed(r.core.ses), 'SD-ENTRY-SES-EXPIRE — 걸지 않은 타이머 0(소켓 여는 중 — 아무것도 안 돈다)')
@@ -1025,7 +1025,7 @@ test('C-proc-SES.C.CONNECTING.bind_ok③ — 이어받을 것(방 · 발행)이 
   ws.close(); await tick(5)
   const ws2 = await bind(BIND_OK)
   await real()
-  assert.deepEqual([r.c.session.state, requests(ws2, Op.RESUME)], ['active', 0], 'C-proc-SES.C.CONNECTING.bind_ok③ — 방 없이 끊겼다 다시 붙어도 RESUME 0')
+  assert.deepEqual([r.c.session.state, requests(ws2, Op.RESUME)], ['active', 0], 'C-proc-SES.C.CONNECTING.bind_ok③ · C-sym-R-SES-RESUME-SYMPTOMS-1 — 방 없이 끊겼다 다시 붙어도 RESUME 0')
   await r.c.close()
 })
 

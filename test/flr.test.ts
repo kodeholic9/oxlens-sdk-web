@@ -1296,13 +1296,16 @@ test('CP-TIMER-T101 · CP-TIMER-T100 · CP-TIMER-T104 · CP-TIMER-T132 — 클�
   assert.deepEqual([FLR.TIMER_MS.T101, FLR.COUNTS.C101], [500, 3], 'CP-TIMER-T101① — 0.5초 · 3회(원장)')
   const preq = FLR.press(FLR.initial(), 0).s
   assert.deepEqual([preq.cs, on(preq, 'T101')], ['PREQ', true], 'CP-TIMER-T101① — REQUEST 송신과 함께 시작')
-  for (const m of [G, D, Q] as FLR.Rx[]) assert.equal(on(FLR.receive(preq, m).s, 'T101'), false, `${m.t} 에 T101 정지`)
-  assert.equal(on(FLR.release(preq)!.s, 'T101'), false, '뗌에 T101 정지')
+  for (const m of [G, D, Q] as FLR.Rx[]) assert.equal(on(FLR.receive(preq, m).s, 'T101'), false, `CP-TIMER-T101② — ${m.t} 에 T101 정지`)
+  assert.equal(on(FLR.release(preq)!.s, 'T101'), false, 'CP-TIMER-T101② — 뗌에 T101 정지')
+  const other = FLR.receive(preq, TK).s
+  assert.deepEqual([other.cs, on(other, 'T101')], ['PREQ', true], 'CP-TIMER-T101② — 남의 TAKEN 에는 안 멈춘다(pending Request 에 남아 서버 답까지 돈다)')
+  const first = FLR.press(FLR.initial(), 0)
   let s = preq
-  const sent: string[] = []
+  const sent: string[] = [...outs(first)]
   for (let i = 0; i < 2; i++) { const st = FLR.expire(s, 'T101')!; sent.push(...outs(st)); s = st.s }
   const last = FLR.expire(s, 'T101')!
-  assert.deepEqual([sent, last.s.cs, last.fx], [['REQUEST', 'REQUEST'], 'NOPERM', ['app.request_timeout']], '만료마다 REQUEST 다시(처음 포함 C101=3 번) · 셋째 만료에 no_permission · app.request_timeout')
+  assert.deepEqual([sent.filter((t) => t === 'REQUEST').length, outs(last), last.s.cs, last.fx], [FLR.COUNTS.C101, [], 'NOPERM', ['app.request_timeout']], 'CP-TIMER-T101③ — REQUEST 는 처음 포함 C101=3 번(재송 2) · 그 뒤 만료에 더 보내지 않고 no_permission · app.request_timeout(=lastEnd:no_response)')
   // T100
   assert.deepEqual([FLR.TIMER_MS.T100, FLR.COUNTS.C100], [500, 3], 'CP-TIMER-T100① — 0.5초 · 3회(원장)')
   const prel = FLR.release(preq)!.s

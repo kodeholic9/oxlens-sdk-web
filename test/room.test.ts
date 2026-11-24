@@ -313,9 +313,9 @@ test('SD-ENTRY-ROOM-SNAPSHOT — 재동기 응답 하나에 ENTRY.snapshot 하�
     assert.equal(spy.n('snapshot'), 2, 'SD-ENTRY-ROOM-SNAPSHOT — 방마다 재동기 응답 하나에 ENTRY.snapshot 하나')
     assert.deepEqual(h1.participants.map((p) => p.userId), ['u1', 'u7'], 'SD-ENTRY-ROOM-SNAPSHOT — 받아들인 응답으로 명단을 통째로')
     assert.equal(resync, 1)
-    assert.equal(peer.assembled, before, '협상이 떠 있는 동안 새 조립 0')
+    assert.equal(peer.assembled, before, 'C-sym-R-ROOM-DETAIL-SYMPTOMS-3 — 협상이 떠 있는 동안 새 조립 0')
     await drain(r)
-    assert.equal(peer.assembled, before + 1, 'SD-ENTRY-ROOM-SNAPSHOT — 두 방을 다 반영한 뒤 조립은 한 번')
+    assert.equal(peer.assembled, before + 1, 'SD-ENTRY-ROOM-SNAPSHOT · C-sym-R-ROOM-DETAIL-SYMPTOMS-3 — 두 방을 다 반영한 뒤 조립은 한 번')
     await r.c.close()
   } finally { spy.restore(); http.restore() }
 })

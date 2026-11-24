@@ -299,9 +299,9 @@ test('SD-ENTRY-LINK-LINK-EVENT①②③ — LINK_EVENT{suspect} 가 ENTRY.linkEv
     const hb1 = heartbeats(y)
     await note(y.r, Op.LINK_EVENT, { type: 'suspect', sfu_id: 'sfu-a', ufrag: 'pubUf0-old' })
     assert.equal(spy.n('linkEvent'), 1)
-    assert.equal(y.link.state, 'up', 'SD-ENTRY-LINK-LINK-EVENT② — 옛 세대는 버린다')
+    assert.equal(y.link.state, 'up', 'SD-ENTRY-LINK-LINK-EVENT② · C-sym-R-LINK-EVENT-SYMPTOMS-1 — 옛 세대는 버린다')
     await tick(30)
-    assert.equal(heartbeats(y), hb1, 'SD-ENTRY-LINK-LINK-EVENT② — 복구 시작 0(WS 점검 0)')
+    assert.equal(heartbeats(y), hb1, 'SD-ENTRY-LINK-LINK-EVENT② · C-sym-R-LINK-EVENT-SYMPTOMS-1 — 복구 시작 0(WS 점검 0)')
 
     y.pc.ice('disconnected'); await tick()
     await note(y.r, Op.LINK_EVENT, { type: 'suspect', sfu_id: 'sfu-a', ufrag: 'subUf1' })
