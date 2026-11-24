@@ -5,10 +5,13 @@
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { FakeWS, tick } from './_ws.js'
-import { SA, up, joinBody, joinFrame, leaveFrame, note, mem, fakeTrack, BIND_OK, type Rig } from './_rig.js'
+import { SA, up, joinBody, joinFrame, leaveFrame, note, mem, fakeTrack, BIND_OK, httpMock, type Rig } from './_rig.js'
 import { DC_OFFER } from './_fixtures.js'
 import * as LINK from '../src/domain/gen/link_client.js'
 import * as LB from '../src/domain/gen/link_binding.js'
+import { DEFAULTS } from '../src/domain/gen/sdk_defaults.js'
+import * as FC from '../src/internal/wire/floor_codec.js'
+import * as Mbcp from '../src/internal/flr/mbcp.js'
 import { worstIce } from '../src/internal/link/transport.js'
 import { LocalCore } from '../src/domain/pub/local.js'
 import { Op, type MlineEntry, type TrackEntry, type ServerConfig } from '../src/internal/wire/ws.js'
@@ -670,6 +673,44 @@ test('SD-ENTRY-LINK-REPAIR — 이어받기 성공 뒤(위 이음매 media.repai
   } finally { spy.restore() }
 })
 
+test('C-proc-RULE-SES-RES-RESUME-OK — 이어받기 성공: 다 같으면 재협상 · READY · 재동기 0 · 남의 트랙만 바뀌면 구독 재조립 1 · 연결이 죽었으면 층별(DTLS 닫힘 = 그 서버 재구축)', async () => {
+  const spy = spyOn()
+  const http = httpMock(() => ({ status: 500, body: {} }))
+  const resume = async (x: X, body: unknown, kill?: () => void): Promise<void> => {
+    x.r.ws.close(); await tick(5)
+    kill?.()
+    const ws = FakeWS.made.at(-1)!
+    ws.open(); await tick()
+    ws.reply(Op.BIND, BIND_OK); await tick(); await tick()
+    ws.reply(Op.RESUME, body)
+    for (let i = 0; i < 10; i++) await tick()
+  }
+  const snap = (tracks: TrackEntry[], seq: number) => ({ snapshot: { r1: { participants: [mem('u1'), mem('u2')], me: mem('u1'), tracks, version: { epoch: 'e1', seq } } }, publications: [] as unknown[], mline_tables: [] as unknown[] })
+  try {
+    for (const kase of ['same', 'others', 'dtls'] as const) {
+      const x = await upLink({ mlines: [row('0', 't5')], tracks: [tr('t5')], arev: 1 })
+      await tick(); await tick()
+      spy.reset()
+      const pcs = FakePC.made.length, ready0 = readies(x), joins0 = x.r.ws.requests(Op.ROOM_JOIN).length, h0 = http.calls.length
+      if (kase === 'same') {
+        await resume(x, snap([tr('t5')], 9))
+        assert.equal(http.calls.length - h0, 0, 'C-proc-RULE-SES-RES-RESUME-OK① — 스냅샷은 견주지 않고 재설정 · 큰 점프(1 → 9)에도 재동기(GET_ROOM) 0')
+        assert.deepEqual([spy.n('renego'), readies(x) - ready0, FakePC.made.length - pcs, x.link.state], [0, 0, 0, 'up'], 'C-proc-RULE-SES-RES-RESUME-OK② — 연결 생존 · 방 · 발행 · 남의 트랙이 그대로면 재협상 0 · READY 0 · 재구축 0')
+      } else if (kase === 'others') {
+        const body = snap([tr('t5'), tr('t7')], 9)
+        body.mline_tables = [{ sfu_id: 'sfu-a', arev: 2, mlines: [row('0', 't5'), row('1', 't7')] }]
+        await resume(x, body)
+        assert.deepEqual([spy.n('renego'), FakePC.made.length - pcs, x.link.state, x.r.ws.requests(Op.ROOM_JOIN).length - joins0], [1, 0, 'up', 0], 'C-proc-RULE-SES-RES-RESUME-OK③ — 남의 트랙만 달라지면 구독 재조립 1 · 재구축 0')
+      } else {
+        await resume(x, snap([tr('t5')], 9), () => x.pc.sctp!.dtls('closed'))
+        await tick(5)
+        assert.deepEqual([x.link.state, restarts(x)], ['rebuilding', 0], 'C-proc-RULE-SES-RES-RESUME-OK⑤ — 연결이 죽었으면 층별 판정 — DTLS 닫힘은 ICE 재시작이 아니라 그 서버 재구축')
+      }
+      await x.r.c.close()
+    }
+  } finally { spy.restore(); http.restore() }
+})
+
 test('SD-ENTRY-LINK-EPOCH-CHANGED — 그 서버 방의 epoch 가 바뀌면(위 이음매 link.epoch_changed) ENTRY.epochChanged 하나 · SDK 사건으로 넣는 곳 0', async () => {
   const spy = spyOn()
   try {
@@ -866,9 +907,12 @@ test('SD-EFFECT-LINK-APP-LINK-BLOCKED — 위 효과 app.link_blocked 는 unreac
   const spy = spyOn()
   try {
     assert.deepEqual(LB.effect('app.link_blocked'), { event: 'link' })
-    const x = await upLink({ standUp: false })
+    assert.equal(DEFAULTS.unreachableAfter, 3, 'PL-SDK-UNREACHABLE-AFTER — 기본 문턱 3회(정책서 값)')
+    const x = await upLink({ standUp: false, massJitterMs: 0 })
     FakeWS.auto.set(Op.ICE_RESTART, NEW_CREDS)
     assert.equal(x.link.state, 'connecting', '첫 수립 — 한 번도 up 에 닿지 않았다')
+    const joins0 = x.r.ws.requests(Op.ROOM_JOIN).length
+    const pcs0 = FakePC.made.length
     spy.reset()
     x.pc.ice('failed'); await tick()
     await until(() => spy.n('applyTimeout') === 1)
@@ -877,11 +921,14 @@ test('SD-EFFECT-LINK-APP-LINK-BLOCKED — 위 효과 app.link_blocked 는 unreac
     assert.equal(x.link.info().cause, null, `SD-EFFECT-LINK-APP-LINK-BLOCKED — ${OPTS.unreachableAfter} 회째 전에는 표시만 미룬다`)
     assert.notEqual(x.r.c.health, 'offline')
     await until(() => spy.n('applyTimeout') === 2, 3000)
-    assert.equal(lastLink(x).cause, 'path_unreachable', `SD-EFFECT-LINK-APP-LINK-BLOCKED — ${OPTS.unreachableAfter} 회째에 link{cause:path_unreachable}`)
-    assert.equal(x.r.c.health, 'offline', 'SD-EFFECT-LINK-APP-LINK-BLOCKED — health offline')
+    assert.equal(lastLink(x).cause, 'path_unreachable', `SD-EFFECT-LINK-APP-LINK-BLOCKED · PL-SDK-UNREACHABLE-AFTER — ${OPTS.unreachableAfter} 회째에 link{cause:path_unreachable}`)
+    assert.equal(x.r.c.health, 'offline', 'SD-EFFECT-LINK-APP-LINK-BLOCKED · PL-SDK-UNREACHABLE-AFTER — health offline')
+    await tick(20)
+    assert.deepEqual([x.r.ws.requests(Op.ROOM_JOIN).length - joins0, FakePC.made.length - pcs0], [0, 0], 'PL-SDK-UNREACHABLE-AFTER — 경로 불가를 드러낸 뒤 재입장 0 · 재구축 0')
     const r0 = restarts(x)
     await until(() => restarts(x) > r0, 3000)
-    assert.equal(x.link.state, 'restarting', 'SD-EFFECT-LINK-APP-LINK-BLOCKED — 포기 0(되살리기를 이어 간다)')
+    assert.equal(x.link.state, 'restarting', 'SD-EFFECT-LINK-APP-LINK-BLOCKED · PL-SDK-UNREACHABLE-AFTER — 포기 0(되살리기를 이어 간다)')
+    assert.deepEqual([x.r.ws.requests(Op.ROOM_JOIN).length - joins0, FakePC.made.length - pcs0], [0, 0], 'PL-SDK-UNREACHABLE-AFTER — 재입장 0 · 재구축(새 PC) 0 — ICE 재시작만 이어 간다')
     FakeWS.auto.delete(Op.ICE_RESTART)
     await x.r.c.close()
   } finally { spy.restore() }
@@ -899,6 +946,43 @@ test('SD-EFFECT-LINK-CONN-CLOSE — 위 효과 conn.close 는 peer.close — 그
     assert.equal(x.link.peer, null, 'SD-EFFECT-LINK-CONN-CLOSE — PeerLink 를 놓았다')
     await x.r.c.close()
   } finally { spy.restore() }
+})
+
+test('C-sym-EX-LINK-SDP-LISTEN-ONLY-2 · C-sym-RULE-LINK-SDP-DC-OPENER-1 — 트랙 0 인 청취 전용 입장도 발행 연결을 세우고 DC 를 offer 전에 연다 · 화자 표시는 READY 뒤 처음 알리기 하나', async () => {
+  const proto = FakePC.prototype as unknown as { createOffer: (o?: RTCOfferOptions) => Promise<Desc> }
+  const orig = proto.createOffer
+  const dcsAtOffer: number[] = []
+  proto.createOffer = async function (this: FakePC, o?: RTCOfferOptions) { dcsAtOffer.push(this.dcs.length); return orig.call(this, o) }
+  try {
+    const x = await upLink()
+    assert.deepEqual([x.room.mode, x.r.core.media.on('sfu-a').length], ['listen', 0], '전제 — 청취 전용 입장 · 내 트랙 0')
+    const withDc = FakePC.made.filter((p) => p.dcs.length > 0)
+    const pub = withDc[0]
+    assert.deepEqual([withDc.length, (pub?.offers.length ?? 0) > 0, pub?.remoteDescription?.type], [1, true, 'answer'], 'C-sym-EX-LINK-SDP-LISTEN-ONLY-2 · C-sym-RULE-LINK-SDP-DC-OPENER-1 — 트랙이 없어도 발행 연결 수립 1(offer · answer 적용)')
+    assert.deepEqual(pub!.dcs.map((d) => [d.label, d.init.ordered, d.init.maxRetransmits]), [['unreliable', false, 0]], 'C-sym-RULE-LINK-SDP-DC-OPENER-1 — 발행 연결 위 DC 하나(unreliable · 순서 없음 · 재전송 0)')
+    assert.ok(dcsAtOffer.length > 0 && dcsAtOffer[0]! >= 1, 'C-sym-RULE-LINK-SDP-DC-OPENER-1 — DC 는 발행 연결의 첫 offer 전에 만든다(그래야 m=application 이 실린다)')
+    assert.ok(readies(x) >= 1, '전제 — 협상 뒤 READY 를 보냈다')
+    const seen: (string | null)[] = []
+    x.room.ptt.on('speaker', (s) => seen.push(s.userId))
+    pub!.dcs[0]!.onmessage?.({ data: Mbcp.wrap(FC.encode(FC.buildTaken({ speaker: 'u9', seq: 1, room: 'r1' }))).slice().buffer })
+    await tick()
+    assert.deepEqual(seen, ['u9'], 'C-sym-RULE-LINK-SDP-DC-OPENER-1 — READY 뒤 처음 알리기(TAKEN) 하나로 화자 표시 1회 — 발언권이 발행 연결의 DC 로 온다')
+    await x.r.c.close()
+  } finally { proto.createOffer = orig }
+})
+
+test('PL-SDK-DC-REOPEN — 기본 3회 · 1,000ms · DC 가 끊기면 곧바로 trusted=false · tries 번 모두 실패하면 tries × intervalMs 뒤 그 서버 rebuilding', async () => {
+  assert.deepEqual(DEFAULTS.dcReopen, { tries: 3, intervalMs: 1000 }, 'PL-SDK-DC-REOPEN — 기본값 3회 · 1,000ms(정책서 값)')
+  const y = await upLink()
+  const { tries, intervalMs } = y.r.core.cfg.dcReopen
+  assert.equal(y.room.ptt.state.trusted, true, '양성 대조 — DC 가 서 있으면 trusted')
+  const t0 = performance.now()
+  y.pc.dcs[0]!.drop(); await tick()
+  assert.equal(y.room.ptt.state.trusted, false, 'PL-SDK-DC-REOPEN — DC 가 끊긴 순간 trusted=false')
+  await until(() => y.link.state === 'rebuilding', 2000)
+  const took = performance.now() - t0
+  assert.deepEqual([y.pc.dcs.length - 1, took >= tries * intervalMs - 2], [tries, true], `PL-SDK-DC-REOPEN — 다시 열기 tries 번 다 실패한 뒤(${took.toFixed(0)}ms ≥ ${tries} × ${intervalMs}) 그 서버 rebuilding`)
+  await y.r.c.close()
 })
 
 test('SD-EFFECT-LINK-DC-REOPEN — 위 효과 dc.reopen 은 같은 PC 위 DC 를 새로 연다 · 시도 k 는 닫힌 뒤 k × dcReopen.intervalMs · 결합 plan() 이 낸다', async () => {

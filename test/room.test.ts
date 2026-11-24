@@ -419,6 +419,29 @@ test('SD-ENTRY-ROOM-RESUME-SNAP · SD-EFFECT-ROOM-APP-ROOM-GONE — 이어받기
     assert.equal(h1.permission.publishAudio, false, '내 권한은 스냅샷의 me')
     assert.deepEqual([forced, h2.state, r.c.rooms.has('r2')], [[{ cause: 'missing' }], 'closed', false], 'SD-EFFECT-ROOM-APP-ROOM-GONE — 스냅샷에서 빠졌다: forced{missing} · closed · 빠짐')
     assert.equal(spy.n('downAll'), 0, '이어받기는 방을 내리지 않는다')
+    await tick(5)
+    assert.equal(ws2.requests(Op.ROOM_JOIN).filter((f) => (f.body as { room_id: string }).room_id === 'r2').length, 0, 'C-proc-RULE-SES-RES-RESUME-OK④ — 스냅샷에서 빠진 방은 NONE · 앱 통지 1 · 재입장 0')
+    await r.c.close()
+  } finally { spy.restore() }
+})
+
+test('C-proc-RULE-SES-RES-RESUME-OK⑤ — 이어받기에서 한 서버 방의 epoch 만 바뀌면 그 서버만 재구축(남은 방만 재입장) · 다른 서버 변화 0 · 세션 전체 재구축 0', async () => {
+  const spy = spyEntry()
+  try {
+    const r = await up()
+    await enter(r, 'r1')
+    await enter(r, 'rb', { sc: SB })
+    const linkB = r.core.links.get(SB.sfu_id)!.state
+    const sockets = FakeWS.made.length
+    r.ws.close(); await tick(5)
+    const ws2 = FakeWS.made.at(-1)!
+    ws2.open(); await tick()
+    ws2.reply(Op.BIND, BIND_OK); await tick()
+    ws2.reply(Op.RESUME, { snapshot: { r1: { participants: [mem('u1')], me: mem('u1'), tracks: [], version: vers(5, 'e2') }, rb: { participants: [mem('u1')], me: mem('u1'), tracks: [], version: vers(1) } }, publications: [], mline_tables: [] })
+    for (let i = 0; i < 10; i++) await tick()
+    assert.deepEqual([r.core.links.get(SA.sfu_id)!.state, ws2.requests(Op.ROOM_JOIN).map((f) => (f.body as { room_id: string }).room_id)], ['rebuilding', ['r1']], 'C-proc-RULE-SES-RES-RESUME-OK⑤ — epoch 이 바뀐 서버만 재구축 1 · 그 서버 방만 다시 들어간다')
+    assert.deepEqual([r.core.rooms.get('rb')!.st.rs, r.core.links.get(SB.sfu_id)!.state], ['JOINED', linkB], 'C-proc-RULE-SES-RES-RESUME-OK⑤ — 다른 서버 변화 0')
+    assert.deepEqual([spy.n('downAll'), FakeWS.made.length - sockets, r.c.session.state], [1, 1, 'active'], 'C-proc-RULE-SES-RES-RESUME-OK⑤ — 세션 전체 재구축 0(새 소켓은 이어받기 하나 · 방 내림은 그 서버 한 번)')
     await r.c.close()
   } finally { spy.restore() }
 })
