@@ -143,13 +143,14 @@ test('SD-KNOB-SET-DUPLEX — setDuplex 의 손잡이는 wire 만(TRACK_SET{duple
   const t = await mic(x)
   const s = x.peer.slots[0]!.transceiver.sender
   const dev0 = t.mediaStreamTrack as unknown as FT
-  const before = { sent: x.r.ws.sent.length, replaced: s.replaced.length, params: s.params.length, applied: dev0.applied.length, enabled: dev0.enabled, assembled: x.peer.assembled }
+  const before = { sent: x.r.ws.sent.length, replaced: s.replaced.length, params: s.params.length, applied: dev0.applied.length, enabled: dev0.enabled, assembled: x.peer.assembled, slots: x.peer.slots.length, pubs: pubReqs(x).length }
   const d = t.setDuplex('half'); await tick()
   assert.deepEqual(x.r.ws.frames().slice(before.sent).filter((f) => f.kind === 'request').map((f) => [f.op, f.body]), [[Op.TRACK_SET, { room_id: 'r1', join_id: 'j-r1', track_id: 't-mic', duplex: 'half' }]], 'SD-KNOB-SET-DUPLEX① — 응답 전 wire 는 TRACK_SET{duplex} 하나')
   assert.deepEqual([s.replaced.length, s.params.length, dev0.applied.length, dev0.enabled, x.peer.assembled], [before.replaced, before.params, before.applied, before.enabled, before.assembled], 'SD-KNOB-SET-DUPLEX① — 응답 전 브라우저 손잡이 0(replaceTrack · setParameters · applyConstraints · enabled · 재협상)')
   answerLast(x, Op.TRACK_SET, { ssrc: 1000, duplex: 'half' }); await d
   assert.deepEqual([s.replaced.at(-1), dev0.enabled, t.core.gateOpen, x.peer.assembled], [null, true, false, before.assembled], 'SD-KNOB-SET-DUPLEX② — 응답 뒤(위 입구 setDuplexRes) SDK:RULE-PUB-DUPLEX-SWITCH — 게이트 닫힘(replaceTrack(null)) · enabled=true · 재협상 0')
   assert.equal(pubReqs(x).length, 1, '재발행 0')
+  assert.deepEqual([pubReqs(x).length, x.peer.slots.length, x.peer.deactivated.length], [before.pubs, before.slots, 0], 'C-sym-R-PUB-SET-SYMPTOMS-2 — duplex 전환은 PUBLISH_TRACKS 우회 0 · 트랜시버 수 불변(새 자리 0 · 내린 자리 0)')
 })
 
 test('SD-KNOB-SET-LAYER — setLayer 의 손잡이는 wire 만(SUBSCRIBE_LAYER) · 수신 트랜시버 · 트랙 · 협상에 손대지 않는다', async () => {

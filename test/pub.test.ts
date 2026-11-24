@@ -424,7 +424,7 @@ test('SD-API-LOCAL-TRACK-SET-MUTED — setDuplex 뒤 enabled=true · 반이중 �
   const sets = x.r.ws.requests(Op.TRACK_SET).length
   const e1 = await t.setMuted(true).catch((e: unknown) => e)
   assert.ok(e1 instanceof OxLensError && e1.category === 'state' && e1.name === 'STATE_HALF_DUPLEX_NO_MUTE' && e1.code === 0, 'SD-API-LOCAL-TRACK-SET-MUTED③ — 반이중 트랙 setMuted → STATE_HALF_DUPLEX_NO_MUTE(code 0)')
-  assert.equal(x.r.ws.requests(Op.TRACK_SET).length, sets, 'SD-API-LOCAL-TRACK-SET-MUTED③ — wire 0')
+  assert.equal(x.r.ws.requests(Op.TRACK_SET).length, sets, 'SD-API-LOCAL-TRACK-SET-MUTED③ · CP-CODE-TRACK-OP-UNSUPPORTED③ — 반이중 setMuted 는 wire 전 STATE_* 거절 — wire 3006 0')
   const cam = x.r.c.media.enableCamera({ simulcast: true })
   await settlePublish(x, 't-cam')
   const c = await cam
@@ -433,6 +433,9 @@ test('SD-API-LOCAL-TRACK-SET-MUTED — setDuplex 뒤 enabled=true · 반이중 �
   answerLast(x, Op.TRACK_SET, { code: 3006, name: 'TRACK_OP_UNSUPPORTED', permanent: true }, false)
   const e2 = await d2
   assert.ok(e2 instanceof OxLensError && e2.code === 3006 && e2.permanent === true, 'SD-API-LOCAL-TRACK-SET-MUTED① — 3006 은 permanent 로 reject')
+  const sets3006 = x.r.ws.requests(Op.TRACK_SET).length
+  await tick(400)
+  assert.equal(x.r.ws.requests(Op.TRACK_SET).length, sets3006, 'CP-CODE-TRACK-OP-UNSUPPORTED② · C-sym-R-PUB-SET-SYMPTOMS-3 · C-sym-R-ERR-SYMPTOMS-2 — 3006 뒤 SDK 재시도 0(TRACK_SET 다시 보냄 0)')
   assert.deepEqual([c.duplex, x.peer.slots[1]!.transceiver.sender.replaced.length], ['full', gate], '응답 전엔 아무것도 바꾸지 않는다(게이트 그대로 — 벙어리 0)')
   const a = x.r.c.setSpeakingRoom(null); await tick()
   answerLast(x, Op.AFFILIATION, { sub_rooms: ['r1'], pub_room: null }); await a
@@ -1063,3 +1066,4 @@ test('연:RULE-TRN-REQ-ABANDON AFFILIATION — 기한을 넘기면 응답 실패
   await waitFor(() => err !== null)
   assert.ok(err instanceof OxLensError && err.name === 'REQ_EXPIRED', String(err))
 })
+

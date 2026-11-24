@@ -141,10 +141,10 @@ test('C-proc-RULE-ERR-CLIENT-FAIL-DEFAULT③ · C-proc-ROOM.C.JOINING① — 입
     r.ws.answer(joinFrame(r.ws, id), FAIL(code, name), false)
     const e = await p
     const took = Date.now() - t0
-    assert.ok(e instanceof OxLensError && e.code === code, `C-proc-RULE-ERR-CLIENT-FAIL-DEFAULT③ · C-proc-ROOM.C.JOINING① — ${code} 는 앱에 reject`)
+    assert.ok(e instanceof OxLensError && e.code === code, `C-proc-RULE-ERR-CLIENT-FAIL-DEFAULT③ · C-proc-ROOM.C.JOINING① — ${code} 는 앱에 reject${code === 4004 ? ' · CP-CODE-LISTEN-LIMIT② 앱에 즉시' : ''}`)
     assert.ok(took < 200, `C-proc-RULE-ERR-CLIENT-FAIL-DEFAULT③ — ${code} 는 즉시(${took}ms · 백오프 없음)`)
     await tick(400)
-    assert.equal(r.ws.requests(Op.ROOM_JOIN).filter((f) => (f.body as { room_id: string }).room_id === id).length, 1, `C-proc-ROOM.C.JOINING① — ${code} 재시도 0`)
+    assert.equal(r.ws.requests(Op.ROOM_JOIN).filter((f) => (f.body as { room_id: string }).room_id === id).length, 1, `C-proc-ROOM.C.JOINING① — ${code} 재시도 0${code === 4004 ? ' · CP-CODE-LISTEN-LIMIT② 재시도 0' : code === 4005 ? ' · CP-CODE-MID-LIMIT② 재시도 0' : ''}`)
     assert.equal(r.ws.requests(Op.ROOM_JOIN).length, i, '양성 대조 — 방마다 입장 하나씩 나갔다')
   }
 })
@@ -171,8 +171,8 @@ test('SD-CATEGORY-LIMIT①② — 4005 는 재시도 0 · 4009 는 앱 reject 0 
     at.push(performance.now() - t0)
     assert.equal(r.ws.requests(Op.ROOM_JOIN).length, n + 1, `SD-CATEGORY-LIMIT② · C-proc-ROOM.C.JOINING④ — ${i + 1} 번째 4009 뒤 다시 보낸다(횟수 제한 0)`)
   }
-  assert.ok(at.every((ms) => ms >= 28), `SD-CATEGORY-LIMIT② · C-proc-ROOM.C.JOINING④ — retry_after_ms(30) 이상 기다린 뒤: ${at.map((x) => x.toFixed(0)).join(',')}`)
-  assert.equal(settled, 'pending', 'SD-CATEGORY-LIMIT② · C-proc-ROOM.C.JOINING④ — 4009 는 앱 reject 0 · join() pending')
+  assert.ok(at.every((ms) => ms >= 28), `SD-CATEGORY-LIMIT② · C-proc-ROOM.C.JOINING④ · CP-CODE-OVERLOADED③ — retry_after_ms(30) 이상 기다린 뒤: ${at.map((x) => x.toFixed(0)).join(',')}`)
+  assert.equal(settled, 'pending', 'SD-CATEGORY-LIMIT② · C-proc-ROOM.C.JOINING④ · CP-CODE-OVERLOADED③ — 4009 는 앱 reject 0 · join() pending')
   // 취소 = leave() — 떠 있는 입장 요청의 응답을 기다렸다가 나간다(연:DEV-ROOM-LEAVE-WHILE-JOINING)
   const l = r.c.rooms.get('r2')!.leave()
   await tick()
@@ -364,3 +364,14 @@ test('SD-BLOCKED-BY-ALL①②③ — blockedBy 는 PERMISSION_DENIED 에만 · �
   assert.ok([...values].every((v) => ['user', 'dismissed', 'system', 'unknown'].includes(v as string)), `SD-BLOCKED-BY-ALL③ — 넷 밖의 값 0: ${[...values].join(',')}`)
 })
 
+
+test('CP-CODE-UNKNOWN-OP② — 1001 은 클라 버그 — 앱에 bug 로 reject · 재시도 0', async () => {
+  const r = await rig()
+  const p = r.c.join('r-1001').then(() => null, (e: unknown) => e)
+  await tick()
+  r.ws.answer(joinFrame(r.ws, 'r-1001'), FAIL(1001, 'UNKNOWN_OP'), false)
+  const e = await p
+  assert.ok(e instanceof OxLensError && e.code === 1001 && e.category === 'bug', 'CP-CODE-UNKNOWN-OP② — bug 로 reject')
+  await tick(400)
+  assert.equal(r.ws.requests(Op.ROOM_JOIN).length, 1, 'CP-CODE-UNKNOWN-OP② — 재시도 0')
+})

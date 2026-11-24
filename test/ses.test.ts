@@ -1109,3 +1109,85 @@ test('CP-TIMER-T-REQ — 요청을 처음 보낸 때부터 T-req 안에 응답�
   assert.ok(err instanceof OxLensError && err.name === 'REQ_EXPIRED', `CP-TIMER-T-REQ① — 기한 안에 응답이 없으면 그 요청을 버린다: ${String(err)}`)
   await r.c.close()
 })
+
+// ══ 누락 시험 웹 SDK 1층 묶음 2 — 오류 코드의 SDK 쪽(LEAVE 사유 · RESUME 2008) · 판정 조건 번호 ══════════════════
+
+/** 방 하나 든 세션 + 닫힘을 세는 가짜 미디어 연결 */
+async function upHolding(): Promise<{ r: Rig; ws: FakeWS; closes: () => number }> {
+  const r = rig()
+  const ws = await up(r)
+  r.c.join('r1').catch(() => undefined); await real()
+  let n = 0
+  const link = fakeLink()
+  ;(link as unknown as { closeAll: () => void }).closeAll = () => { n += 1 }
+  r.core.links.set('sfu-x', link)
+  return { r, ws, closes: () => n }
+}
+const nextWs = async (k: number): Promise<FakeWS | null> => {
+  for (let i = 0; i < 300 && (FakeWS.made.length < k || lastWs().readyState !== 0); i++) await tick(10)
+  return FakeWS.made.length >= k ? lastWs() : null
+}
+
+test('CP-CODE-HEARTBEAT-TIMEOUT — LEAVE{4008} 은 다시 붙을 사유 — 백오프 · 미디어 유지 · 같은 세션으로 RESUME 이어받기', async () => {
+  const { r, ws, closes } = await upHolding()
+  serverLeave(ws, 4008, 'HEARTBEAT_TIMEOUT'); await tick(5)
+  assert.deepEqual([r.closed.length, r.c.session.state, r.labels.some((l) => l.includes('Backoff') || l.includes('drop'))], [0, 'resuming', true], 'CP-CODE-HEARTBEAT-TIMEOUT② — retryable:true → closed 0 · 백오프(이어받으러 간다)')
+  assert.equal(closes(), 0, 'CP-CODE-HEARTBEAT-TIMEOUT③ — 미디어 유지(Peer 닫기 0)')
+  const w2 = (await nextWs(2))!
+  w2.open(); await real()
+  assert.equal((w2.last(Op.BIND).body as Record<string, unknown>)['session_id'], 's-1', '양성 대조 — 같은 세션으로 다시 BIND')
+  w2.reply(Op.BIND, BIND_OK); await real()
+  assert.deepEqual([requests(w2, Op.RESUME), closes()], [1, 0], 'CP-CODE-HEARTBEAT-TIMEOUT③ — RESUME 로 이어받는다 · 그동안 미디어 닫힘 0')
+  await r.c.close()
+})
+
+test('CP-CODE-SESSION-REVOKED — LEAVE{2009} 는 새 세션으로 자동 재접속 — closed 0 · 미디어 닫힘 · reason 2009 · 새 BIND(session_id 0) · RESUME 0', async () => {
+  const { r, ws, closes } = await upHolding()
+  serverLeave(ws, 2009, 'SESSION_REVOKED'); await tick(5)
+  assert.equal(r.closed.length, 0, 'CP-CODE-SESSION-REVOKED③ — closed 0(재접속 금지가 아니다)')
+  assert.deepEqual([closes() > 0, r.c.session.reason?.code], [true, 2009], 'CP-CODE-SESSION-REVOKED④ — 미디어 닫힘 · session.reason={2009}')
+  const w2 = (await nextWs(2))!
+  w2.open(); await real()
+  assert.deepEqual([requests(w2, Op.BIND), (w2.last(Op.BIND).body as Record<string, unknown>)['session_id']], [1, undefined], 'CP-CODE-SESSION-REVOKED② — 백오프 뒤 BIND 1 · session_id 0')
+  w2.reply(Op.BIND, BIND_OK); await real()
+  assert.equal(requests(w2, Op.RESUME), 0, 'CP-CODE-SESSION-REVOKED② — RESUME 0')
+  await r.c.close()
+})
+
+test('CP-CODE-DUPLICATE-SESSION — 옛 소켓의 LEAVE{2010} 은 끝 — closed{retryable:false} · 재접속 0(무한 재접속 0)', async () => {
+  const { r, ws } = await upHolding()
+  const made = FakeWS.made.length
+  serverLeave(ws, 2010, 'DUPLICATE_SESSION'); await tick(5)
+  assert.deepEqual(r.closed, [{ code: 2010, name: 'DUPLICATE_SESSION', retryable: false }], 'CP-CODE-DUPLICATE-SESSION① — closed{retryable:false}')
+  await tick(1500)
+  assert.deepEqual([FakeWS.made.length - made, r.c.session.state], [0, 'disconnected'], 'CP-CODE-DUPLICATE-SESSION①② — 재접속 0(백오프 첫 칸들이 지나도 소켓 0)')
+})
+
+test('CP-CODE-SERVER-SHUTDOWN — LEAVE{5004} 는 같은 base 로 백오프 재접속 · 미디어 닫힘 · CONNECTING · RESUME 0', async () => {
+  const { r, ws, closes } = await upHolding()
+  const url = ws.url
+  serverLeave(ws, 5004, 'SERVER_SHUTDOWN'); await tick(5)
+  assert.deepEqual([closes() > 0, r.c.session.state], [true, 'connecting'], 'CP-CODE-SERVER-SHUTDOWN② — 미디어 닫힘 · CONNECTING')
+  const w2 = (await nextWs(2))!
+  assert.equal(w2.url, url, 'CP-CODE-SERVER-SHUTDOWN① — 백오프 재접속은 같은 {base}')
+  w2.open(); await real()
+  w2.reply(Op.BIND, BIND_OK); await real()
+  assert.equal(requests(w2, Op.RESUME), 0, 'CP-CODE-SERVER-SHUTDOWN② — RESUME 0(새 세션)')
+  await r.c.close()
+})
+
+test('CP-CODE-SESSION-NOT-FOUND② — RESUME 이 2008 이면 전면 재구축 — 미디어 닫음 · 든 방 다시 입장 · rebuilt 하나', async () => {
+  const { r, ws, closes } = await upHolding()
+  const joins0 = requests(ws, Op.ROOM_JOIN)
+  assert.equal(joins0, 1, '전제 — 방 하나 입장')
+  ws.close(); await tick(5)
+  const w2 = (await nextWs(2))!
+  w2.open(); await real()
+  w2.reply(Op.BIND, BIND_OK); await real()
+  assert.equal(requests(w2, Op.RESUME), 1, '전제 — 이어받으러 RESUME')
+  w2.reply(Op.RESUME, { code: 2008, name: 'SESSION_NOT_FOUND', permanent: false }, false); await real()
+  assert.ok(r.labels.includes('SES.C.RESUMING.resume_2008'), r.labels.join(' · '))
+  for (let i = 0; i < 300 && requests(w2, Op.ROOM_JOIN) === 0; i++) await tick(10)   // 다시 입장은 몰림 분산(massJitterMs) 뒤
+  assert.deepEqual([closes() > 0, r.rebuilt, requests(w2, Op.ROOM_JOIN)], [true, 1, 1], 'CP-CODE-SESSION-NOT-FOUND② — 전면 재구축: 미디어 닫음 · rebuilt 1 · 든 방(r1) ROOM_JOIN 다시 1')
+  await r.c.close()
+})
