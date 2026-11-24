@@ -304,10 +304,10 @@ test('SD-ENTRY-LINK-LINK-EVENT①②③ — LINK_EVENT{suspect} 가 ENTRY.linkEv
     await note(y.r, Op.LINK_EVENT, { type: 'suspect', sfu_id: 'sfu-a', ufrag: 'subUf1' })
     assert.equal(spy.n('linkEvent'), 2)
     assert.equal(y.link.state, 'wobbly', 'SD-ENTRY-LINK-LINK-EVENT③ — 복구(기다림) 중이면 흡수')
-    assert.equal(heartbeats(y), hb1, 'SD-ENTRY-LINK-LINK-EVENT③ — 흡수 — 새 복구 0')
+    assert.equal(heartbeats(y), hb1, 'SD-ENTRY-LINK-LINK-EVENT③ — 흡수 — 새 복구 0 · C-sym-R-LINK-EVENT-SYMPTOMS-2')
     await until(() => heartbeats(y) > hb1)
     await tick(20)
-    assert.equal(heartbeats(y) - hb1, 1, 'SD-ENTRY-LINK-LINK-EVENT③ — 복구 시작 1회(기다림 만료의 WS 점검 하나)')
+    assert.equal(heartbeats(y) - hb1, 1, 'SD-ENTRY-LINK-LINK-EVENT③ — 복구 시작 1회(기다림 만료의 WS 점검 하나) · C-sym-R-LINK-EVENT-SYMPTOMS-2')
     await y.r.c.close()
   } finally { spy.restore() }
 })
@@ -396,8 +396,8 @@ test('SD-ENTRY-LINK-APPLY-TIMEOUT — 새 자격 적용 뒤 iceRestartTimeoutMs 
     await tick(OPTS.iceRestartTimeoutMs / 2)
     assert.equal(spy.n('applyTimeout'), 0, 'SD-ENTRY-LINK-APPLY-TIMEOUT — 시한 전 0')
     await until(() => spy.n('applyTimeout') === 1)
-    assert.equal(spy.steps['applyTimeout']![0] !== null, true, 'SD-ENTRY-LINK-APPLY-TIMEOUT — 시한 만료가 ENTRY.applyTimeout 하나(위가 받았다)')
-    assert.equal(x.link.state, 'restarting')
+    assert.equal(spy.steps['applyTimeout']![0] !== null, true, 'SD-ENTRY-LINK-APPLY-TIMEOUT — 시한 만료가 ENTRY.applyTimeout 하나(위가 받았다) · PL-SDK-ICE-RESTART-TIMEOUT-MS')
+    assert.equal(x.link.state, 'restarting', 'PL-SDK-ICE-RESTART-TIMEOUT-MS — 같은 칸 재시도 · rebuilding 0')
     await until(() => heartbeats(x) > hb0)
     await x.r.c.close()
   } finally { spy.restore() }

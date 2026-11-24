@@ -94,8 +94,8 @@ test('SD-CATEGORY-BUG — 1xxx 는 재시도 0(permanent 가 거짓으로 와도
   r.ws.answer(joinFrame(r.ws, 'r1'), FAIL(1002, 'INVALID_PAYLOAD'), false)
   await tick(400)
   const e = await p
-  assert.ok(e instanceof OxLensError && e.category === 'bug' && e.code === 1002, 'SD-CATEGORY-BUG — bug 로 reject')
-  assert.equal(r.ws.requests(Op.ROOM_JOIN).length, 1, 'SD-CATEGORY-BUG — 재시도 0')
+  assert.ok(e instanceof OxLensError && e.category === 'bug' && e.code === 1002, 'SD-CATEGORY-BUG — bug 로 reject · CP-CODE-INVALID-PAYLOAD②')
+  assert.equal(r.ws.requests(Op.ROOM_JOIN).length, 1, 'SD-CATEGORY-BUG — 재시도 0 · C-sym-R-ERR-SYMPTOMS-1')
 })
 
 test('SD-CATEGORY-AUTH — 2xxx 는 auth · 재접속 중의 2003 은 tokenRequired 가 먼저 받는다(앱 reject 0 · 새 토큰으로 이어간다)', async () => {
@@ -112,7 +112,7 @@ test('SD-CATEGORY-AUTH — 2xxx 는 auth · 재접속 중의 2003 은 tokenRequi
   const ws2 = FakeWS.made.at(-1)!
   ws2.open(); await tick()
   ws2.reply(Op.BIND, FAIL(2003, 'TOKEN_EXPIRED'), false); await tick(5)
-  assert.deepEqual([tokens, closed], [[{ cause: 'expired' }], []], 'SD-CATEGORY-AUTH — 재접속 갈래의 2003 → tokenRequired(closed 0)')
+  assert.deepEqual([tokens, closed], [[{ cause: 'expired' }], []], 'SD-CATEGORY-AUTH — 재접속 갈래의 2003 → tokenRequired(closed 0) · CP-CODE-TOKEN-EXPIRED②')
   r.c.setToken('tok-2'); await tick(5)
   const ws3 = FakeWS.made.at(-1)!
   ws3.open(); await tick()
@@ -188,7 +188,7 @@ test('SD-CATEGORY-SERVER — 5xxx 는 기본 재시도 3회(300 · 1200 · 2700m
     r.ws.answer(joinFrame(r.ws, 'r1'), FAIL(5003, 'INTERNAL_ERROR'), false)
     await flush()
     const e = await p
-    assert.equal(r.ws.requests(Op.ROOM_JOIN).length, 4, 'SD-CATEGORY-SERVER — 처음 + 재시도 3')
+    assert.equal(r.ws.requests(Op.ROOM_JOIN).length, 4, 'SD-CATEGORY-SERVER — 처음 + 재시도 3 · PL-SDK-RETRY-LADDER')
     assert.ok(e instanceof OxLensError && e.category === 'server' && e.code === 5003, 'SD-CATEGORY-SERVER — 다 한 뒤 server reject')
   } finally { mock.timers.reset() }
 })
@@ -280,12 +280,12 @@ test('SD-NAME-DEVICE-TIMEOUT — 프롬프트 방치가 deviceAcquireTimeoutMs �
   const c = client({ deviceAcquireTimeoutMs: 30 })
   const t0 = performance.now()
   const e = await c.media.acquire({ microphone: true }).then(() => null, (y: unknown) => y)
-  assert.ok(e instanceof OxLensError && e.name === 'DEVICE_TIMEOUT' && e.category === 'device', 'SD-NAME-DEVICE-TIMEOUT — reject')
+  assert.ok(e instanceof OxLensError && e.name === 'DEVICE_TIMEOUT' && e.category === 'device', 'SD-NAME-DEVICE-TIMEOUT — reject · PL-SDK-DEVICE-ACQUIRE-TIMEOUT-MS')
   assert.ok(performance.now() - t0 >= 28, '시한 뒤에')
   assert.equal(e.details?.['blockedBy'], undefined, 'SD-NAME-DEVICE-TIMEOUT — blockedBy 없음')
   const late = devTrack('audio')
   env.hold!(late); await tick()
-  assert.deepEqual([late.stops, late.readyState], [1, 'ended'], 'SD-NAME-DEVICE-TIMEOUT — 늦은 스트림 stop(표시등 0)')
+  assert.deepEqual([late.stops, late.readyState], [1, 'ended'], 'SD-NAME-DEVICE-TIMEOUT — 늦은 스트림 stop(표시등 0) · PL-SDK-DEVICE-ACQUIRE-TIMEOUT-MS')
 })
 
 test('SD-NAME-DEVICE-OTHER — AbortError · SecurityError · TypeError · InvalidStateError · NotSupportedError → DEVICE_OTHER · cause 로 가른다', async () => {

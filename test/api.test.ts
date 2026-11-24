@@ -256,7 +256,7 @@ test('SD-EVENT-AUDIO-PLAYBACK — autoplay 가 막히면 audioPlayback(false) ·
   assert.deepEqual([seen, c.media.audio.playbackAllowed], [[false], false], 'SD-EVENT-AUDIO-PLAYBACK — 막힘: audioPlayback(false)')
   blocked = false
   await c.media.startAudio()
-  assert.deepEqual([seen, c.media.audio.playbackAllowed], [[false, true], true], 'SD-EVENT-AUDIO-PLAYBACK — 풀림: audioPlayback(true)')
+  assert.deepEqual([seen, c.media.audio.playbackAllowed], [[false, true], true], 'SD-EVENT-AUDIO-PLAYBACK — 풀림: audioPlayback(true) · SD-API-MEDIA-AUDIO-PLAYBACK-ALLOWED')
   await c.close()
 })
 
@@ -279,7 +279,7 @@ test('SD-EVENT-MEDIA-DEVICES-CHANGE — 장치 핫플러그는 media.devices 의
   assert.deepEqual(seen, [
     { added: ['mic-3'], removed: [], list: ['mic-1', 'mic-2', 'cam-1', 'mic-3'] },
     { added: [], removed: ['mic-2'], list: ['mic-1', 'cam-1', 'mic-3'] },
-  ], 'SD-EVENT-MEDIA-DEVICES-CHANGE — change{added,removed,list} 1 씩(늘어난 것 · 줄어든 것 · 전량)')
+  ], 'SD-EVENT-MEDIA-DEVICES-CHANGE — change{added,removed,list} 1 씩(늘어난 것 · 줄어든 것 · 전량) · SD-API-MEDIA-DEVICES-ON-CHANGE')
 })
 
 test('SD-EVENT-LOCAL-TRACK-ENDED — 장치 상실 · 대체 없음이면 ended{device_lost}(발행을 푼다 · idle) · 반이중이면 ptt.state.phase off', async () => {

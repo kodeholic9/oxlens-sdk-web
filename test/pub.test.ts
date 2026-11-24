@@ -332,13 +332,13 @@ test('SD-EFFECT-PUB-APP-REVOKED · SD-EFFECT-PUB-TRANSCEIVER-INACTIVE — 서버
     await note(x.r, Op.TRACK_EVENT, { action: 'remove', room_id: 'r1', tracks: [mine('t-mic')], version: vers(2) })
     const plan = planOf(spy, 'revoked')
     assert.deepEqual(plan.events, ['ended'], 'SD-EFFECT-PUB-APP-REVOKED — 결합 plan() 이 ended 를 낸다')
-    assert.deepEqual(ended, [{ reason: 'revoked' }], "SD-EFFECT-PUB-APP-REVOKED — LocalTrack.ended{reason:'revoked'}")
-    assert.equal(t.state, 'idle', 'SD-EFFECT-PUB-APP-REVOKED — state idle')
+    assert.deepEqual(ended, [{ reason: 'revoked' }], "SD-EFFECT-PUB-APP-REVOKED — LocalTrack.ended{reason:'revoked'} · C-proc-RULE-PUB-REVOKED②")
+    assert.equal(t.state, 'idle', 'SD-EFFECT-PUB-APP-REVOKED — state idle · C-proc-RULE-PUB-REVOKED②')
     assert.ok(plan.actions.includes('transceiver.inactive'), 'SD-EFFECT-PUB-TRANSCEIVER-INACTIVE — 결합 plan() 이 transceiver.inactive 를 낸다')
-    assert.deepEqual([x.peer.deactivated.length, x.peer.slots[0]!.transceiver.direction], [1, 'inactive'], 'SD-EFFECT-PUB-TRANSCEIVER-INACTIVE — 그 트랜시버를 inactive 로')
+    assert.deepEqual([x.peer.deactivated.length, x.peer.slots[0]!.transceiver.direction], [1, 'inactive'], 'SD-EFFECT-PUB-TRANSCEIVER-INACTIVE — 그 트랜시버를 inactive 로 · C-proc-RULE-PUB-REVOKED②')
     await tick()
     assert.ok(x.peer.assembled > before, 'SD-EFFECT-PUB-TRANSCEIVER-INACTIVE — 재협상')
-    assert.equal(pubReqs(x, 'remove').length, 0, 'remove 송신 0 — 발행은 이미 없다(SDK:RULE-MOD-TEARDOWN 권한 회수)')
+    assert.equal(pubReqs(x, 'remove').length, 0, 'remove 송신 0 — 발행은 이미 없다(SDK:RULE-MOD-TEARDOWN 권한 회수) · C-proc-RULE-PUB-REVOKED①')
     assert.equal(nav.gum[0]!.track.stops, 1, 'SD-EFFECT-PUB-APP-REVOKED — Source 를 멈춘다(owner sdk · SDK:RULE-MOD-TEARDOWN 권한 회수 행 — 카메라 · 마이크 표시등이 꺼진다)')
     await t.stop()
     assert.equal(nav.gum[0]!.track.stops, 1, '끝난 트랙의 stop() 은 아무것도 안 한다(이미 멈췄다)')
@@ -388,10 +388,10 @@ test('SD-API-LOCAL-TRACK-STOP — stop() 은 remove 하나 · 트랜시버 유�
   t.on('ended', (e) => ended.push(e))
   const s = t.stop(); await tick()
   answerLast(x, Op.PUBLISH_TRACKS); await s
-  assert.deepEqual(pubReqs(x, 'remove').map((b) => b.track_ids), [['t-mic']], 'SD-API-LOCAL-TRACK-STOP — remove 하나(내 track_id)')
-  assert.deepEqual([x.peer.deactivated.length, x.peer.slots[0]!.transceiver.direction], [0, 'sendonly'], 'SD-API-LOCAL-TRACK-STOP — 트랜시버 유지 · inactive 로 돌리지 않는다')
-  assert.equal(t.state, 'idle', 'SD-API-LOCAL-TRACK-STOP — idle')
-  assert.deepEqual(ended, [{ reason: 'stopped' }])
+  assert.deepEqual(pubReqs(x, 'remove').map((b) => b.track_ids), [['t-mic']], 'SD-API-LOCAL-TRACK-STOP — remove 하나(내 track_id) · C-proc-RULE-PUB-OFF①')
+  assert.deepEqual([x.peer.deactivated.length, x.peer.slots[0]!.transceiver.direction], [0, 'sendonly'], 'SD-API-LOCAL-TRACK-STOP — 트랜시버 유지 · inactive 로 돌리지 않는다 · C-proc-RULE-PUB-OFF②')
+  assert.equal(t.state, 'idle', 'SD-API-LOCAL-TRACK-STOP — idle · C-proc-RULE-PUB-OFF③')
+  assert.deepEqual(ended, [{ reason: 'stopped' }], 'C-proc-RULE-PUB-OFF③ — ended{stopped}')
 })
 
 test('SD-API-LOCAL-TRACK-SET-MUTED — setDuplex 뒤 enabled=true · 반이중 트랙 setMuted 는 wire 전에 STATE_HALF_DUPLEX_NO_MUTE · 3006 은 permanent · half 기준 방이 없으면 STATE_NO_SPEAKING_ROOM(wire 0)', async () => {
@@ -833,7 +833,7 @@ test('SD-ENTRY-PUB-MOVE-IN — 발행 방이 섰다(위 이음매 pub.move_in)�
     assert.deepEqual(sent.map((b) => b.room_id), ['r3'], 'SD-ENTRY-PUB-MOVE-IN② — PUBLISH_TRACKS{add} 하나(새 방) · 옮기던 트랙이 아닌 것은 보낼 것 0')
     answerAdd(x, 't-mic-b'); await tick(); await tick()
     assert.deepEqual([x.mic.state, x.mic.server, failed.length], ['sending', 'sfu-b', 0], 'SD-ENTRY-PUB-MOVE-IN② — 새 서버에서 sending · 실패(3007 등) 0')
-    assert.deepEqual([pubReqs(x, 'remove').at(-1)!.room_id, pubReqs(x, 'add').at(-1)!.room_id], ['r1', 'r3'], 'SD-API-CLIENT-SET-SPEAKING-ROOM③ — 서버를 건너면 옛 서버 트랙 remove(moveOut) → 새 발행 방이 서면 그 서버에 add(moveIn · 3007 0)')
+    assert.deepEqual([pubReqs(x, 'remove').at(-1)!.room_id, pubReqs(x, 'add').at(-1)!.room_id], ['r1', 'r3'], 'C-proc-RULE-AFF-CHANGE-PROC④ · SD-API-CLIENT-SET-SPEAKING-ROOM③ — 서버를 건너면 옛 서버 트랙 remove(moveOut) → 새 발행 방이 서면 그 서버에 add(moveIn · 3007 0)')
   } finally { spy.restore() }
 })
 

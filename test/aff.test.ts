@@ -467,7 +467,7 @@ test('SD-API-CLIENT-SPEAKING-ROOM — pub_room 이 바뀔 때마다 speakingRoom
   const p1 = r.c.setSpeakingRoom('r1')
   await affReply(r, res(['r1', 'r2'], 'r1'))
   await p1
-  assert.deepEqual([seen.length, r.c.speakingRoom === r.c.rooms.get('r1'), seen[0] === r.c.rooms.get('r1')], [1, true, true], 'SD-API-CLIENT-SPEAKING-ROOM — 바뀜 하나에 이벤트 하나 · 그 방 핸들')
+  assert.deepEqual([seen.length, r.c.speakingRoom === r.c.rooms.get('r1'), seen[0] === r.c.rooms.get('r1')], [1, true, true], 'C-proc-RULE-AFF-CHANGE-PROC② · SD-API-CLIENT-SPEAKING-ROOM — 바뀜 하나에 이벤트 하나 · 그 방 핸들')
   const p3 = r.c.setSpeakingRoom('r3')
   await affReply(r, res(['r1', 'r2'], null))
   await affReply(r, res(['r3'], 'r3'))
@@ -500,7 +500,7 @@ test('SD-API-CLIENT-SET-SPEAKING-ROOM — 전환은 AFFILIATION 만(발언권 RE
   await p
   assert.deepEqual(f.body, { pub_deselect: 'r1', pub_deselect_join_id: 'j-r1', pub_select: 'r2', pub_select_join_id: 'j-r2' }, 'SD-API-CLIENT-SET-SPEAKING-ROOM — 같은 서버면 소속 요청 하나')
   const sent = r.ws.frames().filter((x) => x.kind === 'request').slice(before).map((x) => x.op)
-  assert.deepEqual(sent, [Op.AFFILIATION], 'SD-API-CLIENT-SET-SPEAKING-ROOM① — WS 요청은 AFFILIATION 만(재발행 · 재협상 0)')
+  assert.deepEqual(sent, [Op.AFFILIATION], 'SD-API-CLIENT-SET-SPEAKING-ROOM① — WS 요청은 AFFILIATION 만(재발행 · 재협상 0) · C-proc-RULE-AFF-CHANGE-PROC①')
   assert.ok(!dc.includes(C.Type.REQUEST) && !dc.includes(C.Type.RELEASE), 'SD-API-CLIENT-SET-SPEAKING-ROOM①② — 발언권 REQUEST 0 · 클라 RELEASE 0')
   assert.deepEqual([h1.ptt.state.phase, h1.ptt.state.lastEnd], ['no_permission', 'moved'], "SD-API-CLIENT-SET-SPEAKING-ROOM② — 응답 뒤 옛 방 no_permission · lastEnd:'moved'")
   assert.equal(r.core.rooms.get('r2')!.floor.st.isPub, true, 'SD-API-CLIENT-SET-SPEAKING-ROOM — 새 방이 발언 방(이음매 floor.pub_select)')

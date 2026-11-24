@@ -58,7 +58,7 @@ test('연:SES.C.CONNECTING.open — 소켓이 열리면 BIND 부터 · 토큰은
   const p = c.connect()
   await tick()
   const ws = FakeWS.made[0]!
-  assert.equal(ws.url, 'wss://hub.example/media/ws')
+  assert.equal(ws.url, 'wss://hub.example/media/ws', 'C-sym-R-TRN-WS-AUTH-SYMPTOMS-1 · C-sym-R-SES-BIND-SYMPTOMS-1 — 질의값에 토큰 0(토큰은 BIND 몸)')
   ws.open()
   await tick()
   const bind = ws.last(Op.BIND)
@@ -97,7 +97,7 @@ test('SDK:IMPL-SES-API connect — 최초 접속의 토큰 요구(2003)는 rejec
   const p = c.connect()
   await tick(); FakeWS.made[0]!.open(); await tick()
   FakeWS.made[0]!.reply(Op.BIND, { code: 2003, name: 'TOKEN_EXPIRED', permanent: false }, false)
-  await assert.rejects(p, (e: unknown) => e instanceof OxLensError && e.category === 'auth' && e.code === 2003)
+  await assert.rejects(p, (e: unknown) => e instanceof OxLensError && e.category === 'auth' && e.code === 2003, 'CP-CODE-TOKEN-EXPIRED① — 최초 접속의 2003 은 reject')
   assert.equal(asked, 0)
   assert.equal(c.session.state, 'disconnected')
 })
@@ -138,7 +138,7 @@ test('연:SES.fact.LeaveReasons 2010 — 다시 붙지 않는다 · closed{retry
   await tick(5)
   assert.equal(c.session.state, 'disconnected')
   assert.deepEqual(closed.map((x) => [x.code, x.retryable]), [[2010, false]])
-  assert.equal(FakeWS.made.length, 1)
+  assert.equal(FakeWS.made.length, 1, 'CP-CODE-DUPLICATE-SESSION② — 재접속 0(무한 재접속 0)')
   assert.deepEqual(c.session.reason, { code: 2010, name: 'DUPLICATE_SESSION' })
 })
 
@@ -341,7 +341,7 @@ test('SD-ENTRY-SES-SOCK-OPEN · SD-ENTRY-SES-BIND-RES — 소켓 열림은 ENTRY
     assert.equal(spy.n('sockOpen'), 0)
     ws.open(); await real()
     assert.equal(spy.n('sockOpen'), 1, 'SD-ENTRY-SES-SOCK-OPEN — WebSocket open 하나에 ENTRY.sockOpen 하나')
-    assert.equal(requests(ws, Op.BIND), 1, 'SD-ENTRY-SES-SOCK-OPEN — 위가 낸 BIND')
+    assert.equal(requests(ws, Op.BIND), 1, 'SD-ENTRY-SES-SOCK-OPEN — 위가 낸 BIND · C-proc-SES.C.CONNECTING.open①')
     assert.equal(spy.n('bindRes'), 0)
     ws.reply(Op.BIND, BIND_OK); await p
     assert.equal(spy.n('bindRes'), 1, 'SD-ENTRY-SES-BIND-RES — 접속 응답 하나에 ENTRY.bindRes 하나')
@@ -472,7 +472,7 @@ test('SD-ENTRY-SES-EXPIRE · SD-API-SESSION-REASON — 위가 건 타이머 만�
     const p = r.c.connect()
     await flush(); lastWs().open(); await flush()
     assert.deepEqual(armed(), SES.armed(r.core.ses), 'SD-ENTRY-SES-EXPIRE — 도는 타이머 = 위 armed()')
-    assert.deepEqual(armed(), ['TBind'], 'SD-ENTRY-SES-EXPIRE — BIND 응답 대기 중에는 T-bind 하나')
+    assert.deepEqual(armed(), ['TBind'], 'SD-ENTRY-SES-EXPIRE — BIND 응답 대기 중에는 T-bind 하나 · C-proc-SES.C.CONNECTING.open②')
     mock.timers.tick(SES.TIMER_MS.TBind! - 1)
     assert.equal(spy.n('expire'), 0, 'SD-ENTRY-SES-EXPIRE — 값 = 위 원장(T-bind 직전 0)')
     assert.equal(r.core.clock.ms('Backoff'), SES.LADDER.waits[0], 'SD-ENTRY-SES-EXPIRE — 백오프 첫 칸 = 위 사다리')
@@ -544,10 +544,10 @@ test('SD-EFFECT-SES-APP-BUG — 재접속 중이면 closed{retryable:false} 하�
   const ws = await up(b)
   ws.close(); await tick(5)
   await bind(FAIL(1004, 'BAD_VERSION'), false)
-  assert.deepEqual(b.closed, [{ code: 1004, name: 'BAD_VERSION', retryable: false }], 'SD-EFFECT-SES-APP-BUG① — 재접속 중 closed{retryable:false} 하나')
+  assert.deepEqual(b.closed, [{ code: 1004, name: 'BAD_VERSION', retryable: false }], 'SD-EFFECT-SES-APP-BUG① — 재접속 중 closed{retryable:false} 하나 · CP-CODE-VERSION-MISMATCH②')
   assert.equal(b.c.session.state, 'disconnected')
   await tick(10)
-  assert.equal(FakeWS.made.length, 2, '다시 붙지 않는다')
+  assert.equal(FakeWS.made.length, 2, '다시 붙지 않는다 · CP-CODE-VERSION-MISMATCH②')
 })
 
 test('SD-EFFECT-SES-APP-REBUILT — 이어받기 실패 뒤 새 세션이면 rebuilt 하나 · 같은 방 핸들이 rebuilding → rebuilt(다시 입장)', async () => {
@@ -779,7 +779,7 @@ test('SD-EVENT-TOKEN-REQUIRED — cause 는 expired 하나(BIND 2003 · HTTP 401
   try { await assert.rejects(r.c.listRooms()) } finally { g.fetch = savedFetch }
   r.c.join('r1').catch(() => undefined); await real()
   ws.reply(Op.ROOM_JOIN, FAIL(4004, 'LISTEN_LIMIT'), false); await real()
-  assert.equal(r.tokens.length, 1, 'SD-EVENT-TOKEN-REQUIRED② — 4004 로는 발동 0(401 하나만)')
+  assert.equal(r.tokens.length, 1, 'SD-EVENT-TOKEN-REQUIRED② — 4004 로는 발동 0(401 하나만) · CP-CODE-TOKEN-EXPIRED③')
   ws.close(); await tick(5)
   ws = await bind(FAIL(2003, 'TOKEN_EXPIRED'), false)
   assert.deepEqual(r.tokens, [{ cause: 'expired' }, { cause: 'expired' }], 'SD-EVENT-TOKEN-REQUIRED① — cause 는 expired 하나')

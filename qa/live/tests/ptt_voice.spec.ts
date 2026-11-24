@@ -44,7 +44,7 @@ test('PTT-01 허가 동안만 슬롯이 흐른다', { annotation: { type: 'spec'
     .toBe(0)
 })
 
-test('PTT-02 청취자가 화자를 안다 — DC 축', { annotation: { type: 'spec', description: 'CP-MSG-FLOOR-TAKEN' } }, async ({ browser }) => {
+test('PTT-02 청취자가 화자를 안다 — DC 축', { annotation: { type: 'spec', description: 'CP-MSG-FLOOR-TAKEN · C-sym-EX-LINK-SDP-LISTEN-ONLY-1' } }, async ({ browser }) => {
   const ctx = await browser.newContext()
   const ROOM2 = S.room('notice')
   await ensureRoom(ROOM2)

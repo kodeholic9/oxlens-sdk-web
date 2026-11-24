@@ -193,7 +193,7 @@ test('SD-ENTRY-TRK-NEGO-OK · SD-ENTRY-TRK-NEGO-FAIL — 그 서버 협상 결�
     assert.equal(spy.n('negoOk') - ok0, okRes * 2, 'SD-ENTRY-TRK-NEGO-OK — 협상 성공 하나에 그 서버의 방마다 ENTRY.negoOk 하나')
     assert.deepEqual([...new Set(perRoom('nego'))].sort(), ['r1', 'r2'], 'SD-ENTRY-TRK-NEGO-OK — 다른 서버 방(rb)에는 0')
     const sent = r.ws.requests(Op.READY).slice(ready0).map((f) => f.body as { room_id: string; arev: number })
-    assert.deepEqual(sent.map((b) => b.room_id).sort(), ['r1', 'r2'], 'SD-ENTRY-TRK-NEGO-OK — 그 서버의 방마다 READY')
+    assert.deepEqual(sent.map((b) => b.room_id).sort(), ['r1', 'r2'], 'SD-ENTRY-TRK-NEGO-OK — 그 서버의 방마다 READY · C-sym-R-SUB-READY-SYMPTOMS-1')
     assert.ok(sent.every((b) => b.arev === 5), 'SD-ENTRY-TRK-NEGO-OK — READY 는 그 협상에 쓴 표의 arev')
     const fail0 = spy.n('negoFail')
     const ready1 = r.ws.requests(Op.READY).length
@@ -203,7 +203,7 @@ test('SD-ENTRY-TRK-NEGO-OK · SD-ENTRY-TRK-NEGO-FAIL — 그 서버 협상 결�
     const failRes = r.trace.slice(t1).filter((t) => t.layer === 'LINK' && t.key === 'sfu-a' && t.label === 'LINK.C.any.nego_fail').length
     assert.ok(failRes >= 1)
     assert.equal(spy.n('negoFail') - fail0, failRes * 2, 'SD-ENTRY-TRK-NEGO-FAIL — 협상 실패 하나에 그 서버의 방마다 ENTRY.negoFail 하나')
-    assert.equal(r.ws.requests(Op.READY).length, ready1, 'SD-ENTRY-TRK-NEGO-FAIL — 실패했으면 READY 를 보내지 않는다')
+    assert.equal(r.ws.requests(Op.READY).length, ready1, 'SD-ENTRY-TRK-NEGO-FAIL — 실패했으면 READY 를 보내지 않는다 · C-sym-R-SUB-READY-SYMPTOMS-3')
     const ready2 = r.ws.requests(Op.READY).length
     await join(r, 'r3')
     const owed = r.ws.requests(Op.READY).slice(ready2).map((f) => (f.body as { room_id: string }).room_id)

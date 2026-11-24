@@ -12,11 +12,11 @@ const pub: Sdp.Wire = { sc: SC, creds: { ufrag: 'pubUf1', pwd: 'pubPw1' }, udp: 
 const lines = (s: string): string[] => s.split('\r\n').filter((l) => l)
 
 test('연:EX-LINK-SDP-SUB-OFFER — 배정표만으로 구독 offer 를 짓는다(빈 줄도 같은 모양)', () => {
-  assert.deepEqual(lines(Sdp.subOffer(sub, { id: '1756000000000', version: 1 }, ROWS)), SUB_OFFER)
+  assert.deepEqual(lines(Sdp.subOffer(sub, { id: '1756000000000', version: 1 }, ROWS)), SUB_OFFER, 'C-sym-RULE-LINK-SDP-SUB-MLINE-1 · C-sym-RULE-LINK-SDP-SUB-MLINE-6 · C-sym-R-LINK-SDP-WE-1PC-2 — 빈 줄도 port · BUNDLE 유지 · FID · setup:passive')
 })
 
 test('연:EX-LINK-SDP-PUB-ANSWER — offer 의 m-line 순서 · 개수 그대로 · rtcp-fb 만 서버 값', () => {
-  assert.deepEqual(lines(Sdp.answer(pub, Sdp.parse(PUB_OFFER), () => ROOM_OPUS_FMTP)), PUB_ANSWER)
+  assert.deepEqual(lines(Sdp.answer(pub, Sdp.parse(PUB_OFFER), () => ROOM_OPUS_FMTP)), PUB_ANSWER, 'C-sym-R-LINK-SDP-WE-1PC-2 — setup:passive · PT · 프로파일 · extmap 번호는 offer 그대로')
 })
 
 test('연:EX-LINK-SDP-LISTEN-ONLY — m=application 하나로 협상이 선다', () => {
@@ -26,7 +26,7 @@ test('연:EX-LINK-SDP-LISTEN-ONLY — m=application 하나로 협상이 선다',
 test('연:RULE-LINK-SDP-SUB-MLINE 정렬 — mid 수치 오름차순("10" 은 "2" 뒤)', () => {
   const rows = [{ ...ROWS[2]!, mid: '10' }, { ...ROWS[0]!, mid: '2' }]
   const got = lines(Sdp.subOffer(sub, { id: '1', version: 1 }, rows)).filter((l) => l.startsWith('a=mid:'))
-  assert.deepEqual(got, ['a=mid:2', 'a=mid:10'])
+  assert.deepEqual(got, ['a=mid:2', 'a=mid:10'], 'C-sym-RULE-LINK-SDP-SUB-MLINE-2 — mid 순서 = 서버 순서')
 })
 
 test('연:RULE-LINK-SDP-SUB-MLINE RTX — 짝이 깨지면 실패로 다룬다', () => {
