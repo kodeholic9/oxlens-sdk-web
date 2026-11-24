@@ -1172,16 +1172,39 @@ test('연:DEV-FLR-NOPERM-REVOKE-RELEASE — 허가 없음에서 사유 3 회수�
   assert.equal(u.f.st.cs, 'NOPERM')
   let n = u.sent.length
   u.rx(revoke(3))
-  assert.deepEqual([u.f.st.cs, msgs(u.sent.slice(n))], ['NOPERM', [C.Type.RELEASE]], 'NOPERM 사유 3 — RELEASE 하나로 서버를 꺼낸다')
+  assert.deepEqual([u.f.st.cs, msgs(u.sent.slice(n))], ['NOPERM', [C.Type.RELEASE]], 'C-proc-RULE-FLR-PROC-PREL-REVOKE② — NOPERM 사유 3 — RELEASE 하나(상태 그대로)로 서버를 꺼낸다')
   n = u.sent.length
   u.rx(revoke(2))
-  assert.deepEqual([u.f.st.cs, msgs(u.sent.slice(n))], ['NOPERM', []], 'NOPERM 다른 사유 — 지난 허가의 늦은 회수라 버린다')
+  assert.deepEqual([u.f.st.cs, msgs(u.sent.slice(n))], ['NOPERM', []], 'C-proc-RULE-FLR-PROC-PREL-REVOKE② — NOPERM 다른 사유 — 지난 허가의 늦은 회수라 버린다')
   await pressed(u)
   assert.equal(u.f.st.cs, 'PREQ')
   n = u.sent.length
   u.rx(revoke(3))
-  assert.deepEqual([u.f.st.cs, msgs(u.sent.slice(n))], ['PREQ', []], 'PREQ — 아직 못 받은 허가의 정상 회수와 가를 수 없어 놓기를 보내지 않는다(모형 core H7)')
+  assert.deepEqual([u.f.st.cs, msgs(u.sent.slice(n))], ['PREQ', []], 'C-proc-RULE-FLR-PROC-PREL-REVOKE② — PREQ — 아직 못 받은 허가의 정상 회수와 가를 수 없어 놓기를 보내지 않는다(모형 core H7)')
   u.f.dispose()
+})
+
+test('C-proc-RULE-FLR-PROC-PREL-REVOKE — pending Release 의 REVOKE 는 사유만 표시(상태 · T100 그대로) · queued 의 REVOKE 는 버린다 · 어느 상태든 ACK 0', async () => {
+  const u = unit()
+  await pressed(u)
+  u.rx(granted())
+  await u.f.release()
+  await Promise.resolve()
+  const before = { cs: u.f.st.cs, c100: u.f.st.c100, armed: FLR.armed(u.f.st) }
+  assert.deepEqual(before, { cs: 'PREL', c100: 1, armed: ['T100'] }, '전제 — pending Release · T100')
+  const n = u.sent.length, rv = u.ev.revoked.length
+  const r = revoke(2)
+  u.rx(r)
+  assert.deepEqual({ cs: u.f.st.cs, c100: u.f.st.c100, armed: FLR.armed(u.f.st) }, before, 'C-proc-RULE-FLR-PROC-PREL-REVOKE① — pending Release: 상태 변화 0 · T100 재전송 그대로')
+  assert.equal(u.ev.revoked.length - rv, 1, 'C-proc-RULE-FLR-PROC-PREL-REVOKE① — 사유 표시 1')
+  assert.deepEqual(msgs(u.sent.slice(n)), [], 'C-proc-RULE-FLR-PROC-PREL-REVOKE③ — ACK 0(RELEASE 도 0)')
+  u.f.dispose()
+  const q = unit()
+  set(q, { cs: 'QUEUED', sub: 'WAIT', want: true })
+  const qs = q.f.st
+  q.rx(revoke(3))
+  assert.deepEqual([q.f.st, msgs(q.sent)], [qs, []], 'C-proc-RULE-FLR-PROC-PREL-REVOKE②③ — queued: 버린다 — 상태 변화 0 · RELEASE 0 · ACK 0')
+  q.f.dispose()
 })
 
 test('C-proc-RULE-FLR-PROC-PERM-RELEASE③ · C-proc-RULE-FLR-PROC-REVOKE③ — pending Release 는 승계 TAKEN · unicast IDLE 로 no_permission · 확인 없으면 T100 마다 RELEASE 다시(놓기 · 회수 두 입구)', async () => {

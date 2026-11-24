@@ -3,8 +3,9 @@
 // 브라우저 없이 — 가짜 WebSocket(test/_ws) · 가짜 navigator · 가짜 발행 PeerLink(test/_pub) · ★진짜 PeerLink(internal/link/transport) 위에 가짜 RTCPeerConnection(이 파일).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { tick } from './_ws.js'
-import { SA, up, linkOf, enter, fakeTrack, type Rig } from './_rig.js'
+import { tick, FakeWS } from './_ws.js'
+import { SA, up, linkOf, enter, fakeTrack, BIND_OK, type Rig } from './_rig.js'
+import { createClient } from '../src/index.js'
 import { nav, dev, pubUp, mic, settlePublish, answerLast, pubReqs, live, type FT } from './_pub.js'
 import { PUB_OFFER, SC } from './_fixtures.js'
 import { Op, type TrackEntry, type MlineEntry } from '../src/internal/wire/ws.js'
@@ -175,4 +176,34 @@ test('SD-KNOB-SET-LAYER — setLayer 의 손잡이는 wire 만(SUBSCRIBE_LAYER) 
   await p
   assert.deepEqual(r.ws.frames().slice(sent).filter((f) => f.kind === 'request').map((f) => f.op), [Op.SUBSCRIBE_LAYER], 'SD-KNOB-SET-LAYER — wire 는 SUBSCRIBE_LAYER 하나')
   assert.deepEqual([touched, peer.assembled, (track as unknown as { muted: boolean }).muted], [[], asm, true], 'SD-KNOB-SET-LAYER — 브라우저 손잡이 0(수신 트랜시버 · 트랙 · 재협상 무변)')
+})
+
+test('C-proc-ROOM.C.NONE.join①③④ — 세션 active 전 join() 은 기다린다 · ROOM_JOIN 하나 · 1pc 는 요청 전에 연결(DC + inactive 트랜시버 + setLocalDescription) 하나를 세우고 번호표(codecs · extmap)를 싣는다', async () => {
+  FakeWS.made.length = 0
+  FakePC.made.length = 0
+  const proto = FakePC.prototype as unknown as { createDataChannel: (...a: unknown[]) => object }
+  const orig = proto.createDataChannel
+  const dcs: FakePC[] = []
+  proto.createDataChannel = function (this: FakePC, ...a: unknown[]) { dcs.push(this); return orig.apply(this, a) }
+  try {
+    const c = createClient({ base: 'https://hub.example', token: 'tok', pcMode: 'auto', massJitterMs: 0 })
+    const conn = c.connect()
+    await tick()
+    const ws = FakeWS.made[0]!
+    ws.open(); await tick()
+    const jp = c.join('r1').catch(() => undefined)
+    for (let i = 0; i < 5; i++) await tick()
+    assert.equal(ws.requests(Op.ROOM_JOIN).length, 0, 'C-proc-ROOM.C.NONE.join① — 세션이 active 가 되기 전엔 ROOM_JOIN 0(기다린다)')
+    ws.reply(Op.BIND, { ...BIND_OK, pc_mode: '1pc' })
+    await conn
+    for (let i = 0; i < 10; i++) await tick()
+    const reqs = ws.requests(Op.ROOM_JOIN)
+    assert.equal(reqs.length, 1, 'C-proc-ROOM.C.NONE.join③ — active 뒤 ROOM_JOIN 하나')
+    const body = reqs[0]!.body as { codecs?: unknown[]; extmap?: unknown[] }
+    assert.ok(Array.isArray(body.codecs) && body.codecs.length > 0 && Array.isArray(body.extmap) && body.extmap.length > 0, 'C-proc-ROOM.C.NONE.join④ — 1pc 번호표(codecs · extmap)를 ROOM_JOIN 에 싣는다')
+    const pc = FakePC.made[0]!
+    assert.deepEqual([FakePC.made.length, dcs.filter((x) => x === pc).length, pc.localDescription?.type, pc.trs.filter((x) => x.init !== null).map((x) => [x.kind, x.init!.direction])], [1, 1, 'offer', [['audio', 'inactive'], ['video', 'inactive']]], 'C-proc-ROOM.C.NONE.join④ — 요청 전에 연결 하나 — DC 하나 · inactive 트랜시버(audio · video) · setLocalDescription(offer)')
+    await c.close()
+    await jp
+  } finally { proto.createDataChannel = orig }
 })
