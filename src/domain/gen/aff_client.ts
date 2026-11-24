@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/aff/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 619041f25db89a1d · 영역 AFF 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 207c0df6ea211dc9 · 영역 AFF 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
@@ -112,7 +112,7 @@ export function res(s: St, ok: boolean, p: string, onPub: boolean, onWant: boole
     return done(s, { ...s, want: s.from, from: 'NONE' }, 'AFF.C.PUB.switch_in_skipped', [{ ws: 'AFFILIATION', part: 'req', pub_select: s.from }], ['app.aff_failed'], [], [])
   }
   if (p !== 'NONE' && s.pub === 'NONE') {
-    return done(s, { ...s, pub: p, wait: 'NONE', want: 'NONE', from: 'NONE' }, 'AFF.C.NOPUB.res_pub', [], ['app.affiliation'], [{ fx: 'floor.pub_select', to: 'FLR', at: 'room' }, { fx: 'pub.move_in', to: 'PUB', at: 'all' }], [])
+    return done(s, { ...s, pub: p, wait: 'NONE', want: 'NONE', from: 'NONE' }, 'AFF.C.NOPUB.res_pub', [], ['app.affiliation'], [{ fx: 'floor.pub_select', to: 'FLR', at: 'room' }, { fx: 'pub.move_out', to: 'PUB', at: 'all' }, { fx: 'pub.move_in', to: 'PUB', at: 'all' }], [])
   }
   if (p !== 'NONE' && s.pub !== p) {
     return done(s, { ...s, pub: p, wait: 'NONE', want: 'NONE', from: 'NONE' }, 'AFF.C.PUB.res_moved', [], ['app.affiliation'], [{ fx: 'floor.pub_away', to: 'FLR', at: 'room' }, { fx: 'floor.pub_select', to: 'FLR', at: 'room' }], [])
@@ -141,7 +141,7 @@ export function implicit(s: St, r: string, sel: boolean, p: string, onPub: boole
     return done(s, { ...s, back: 'NONE' }, 'AFF.C.any.implicit_back_busy', [], [], [], [])
   }
   if (sel && s.wait === 'JOIN' && s.want === r && p === r) {
-    return done(s, { ...s, pub: p, wait: 'NONE', want: 'NONE' }, 'AFF.C.any.implicit_joined', [], ['app.affiliation'], [{ fx: 'floor.pub_select', to: 'FLR', at: 'room' }], [])
+    return done(s, { ...s, pub: p, wait: 'NONE', want: 'NONE' }, 'AFF.C.any.implicit_joined', [], ['app.affiliation'], [{ fx: 'floor.pub_select', to: 'FLR', at: 'room' }, { fx: 'pub.move_out', to: 'PUB', at: 'all' }, { fx: 'pub.move_in', to: 'PUB', at: 'all' }], [])
   }
   if (sel && s.wait === 'JOIN' && s.want === r) {
     return done(s, { ...s, wait: 'NONE', want: 'NONE' }, 'AFF.C.any.implicit_join_unselected', [], ['app.aff_failed'], [], [])

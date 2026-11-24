@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/room/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 619041f25db89a1d · 영역 ROOM 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 207c0df6ea211dc9 · 영역 ROOM 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
@@ -85,7 +85,7 @@ export const READS = {
 
 /** 원장 — 타이머(ms) · 횟수 */
 export const TIMER_MS: Partial<Record<TimerName, number>> = {  }
-export const COUNTS = { BundleCap: 128, ClientMlines: 32, Sub1pc: 96, Sub2pc: 128, DispatchCh: 20, SlotBudget: 40, FullAudio: 25, FullVideo: 25, MaxRooms: 100 } as const
+export const COUNTS = { BundleCap: 128, ClientMlines: 32, Sub1pc: 96, Sub2pc: 128, DispatchCh: 20, SlotBudget: 40, FullAudio: 25, FullVideo: 25, MaxRooms: 20 } as const
 
 const done = (prev: St, s: St, label: string, out: Tx[], fx: Fx[], seams: Seam[], start: TimerName[]): Step => {
   for (const t of armed(s)) if (!armed(prev).includes(t) && !start.includes(t)) start.push(t)

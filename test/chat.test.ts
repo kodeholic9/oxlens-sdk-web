@@ -442,3 +442,15 @@ test('SDK:IMPL-CHAT-API fetchRec — talk.rec.path 를 서버 주소 뒤에 붙�
     assert.ok(none instanceof OxLensError && none.code === 3019 && calls.length === n, 'rec 가 없으면 보내지 않고 reject')
   } finally { g.fetch = saved }
 })
+
+test('CP-CODE-SPACE-NOT-FOUND② — 3012(permanent)는 SDK 가 다시 보내지 않는다', async () => {
+  const r = await rig()
+  const n = r.ws.requests(Op.MESSAGE).length
+  const q = r.c.chat.send('c-x', 'y', { msgId: 'u1/f3012' }).then(() => null, (e: unknown) => e)
+  await tick()
+  r.ws.reply(Op.MESSAGE, { code: 3012, name: 'SPACE_NOT_FOUND', permanent: true }, false)
+  await tick(400)
+  const e = await q
+  assert.ok(e instanceof OxLensError && e.code === 3012, String(e))
+  assert.equal(r.ws.requests(Op.MESSAGE).length, n + 1, 'CP-CODE-SPACE-NOT-FOUND② — 재시도 0(MESSAGE 하나)')
+})

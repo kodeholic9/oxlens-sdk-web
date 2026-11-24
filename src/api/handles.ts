@@ -110,7 +110,7 @@ export class Ptt {
     if (this.room.closed) throw toError(closedFault('CLOSED'))
     if (inHandler()) await nextTick()
     await wrap(this.room.core.untilActive())
-    await wrap(this.room.core.media.ensureHalfMic(this.room.id, o))
+    await wrap(this.room.core.media.enableHalf(this.room.id, o))
   }
 
   /** 반이중 영상 — 이 방의 미디어 코덱으로 · 송출은 발언권 게이트를 따른다 */

@@ -331,6 +331,8 @@ export class Core {
         return
       }
       case 'LINK_EVENT': {
+        // 정의된 type 은 suspect 하나 — 모르는 type 은 ACK 만(값 추가는 additive · 연:RULE-LINK-EVENT-CONTRACT)
+        if (b['type'] !== 'suspect') return
         this.links.get(String(b['sfu_id'] ?? ''))?.linkEvent(String(b['ufrag'] ?? ''))
         return
       }

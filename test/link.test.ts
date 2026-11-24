@@ -5,11 +5,13 @@
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { FakeWS, tick } from './_ws.js'
-import { SA, up, joinBody, joinFrame, leaveFrame, note, mem, fakeTrack, BIND_OK, httpMock, type Rig } from './_rig.js'
+import { SA, SB, up, joinBody, joinFrame, leaveFrame, note, mem, fakeTrack, BIND_OK, httpMock, type Rig } from './_rig.js'
 import { DC_OFFER } from './_fixtures.js'
 import * as LINK from '../src/domain/gen/link_client.js'
 import * as LB from '../src/domain/gen/link_binding.js'
 import { DEFAULTS } from '../src/domain/gen/sdk_defaults.js'
+import * as SES from '../src/domain/gen/session_client.js'
+import { settle } from '../src/domain/defaults.js'
 import * as FC from '../src/internal/wire/floor_codec.js'
 import * as Mbcp from '../src/internal/flr/mbcp.js'
 import { worstIce } from '../src/internal/link/transport.js'
@@ -695,7 +697,7 @@ test('C-proc-RULE-SES-RES-RESUME-OK — 이어받기 성공: 다 같으면 재�
       if (kase === 'same') {
         await resume(x, snap([tr('t5')], 9))
         assert.equal(http.calls.length - h0, 0, 'C-proc-RULE-SES-RES-RESUME-OK① — 스냅샷은 견주지 않고 재설정 · 큰 점프(1 → 9)에도 재동기(GET_ROOM) 0')
-        assert.deepEqual([spy.n('renego'), readies(x) - ready0, FakePC.made.length - pcs, x.link.state], [0, 0, 0, 'up'], 'C-proc-RULE-SES-RES-RESUME-OK② — 연결 생존 · 방 · 발행 · 남의 트랙이 그대로면 재협상 0 · READY 0 · 재구축 0')
+        assert.deepEqual([spy.n('renego'), readies(x) - ready0, FakePC.made.length - pcs, x.link.state], [0, 0, 0, 'up'], 'C-proc-RULE-SES-RES-RESUME-OK② · C-sym-R-SES-RESUME-SYMPTOMS-2 — 연결 생존(짧은 끊김) · 방 · 발행 · 남의 트랙이 그대로면 재협상 0 · READY 0 · 재구축 0(rebuilding 0)')
       } else if (kase === 'others') {
         const body = snap([tr('t5'), tr('t7')], 9)
         body.mline_tables = [{ sfu_id: 'sfu-a', arev: 2, mlines: [row('0', 't5'), row('1', 't7')] }]
@@ -1061,4 +1063,335 @@ test('K-sym-IMPL-LINK-PROJECTION-2 — wobbly(DC 다시 열기) 중 ICE failed �
   assert.deepEqual(x.links.slice(n).map((i) => i.state), ['restarting'], 'K-sym-IMPL-LINK-PROJECTION-2 — restarting 하나(다시 열기 소진 → 재구축으로 가지 않는다)')
   assert.deepEqual([x.pc.dcs.length, x.link.st.ls === 'REBUILD'], [dcs, false], 'K-sym-IMPL-LINK-PROJECTION-2 — 다시 열기 중단(새 DC 0) · 재구축 0')
   await x.r.c.close()
+})
+
+test('C-proc-RULE-LINK-RECOVERY-UNIT①⑤ — 층별 판정(disconnected 는 기다림 · failed · LINK_EVENT 는 ICE_RESTART · DC 만 닫히면 다시 열기만) · 방 20개 서버 흔들림에도 복구 시작 1회', async () => {
+  {
+    const x = await upLink()
+    const rs0 = restarts(x)
+    x.pc.ice('disconnected'); await tick(OPTS.wobblyGraceMs / 2)
+    assert.deepEqual([x.link.state, restarts(x) - rs0], ['wobbly', 0], 'C-proc-RULE-LINK-RECOVERY-UNIT① — ICE disconnected 는 기다림(재시작 0)')
+    x.pc.ice('connected'); await tick(OPTS.wobblyGraceMs + 20)
+    assert.deepEqual([x.link.state, restarts(x) - rs0], ['up', 0], 'C-proc-RULE-LINK-RECOVERY-UNIT① — 기다림 안에 돌아오면 재시작 0')
+    x.pc.ice('disconnected')
+    await until(() => restarts(x) - rs0 === 1)
+    assert.equal(x.link.state, 'restarting', 'C-proc-RULE-LINK-RECOVERY-UNIT① — 기다림 만료 → ICE_RESTART')
+    await x.r.c.close()
+  }
+  {
+    const y = await upLink()
+    const rs0 = restarts(y)
+    y.pc.ice('failed')
+    await until(() => restarts(y) - rs0 === 1)
+    assert.equal(y.link.state, 'restarting', 'C-proc-RULE-LINK-RECOVERY-UNIT① — ICE failed → ICE_RESTART(기다리지 않음)')
+    await y.r.c.close()
+  }
+  {
+    const z = await upLink()
+    const rs0 = restarts(z)
+    await note(z.r, Op.LINK_EVENT, { type: 'suspect', sfu_id: 'sfu-a', ufrag: 'pubUf1' })
+    await until(() => restarts(z) - rs0 === 1)
+    assert.equal(z.link.state, 'restarting', 'C-proc-RULE-LINK-RECOVERY-UNIT① — LINK_EVENT(세대 맞음) → ICE_RESTART')
+    await z.r.c.close()
+  }
+  {
+    const w = await upLink()
+    const [rs0, hb0, pcs0] = [restarts(w), heartbeats(w), FakePC.made.length]
+    w.pc.dcs[0]!.drop(); await tick(OPTS.dcReopen.intervalMs + 20)
+    w.pc.dcs[1]?.open(); await tick(OPTS.wobblyGraceMs + 20)
+    assert.deepEqual([w.pc.dcs.length, w.link.state, restarts(w) - rs0, heartbeats(w) - hb0, FakePC.made.length - pcs0], [2, 'up', 0, 0, 0], 'C-proc-RULE-LINK-RECOVERY-UNIT① — DC 채널만 닫히면 같은 PC 위 다시 열기만(새 DC 1 · up · 재시작 0 · 점검 0 · 새 PC 0)')
+    await w.r.c.close()
+  }
+  {
+    const v = await upLink()
+    for (let i = 2; i <= 20; i++) {
+      const p = v.r.c.join(`r${i}`); await tick()
+      v.r.ws.answer(joinFrame(v.r.ws, `r${i}`), joinBody(v.r, `r${i}`)); await p
+    }
+    await stand(FakePC.made)
+    assert.equal([...v.r.core.rooms.values()].filter((m) => m.sfuId === 'sfu-a').length, 20, '한 서버에 방 20개')
+    const [rs0, hb0, lk0] = [restarts(v), heartbeats(v), v.links.length]
+    for (const p of FakePC.made) p.ice('failed')
+    await note(v.r, Op.LINK_EVENT, { type: 'suspect', sfu_id: 'sfu-a', ufrag: 'pubUf1' })
+    await until(() => restarts(v) - rs0 >= 1)
+    await tick(60)
+    const restarting = v.links.slice(lk0).filter((i) => i.state === 'restarting').length
+    assert.deepEqual([restarts(v) - rs0, heartbeats(v) - hb0, restarting], [1, 1, 1], 'C-proc-RULE-LINK-RECOVERY-UNIT⑤ — 방 20개 서버 흔들림(PC 둘 failed · LINK_EVENT)에도 복구 시작 1회(점검 1 · ICE_RESTART 1 · restarting 알림 1)')
+    await v.r.c.close()
+  }
+})
+
+test('C-sym-R-LINK-SERVER-CONFIG-SYMPTOMS-2 — sfud 재기동(sfu_id 가 바뀜) 뒤 다시 입장은 새 Peer · 옛 연결 재사용 시도 0', async () => {
+  const x = await upLink()
+  const rs0 = restarts(x)
+  await note(x.r, Op.TRACK_EVENT, trackEvent('add', [tr('t5')], 2, 'e2'))
+  assert.equal(x.link.state, 'rebuilding')
+  await until(() => x.r.ws.requests(Op.ROOM_JOIN).length === 2)
+  const made0 = FakePC.made.length
+  const sc: ServerConfig = { ...SA, sfu_id: 'sfu-a2', ice: { ...SA.ice, publish_ufrag: 'pubUfR', subscribe_ufrag: 'subUfR' } }
+  x.r.ws.answer(joinFrame(x.r.ws, 'r1'), joinBody(x.r, 'r1', { sc, epoch: 'e2', jid: 'j-r1-new' }))
+  await tick(150)
+  await stand(FakePC.made.slice(made0))
+  const fresh = x.r.core.links.get('sfu-a2')
+  await tick(300)
+  assert.ok(fresh && fresh !== x.link && fresh.peer !== null && FakePC.made.at(-1)!.remoteDescription !== null, 'C-sym-R-LINK-SERVER-CONFIG-SYMPTOMS-2 — 바뀐 sfu_id 에 새 Peer(옛 연결 객체가 아니다 · 협상됨)')
+  // 옛 sfu_id 의 LinkCore 는 방 0 인 채 REBUILD 로 core.links 에 남는다(진단 links 에 rebuilding 으로 보인다) — 재사용 시도는 아니므로 이 단위 밖 · 본 세션에 결함 후보로 보고(20261125)
+  assert.deepEqual([FakePC.made.slice(0, made0).every((p) => p.closed), x.link.peer, FakePC.made.length - made0, x.r.ws.requests(Op.ROOM_JOIN).length, x.r.core.rooms.get('r1')?.sfuId, restarts(x) - rs0], [true, null, 1, 2, 'sfu-a2', 0], 'C-sym-R-LINK-SERVER-CONFIG-SYMPTOMS-2 — 옛 연결 재사용 시도 0(300ms 동안 옛 PC 전부 닫힘 · 옛 연결 peer 없음 · 새 PC 는 새 sfu_id 의 하나뿐 · 다시 입장 1 · 옛 연결에 ICE_RESTART 0)')
+  await x.r.c.close()
+})
+
+test('C-sym-R-LINK-ICE-RESTART-SYMPTOMS-1①② — ICE_RESTART 응답 뒤 재협상 1(정상) · 재협상을 빼면(주입) 새 자격이 SDP 에 안 실리고 되살아남 0', async () => {
+  {
+    const x = await upLink()
+    await toRestart(x)
+    const offers = x.pc.offers.length
+    await answerRestart(x)
+    assert.deepEqual([x.pc.offers.slice(offers), /a=ice-ufrag:pubUf2/.test(x.pc.remoteDescription!.sdp!)], [[{ iceRestart: true }], true], 'C-sym-R-LINK-ICE-RESTART-SYMPTOMS-1② — 정상 SDK: 응답 뒤 재협상 1(ICE 재시작 offer · 새 자격)')
+    x.pc.ice('connected'); await tick(); await tick()
+    assert.equal(x.link.state, 'up', 'C-sym-R-LINK-ICE-RESTART-SYMPTOMS-1② — 재협상 뒤 되살아난다')
+    await x.r.c.close()
+  }
+  {
+    // 주입 — 재협상을 뺀다(새 자격을 연결에 넘기지 않고 · 협상 큐도 돌리지 않는다). 가짜 PC 의 ICE 는 옛 자격이라 failed 에 머문다(1층 세계 가정 — 실제 브라우저 잔류는 3층 몫)
+    const y = await upLink()
+    await toRestart(y)
+    const peer = y.link.peer as unknown as { restartWith(...a: unknown[]): void }
+    peer.restartWith = () => undefined
+    ;(y.link as unknown as { negotiate(): Promise<void> }).negotiate = async () => undefined
+    const [offers, ups] = [y.pc.offers.length, y.links.filter((i) => i.state === 'up').length]
+    await answerRestart(y)
+    await tick(OPTS.iceRestartTimeoutMs * 2)
+    assert.deepEqual([y.pc.offers.length - offers, /a=ice-ufrag:pubUf2/.test(y.pc.remoteDescription?.sdp ?? ''), y.pc.iceConnectionState, y.links.filter((i) => i.state === 'up').length - ups, y.link.state === 'up'], [0, false, 'failed', 0, false], 'C-sym-R-LINK-ICE-RESTART-SYMPTOMS-1① — 재협상 생략: 새 자격 SDP 0 · ICE failed 잔류 · 되살아남 0(up 알림 0)')
+    await y.r.c.close()
+  }
+})
+
+test('C-cond-RULE-DOC-COND-INDEX-23① — 두 서버에 방을 둔 채 한 서버 연결만 끊으면 그 서버만 재시작 · 재구축 — 다른 서버의 방 · 발행 · 발언권 변화 0', async () => {
+  for (const cut of ['restart', 'rebuild'] as const) {
+    const x = await upLink()
+    const media = x.r.core.media as unknown as { reregisterAll(s: string | null): void }
+    const orig = media.reregisterAll.bind(media)
+    const rereg: (string | null)[] = []
+    media.reregisterAll = (s) => { rereg.push(s); orig(s) }
+    const madeA = FakePC.made.length
+    const p = x.r.c.join('rb'); await tick()
+    x.r.ws.answer(joinFrame(x.r.ws, 'rb'), joinBody(x.r, 'rb', { sc: SB })); await p
+    await stand(FakePC.made.slice(madeA))
+    const pcsB = FakePC.made.slice(madeA)
+    const linkB = x.r.core.links.get('sfu-b')!
+    const rb = x.r.c.rooms.get('rb')!
+    const before = [linkB.state, rb.state, rb.ptt.state.trusted, x.r.ws.requests(Op.ROOM_JOIN).filter((f) => (f.body as { room_id: string }).room_id === 'rb').length]
+    assert.deepEqual(before, ['up', 'joined', true, 1])
+    rereg.length = 0
+    const rs0 = x.r.ws.requests(Op.ICE_RESTART).length
+    if (cut === 'restart') { x.pc.ice('failed'); await until(() => x.r.ws.requests(Op.ICE_RESTART).length > rs0) }
+    else { x.pc.sctp!.set('closed'); await until(() => x.r.ws.requests(Op.ROOM_JOIN).filter((f) => (f.body as { room_id: string }).room_id === 'r1').length === 2) }
+    await tick(60)
+    assert.equal(x.link.state, cut === 'restart' ? 'restarting' : 'rebuilding', `끊은 서버(sfu-a)만 ${cut}`)
+    const restartsB = x.r.ws.requests(Op.ICE_RESTART).slice(rs0).filter((f) => (f.body as { sfu_id: string }).sfu_id !== 'sfu-a').length
+    const after = [linkB.state, rb.state, rb.ptt.state.trusted, x.r.ws.requests(Op.ROOM_JOIN).filter((f) => (f.body as { room_id: string }).room_id === 'rb').length]
+    assert.deepEqual([after, pcsB.some((q) => q.closed), restartsB, rereg.filter((s) => s !== 'sfu-a')], [before, false, 0, []], `C-cond-RULE-DOC-COND-INDEX-23① — sfu-a ${cut} 동안 sfu-b 의 연결(up · PC 닫힘 0 · ICE_RESTART 0) · 방(joined · 다시 입장 0) · 발언권(trusted) · 발행(다시 걸기 0) 변화 0`)
+    await x.r.c.close()
+  }
+})
+
+// ══ 누락 시험 웹 SDK 1층 묶음 7 — 신호 op 의 SDK 쪽(ICE_RESTART · LINK_EVENT · MLINE_EVENT · 3010) ══════════════════
+
+test('CP-OP-ICE-RESTART① — 2pc 는 응답의 자격 두 벌(publish · subscribe)을 두 연결에 각각 싣는다', async () => {
+  const x = await upLink({ mlines: [row('0', 't2')], tracks: [tr('t2')] })
+  await tick(); await tick()
+  const sub = FakePC.made.find((q) => q.remoteDescription?.type === 'offer')!
+  await toRestart(x)
+  await answerRestart(x)
+  await tick(); await tick()
+  assert.deepEqual([/a=ice-ufrag:pubUf2/.test(x.pc.remoteDescription!.sdp!), /a=ice-ufrag:subUf2/.test(sub.remoteDescription!.sdp!)], [true, true], 'CP-OP-ICE-RESTART①의 2pc — 발행 연결엔 publish 자격 · 구독 연결엔 subscribe 자격(두 벌)')
+  await x.r.c.close()
+})
+
+test('CP-OP-LINK-EVENT④ — 모르는 type 의 LINK_EVENT 는 ACK 만 — 지금 세대 ufrag 를 실어 와도 복구 시작 0', async () => {
+  const x = await upLink()
+  const [rs0, hb0] = [restarts(x), heartbeats(x)]
+  await note(x.r, Op.LINK_EVENT, { type: 'probe', sfu_id: 'sfu-a', ufrag: 'pubUf1' })
+  await tick(30)
+  const acks = x.r.ws.frames().filter((f) => f.op === Op.LINK_EVENT && f.kind === 'ok').length
+  assert.deepEqual([acks, x.link.state, restarts(x) - rs0, heartbeats(x) - hb0], [1, 'up', 0, 0], 'CP-OP-LINK-EVENT④ — ACK 1 · 연결 up 그대로 · ICE_RESTART 0 · WS 점검 0')
+  await x.r.c.close()
+})
+
+test('CP-OP-MLINE-EVENT② — 새 arev 라도 표 내용이 같으면 재협상 0(차례 번호만 오른다)', async () => {
+  const x = await upLink({ mlines: [row('0', 't2')], tracks: [tr('t2')] })
+  await tick(); await tick()
+  const sub = FakePC.made[1]!
+  const offers = sub.remotes.length
+  const peer = x.link.peer as unknown as { negotiate(): Promise<unknown> }
+  const orig = peer.negotiate.bind(peer)
+  let negos = 0
+  peer.negotiate = () => { negos++; return orig() }
+  await mline(x, 2, [row('0', 't2')])
+  await tick(); await tick()
+  assert.deepEqual([x.link.st.arev, negos, sub.remotes.length - offers], [2, 0, 0], 'CP-OP-MLINE-EVENT② — arev 2 반영 · 같은 내용이라 재협상 0(연결 협상 호출 0 · 구독 SDP 적용 0)')
+  await x.r.c.close()
+})
+
+test('CP-CODE-PEER-NOT-FOUND② — ICE_RESTART 가 3010 이면 그 서버만 재구축 1(다시 입장) — 다른 서버의 연결 · 방 변화 0', async () => {
+  const x = await upLink()
+  const madeA = FakePC.made.length
+  const p = x.r.c.join('rb'); await tick()
+  x.r.ws.answer(joinFrame(x.r.ws, 'rb'), joinBody(x.r, 'rb', { sc: SB })); await p
+  await stand(FakePC.made.slice(madeA))
+  const pcsB = FakePC.made.slice(madeA)
+  const linkB = x.r.core.links.get('sfu-b')!
+  const rb = x.r.c.rooms.get('rb')!
+  const joins = (id: string): number => x.r.ws.requests(Op.ROOM_JOIN).filter((f) => (f.body as { room_id: string }).room_id === id).length
+  const before = [linkB.state, rb.state, joins('rb')]
+  await toRestart(x)
+  await answerRestart(x, { code: 3010, name: 'PEER_NOT_FOUND', permanent: false }, false)
+  for (let i = 0; i < 300 && joins('r1') < 2; i++) await tick(5)
+  await tick(30)
+  assert.deepEqual([x.link.state, joins('r1')], ['rebuilding', 2], 'CP-CODE-PEER-NOT-FOUND② — 3010 → 그 서버(sfu-a) 재구축 1(r1 다시 입장)')
+  assert.deepEqual([[linkB.state, rb.state, joins('rb')], pcsB.some((q) => q.closed)], [before, false], 'CP-CODE-PEER-NOT-FOUND② — 다른 서버(sfu-b) 연결 up · 방 joined · 다시 입장 0 · PC 닫힘 0')
+  await x.r.c.close()
+})
+
+test('CP-OP-MLINE-EVENT③ — 구독 SDP 는 배정표만으로: 빈 줄도 다른 줄과 똑같이(sendonly · 같은 port · msid · ssrc · BUNDLE) · 코덱 줄은 표의 마지막 값', async () => {
+  const x = await upLink({ mlines: [row('0', 't2'), row('1', 't3')], tracks: [tr('t2'), tr('t3')] })
+  await tick(); await tick()
+  const sub = FakePC.made.find((q) => q.remoteDescription?.type === 'offer')!
+  await mline(x, 2, [{ ...row('0', undefined), pt: 98, codec: 'VP8' }, row('1', 't3')])
+  await tick(); await tick()
+  const sdp = sub.remoteDescription!.sdp!
+  const sec = (mid: string): string[] => { const ss = sdp.split('\r\nm=').map((t) => t.split('\r\n')); return ss.find((l) => l.includes(`a=mid:${mid}`))! }
+  const [empty, full] = [sec('0'), sec('1')]
+  const shape = (l: string[]): unknown => [l[0]!.split(' ')[1], l.includes('a=sendonly'), l.includes('a=inactive'), l.some((y) => y.startsWith('a=msid:')), l.some((y) => y.startsWith('a=ssrc:'))]
+  assert.deepEqual(shape(empty), shape(full), 'CP-OP-MLINE-EVENT③ — 빈 줄(mid 0)도 채운 줄(mid 1)과 같은 꼴: port · sendonly · inactive 0 · msid · ssrc')
+  assert.deepEqual([/a=group:BUNDLE( \S+)* 0( |\r|$)/m.test(sdp), empty.includes('a=rtpmap:98 VP8/90000')], [true, true], 'CP-OP-MLINE-EVENT③ — 빈 줄도 BUNDLE 그대로 · 코덱 줄은 표의 마지막 값(98 VP8)')
+  await x.r.c.close()
+})
+
+// ══ 누락 시험 웹 SDK 1층 묶음 8 — 정책 손잡이(PL-SDK-*) · 기본값은 정책서 값 · 동작은 줄인 값으로 ══════════════════
+
+test('PL-SDK-WOBBLY-GRACE-MS — 기본 2,000 · ICE disconnected 는 기다림 안에 돌아오면 재시작 0 · 넘기면 기다림 뒤 재시작 1 · DC 만 닫힘엔 기다림 0', async () => {
+  assert.equal(DEFAULTS.wobblyGraceMs, 2000, 'PL-SDK-WOBBLY-GRACE-MS — 기본값 2,000(정책:sdk.wobblyGraceMs)')
+  const g = OPTS.wobblyGraceMs
+  {
+    const x = await upLink()
+    const rs0 = restarts(x)
+    x.pc.ice('disconnected'); await tick(g / 2)
+    x.pc.ice('connected'); await tick(g * 3)
+    assert.deepEqual([restarts(x) - rs0, x.link.state], [0, 'up'], 'PL-SDK-WOBBLY-GRACE-MS — 기다림 반에 돌아옴(1s 꼴) → 재시작 0')
+    await x.r.c.close()
+  }
+  {
+    const x = await upLink()
+    const [rs0, hb0] = [restarts(x), heartbeats(x)]
+    x.pc.ice('disconnected'); await tick(g / 2)
+    const early = [restarts(x) - rs0, heartbeats(x) - hb0]
+    await tick(g + 100)
+    assert.deepEqual([early, restarts(x) - rs0], [[0, 0], 1], 'PL-SDK-WOBBLY-GRACE-MS — 기다림 안엔 점검 · 재시작 0 · 기다림을 넘기면(3s 꼴) 그 뒤 재시작 1')
+    await x.r.c.close()
+  }
+  {
+    const x = await upLink({ wobblyGraceMs: 5000 })
+    const dcs = x.pc.dcs.length
+    x.pc.dcs[0]!.drop(); await tick(OPTS.dcReopen.intervalMs + 30)
+    assert.equal(x.pc.dcs.length - dcs, 1, 'PL-SDK-WOBBLY-GRACE-MS — DC 만 닫히면 기다림(5s) 없이 다시 열기 시도(dcReopen 간격 뒤)')
+    await x.r.c.close()
+  }
+})
+
+/** 재시작 실패(5xxx) 뒤 다음 ICE_RESTART 까지(WS 점검의 수신 확인 주기 50ms 가 더해진다 — signaling probe) */
+async function failGaps(x: X, n: number): Promise<number[]> {
+  const out: number[] = []
+  for (let i = 0; i < n; i++) {
+    const k = restarts(x)
+    await answerRestart(x, { code: 5001, name: 'INTERNAL', permanent: false }, false)
+    const s = Date.now()
+    for (let j = 0; j < 400 && restarts(x) === k; j++) await tick(5)
+    out.push(Date.now() - s)
+  }
+  return out
+}
+
+test('PL-SDK-ICE-RESTART-BACKOFF-MS — 기본은 세션 사다리 칸값(10 칸) · 칸을 다 쓰면 끝 칸 되풀이 · 연속 실패에도 재구축 승격 0', async () => {
+  assert.deepEqual(settle({ base: 'b', token: 't' }).iceRestartBackoffMs, SES.LADDER.waits, 'PL-SDK-ICE-RESTART-BACKOFF-MS — 기본 = 연:RULE-SES-BACKOFF-LADDER 칸값')
+  assert.equal(SES.LADDER.waits.length, 10, 'PL-SDK-ICE-RESTART-BACKOFF-MS — 사다리 10 칸 · 11번째부터 끝 칸')
+  const x = await upLink({ iceRestartBackoffMs: [0, 60, 120] })
+  await toRestart(x)
+  const gaps = await failGaps(x, 7)
+  const tail = gaps.slice(-4)
+  assert.ok(tail.every((ms) => ms >= 120 && ms < 120 + 90), `PL-SDK-ICE-RESTART-BACKOFF-MS — 칸을 다 쓴 뒤 간격은 끝 칸(120)을 되풀이: ${JSON.stringify(gaps)}`)
+  assert.deepEqual([x.link.state, x.r.ws.requests(Op.ROOM_JOIN).length], ['restarting', 1], 'PL-SDK-ICE-RESTART-BACKOFF-MS — 재시작 8 번 실패에도 재구축 승격 0(다시 입장 0)')
+  await x.r.c.close()
+})
+
+test('PL-SDK-RECOVERY-STABLE-MS — up 뒤 안정 유예 안에 다시 실패하면 시도 계수 유지(첫 칸 대기) · 유예가 지나면 계수 0(곧바로 점검)', async () => {
+  const L = [150, 300]
+  const x = await upLink({ iceRestartBackoffMs: L, recoveryStableMs: 300 })
+  await toRestart(x)
+  await answerRestart(x)
+  x.pc.ice('connected'); await tick(); await tick()
+  assert.equal(x.link.state, 'up', '전제 — 재시작으로 되살아남')
+  const k1 = restarts(x); const s1 = Date.now()
+  x.pc.ice('failed')
+  for (let j = 0; j < 400 && restarts(x) === k1; j++) await tick(5)
+  const kept = Date.now() - s1
+  await answerRestart(x)
+  x.pc.ice('connected'); await tick(); await tick()
+  await tick(300 + 60)
+  const k2 = restarts(x); const s2 = Date.now()
+  x.pc.ice('failed')
+  for (let j = 0; j < 400 && restarts(x) === k2; j++) await tick(5)
+  const reset = Date.now() - s2
+  assert.ok(kept >= L[0]! && reset < L[0]!, `PL-SDK-RECOVERY-STABLE-MS — 유예 안 재실패는 계수 유지(첫 칸 ${L[0]}ms 대기 — ${kept}ms) · 유예 뒤 재실패는 계수 0(대기 0 — ${reset}ms)`)
+  await x.r.c.close()
+})
+
+test('PL-SDK-WS-PROBE-TIMEOUT-MS — 기본 2,000 · 점검 시한 안 무수신이면 소켓을 닫아 세션 층으로 · 산 WS 는 곧바로 재시작으로(오판 0)', async () => {
+  assert.equal(DEFAULTS.wsProbeTimeoutMs, 2000, 'PL-SDK-WS-PROBE-TIMEOUT-MS — 기본값 2,000(정책:sdk.wsProbeTimeoutMs)')
+  {
+    const x = await upLink({ wsProbeTimeoutMs: 200 })
+    FakeWS.auto.delete(Op.HEARTBEAT)
+    const rs0 = restarts(x)
+    x.pc.ice('failed'); await tick(100)
+    const mid = x.r.ws.readyState
+    await tick(200)
+    assert.deepEqual([mid, x.r.ws.readyState, x.r.c.session.state, restarts(x) - rs0], [1, 3, 'resuming', 0], 'PL-SDK-WS-PROBE-TIMEOUT-MS — 반쯤 열린 WS: 시한(200) 안엔 그대로 · 시한 넘겨 무수신이면 LEAVE 없이 닫고 세션 층(resuming) · ICE_RESTART 0')
+    FakeWS.auto.set(Op.HEARTBEAT, {})
+    await x.r.c.close()
+  }
+  {
+    const x = await upLink({ wsProbeTimeoutMs: 200 })
+    const rs0 = restarts(x)
+    x.pc.ice('failed')
+    for (let j = 0; j < 40 && restarts(x) === rs0; j++) await tick(5)
+    assert.deepEqual([restarts(x) - rs0, x.r.ws.readyState], [1, 1], 'PL-SDK-WS-PROBE-TIMEOUT-MS — 산 WS: 응답으로 곧바로 ICE_RESTART(시한까지 안 기다림 · 소켓 닫음 0)')
+    await x.r.c.close()
+  }
+})
+
+test('PL-SDK-PLAYOUT-DELAY-MS — 기본은 설정하지 않음(null) · 수신 트랙 jitterBufferTarget 을 건드리지 않는다 · setReceive 때만 건다', async () => {
+  assert.equal(DEFAULTS.playoutDelayMs, null, 'PL-SDK-PLAYOUT-DELAY-MS — 기본값 null(정책:sdk.playoutDelayMs)')
+  const sets: unknown[] = []
+  const orig = FakePC.prototype.setRemoteDescription
+  FakePC.prototype.setRemoteDescription = async function (this: FakePC, d: Desc) {
+    await orig.call(this, d)
+    for (const t of this.trs) {
+      if ('jitterBufferTarget' in t.receiver) continue
+      let v: unknown = 'untouched'
+      Object.defineProperty(t.receiver, 'jitterBufferTarget', { get: () => v, set: (y: unknown) => { sets.push(y); v = y }, enumerable: true, configurable: true })
+    }
+  }
+  try {
+    const got: RemoteTrack[] = []
+    const x = await upLink({ mlines: [row('0', 't2')], tracks: [tr('t2')] })
+    x.room.on('track', (t) => got.push(t))
+    for (const t of x.room.tracks) got.push(t as RemoteTrack)
+    await until(() => got.length >= 1)
+    await tick(30)
+    assert.deepEqual(sets, [], 'PL-SDK-PLAYOUT-DELAY-MS — 수신 트랙이 서도 jitterBufferTarget 설정 0')
+    got[0]!.setReceive({ playoutDelayMs: 120 })
+    got[0]!.setReceive({ playoutDelayMs: null })
+    assert.deepEqual(sets, [120, null], 'PL-SDK-PLAYOUT-DELAY-MS — setReceive 가 부를 때만 건다(120 → null)')
+    await x.r.c.close()
+  } finally { FakePC.prototype.setRemoteDescription = orig }
 })

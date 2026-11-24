@@ -57,3 +57,17 @@ test('연:RULE-FLR-MSG-TYPES · 연:RULE-FLR-SEQ — ACK 은 받은 종류만 �
   assert.deepEqual(C.readAck(m).value, { of: C.Type.GRANTED, room: 'r1' })
   assert.equal(m.fields.some((f) => f.id === C.TlvId.SEQ), false)
 })
+
+// ══ 누락 시험 웹 SDK 1층 묶음 7 — 발언권 메시지의 클라 송신 형 ══════════════════
+
+test('CP-MSG-FLOOR-QUEUE-POS-REQUEST① — 클라의 순번 질의는 종류 8 · TLV 는 방 키(0x1D) 하나뿐 · A 안 세움', () => {
+  const m = C.decode(Mbcp.unwrap(Mbcp.queuePosRequest('ch-3'))!)!
+  assert.deepEqual([m.type, m.ack, m.fields.map((f) => f.id), new TextDecoder().decode(m.fields[0]!.value)], [C.Type.QPOS_REQ, false, [0x1d], 'ch-3'], 'CP-MSG-FLOOR-QUEUE-POS-REQUEST① — QPOS_REQ · TLV [0x1D] · 방 ch-3')
+})
+
+test('CP-MSG-FLOOR-ACK① — 클라 ACK 은 TLV 12(받은 종류) · 0x1D(받은 방) 둘 — 대상 것을 그대로 되돌린다', () => {
+  for (const [of, type] of [['TAKEN', C.Type.TAKEN], ['GRANTED', C.Type.GRANTED], ['DENY', C.Type.DENY]] as const) {
+    const m = C.decode(Mbcp.unwrap(Mbcp.ack('ch-3', of))!)!
+    assert.deepEqual([m.type, m.fields.map((f) => f.id), C.readAck(m).value], [C.Type.ACK, [12, 0x1d], { of: type, room: 'ch-3' }], `CP-MSG-FLOOR-ACK① — ${of} 의 ACK: TLV [12 · 0x1D] · 종류 ${of} · 방 ch-3 에코`)
+  }
+})

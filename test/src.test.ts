@@ -4,10 +4,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { tick, FakeWS } from './_ws.js'
-import { SA, up, linkOf, enter, fakeTrack, BIND_OK, type Rig } from './_rig.js'
+import { DEFAULTS } from '../src/domain/gen/sdk_defaults.js'
+import { SA, up, linkOf, enter, drain, fakeTrack, BIND_OK, type Rig } from './_rig.js'
 import { createClient } from '../src/index.js'
 import { nav, dev, pubUp, mic, settlePublish, answerLast, pubReqs, live, type FT } from './_pub.js'
-import { PUB_OFFER, SC } from './_fixtures.js'
+import { PUB_OFFER, SC, ROWS } from './_fixtures.js'
 import { Op, type TrackEntry, type MlineEntry } from '../src/internal/wire/ws.js'
 import { PeerLink } from '../src/internal/link/transport.js'
 import type { Logger } from '../src/platform/log.js'
@@ -201,7 +202,7 @@ test('C-proc-ROOM.C.NONE.join①③④ — 세션 active 전 join() 은 기다�
     const reqs = ws.requests(Op.ROOM_JOIN)
     assert.equal(reqs.length, 1, 'C-proc-ROOM.C.NONE.join③ — active 뒤 ROOM_JOIN 하나')
     const body = reqs[0]!.body as { codecs?: unknown[]; extmap?: unknown[] }
-    assert.ok(Array.isArray(body.codecs) && body.codecs.length > 0 && Array.isArray(body.extmap) && body.extmap.length > 0, 'C-proc-ROOM.C.NONE.join④ — 1pc 번호표(codecs · extmap)를 ROOM_JOIN 에 싣는다')
+    assert.ok(Array.isArray(body.codecs) && body.codecs.length > 0 && Array.isArray(body.extmap) && body.extmap.length > 0, 'C-proc-ROOM.C.NONE.join④ · C-cond-RULE-DOC-COND-INDEX-20① — 1pc 번호표(codecs · extmap)를 ROOM_JOIN 에 싣는다')
     const pc = FakePC.made[0]!
     assert.deepEqual([FakePC.made.length, dcs.filter((x) => x === pc).length, pc.localDescription?.type, pc.trs.filter((x) => x.init !== null).map((x) => [x.kind, x.init!.direction])], [1, 1, 'offer', [['audio', 'inactive'], ['video', 'inactive']]], 'C-proc-ROOM.C.NONE.join④ — 요청 전에 연결 하나 — DC 하나 · inactive 트랜시버(audio · video) · setLocalDescription(offer)')
     await c.close()
@@ -235,4 +236,164 @@ test('C-proc-PUB.C.STAGED.nego_ok — 협상 끝 발행 항목: video 는 codec 
     assert.deepEqual([b.ssrc, b.rtx_ssrc], [0, undefined], 'C-proc-PUB.C.STAGED.nego_ok② — 시뮬캐스트는 ssrc 를 싣지 않는다(0 · rtx_ssrc 없음)')
     pl.close()
   } finally { proto.createOffer = orig }
+})
+
+// ══ 누락 시험 웹 SDK 1층 묶음 4 — 장치 · 획득 · 발행 손잡이 · 판정 조건 번호 ══════════════════
+
+test('C-proc-PUB.C.IDLE.on① — enable* 는 트랜시버를 더하고 발행 SDP 를 다시 조립한다(offer)', async () => {
+  const x = await pubUp()
+  const slots = x.peer.slots.length
+  const asm = x.peer.assembled
+  const p = x.r.c.media.enableMicrophone()
+  await tick(); await tick()
+  assert.deepEqual([x.peer.slots.length - slots, x.peer.assembled - asm], [1, 1], 'C-proc-PUB.C.IDLE.on① — 트랜시버 1 추가 → 다시 조립(offer) 1')
+  assert.equal(pubReqs(x, 'add').length, 0, 'C-proc-PUB.C.IDLE.on② — 협상이 끝나기 전엔 PUBLISH_TRACKS 0')
+  await drain(x.r)
+  assert.equal(pubReqs(x, 'add').length, 1, 'C-proc-PUB.C.IDLE.on② — 협상 성공(STAGED.nego_ok) 뒤 PUBLISH_TRACKS add 1')
+  await settlePublish(x, 't-mic')
+  await p
+})
+
+test('PL-SDK-CAMERA-CAPTURE — 제약 없는 enableCamera 는 1280×720 · 30(ideal) · 호출별 값이 이긴다', async () => {
+  {
+    const x = await pubUp()
+    nav.gum.length = 0
+    const p = x.r.c.media.enableCamera()
+    await settlePublish(x, 't-cam')
+    await p
+    assert.deepEqual(nav.gum.filter((g) => g.kind === 'video').map((g) => g.c), [{ width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }], 'PL-SDK-CAMERA-CAPTURE — 기본 1280×720 · 30 ideal')
+  }
+  {
+    const x = await pubUp()
+    nav.gum.length = 0
+    const p = x.r.c.media.enableCamera({ width: 640, frameRate: 15 })
+    await settlePublish(x, 't-cam')
+    await p
+    assert.deepEqual(nav.gum.filter((g) => g.kind === 'video').map((g) => g.c), [{ width: { ideal: 640 }, height: { ideal: 720 }, frameRate: { ideal: 15 } }], 'PL-SDK-CAMERA-CAPTURE — 호출별 값(폭 640 · 15)이 이긴다 · 안 준 칸은 기본')
+  }
+})
+
+test('PL-SDK-SCREEN-SHARE — 화면공유 발행은 단일 레이어 · contentHint detail · maintain-resolution · 1,500,000 · 15', async () => {
+  const x = await pubUp()
+  const link = x.r.core.links.get('sfu-a') as unknown as { sc: { max_bitrate_bps?: number | undefined } }
+  assert.equal(link.sc.max_bitrate_bps, 800000, '전제 — 받침 서버 설정의 송신 상한 800,000(상한이 정책값을 깎는다 — 아래 대조)')
+  link.sc = { ...link.sc, max_bitrate_bps: undefined }
+  const p = x.r.c.media.enableScreen()
+  await settlePublish(x, 't-screen')
+  const t = await p
+  const slot = x.peer.slots.at(-1)!
+  const s = slot.transceiver.sender as unknown as { params: { encodings: Record<string, unknown>[]; degradationPreference?: string }[] }
+  const last = s.params.at(-1)!
+  assert.deepEqual([slot.simulcast, last.encodings.length], [false, 1], 'PL-SDK-SCREEN-SHARE — 단일 레이어(시뮬캐스트 0)')
+  assert.deepEqual([last.encodings[0]!['maxBitrate'], last.encodings[0]!['maxFramerate'], last.degradationPreference], [1500000, 15, 'maintain-resolution'], 'PL-SDK-SCREEN-SHARE — 1,500,000 · 15 · maintain-resolution')
+  assert.equal((t.mediaStreamTrack as unknown as FT).contentHint, 'detail', "PL-SDK-SCREEN-SHARE — contentHint='detail'")
+})
+
+test('SD-API-MEDIA-PERMISSIONS — 권한 state 는 표준 셋(granted · denied · prompt) 그대로 · 못 물으면 unknown', async () => {
+  const n = globalThis.navigator as unknown as { permissions: unknown }
+  const saved = n.permissions
+  try {
+    const c = createClient({ base: 'https://hub.example', token: 'tok' })
+    const want: Record<string, string> = { microphone: 'denied', camera: 'prompt' }
+    n.permissions = { query: async (d: { name: string }) => ({ state: want[d.name] }) }
+    assert.deepEqual(await c.media.permissions(), { microphone: 'denied', camera: 'prompt' }, 'SD-API-MEDIA-PERMISSIONS — denied · prompt 그대로')
+    n.permissions = { query: async () => ({ state: 'granted' }) }
+    assert.deepEqual(await c.media.permissions(), { microphone: 'granted', camera: 'granted' }, 'SD-API-MEDIA-PERMISSIONS — granted 그대로')
+    n.permissions = { query: async () => { throw new TypeError('camera 이름을 모른다') } }
+    assert.deepEqual(await c.media.permissions(), { microphone: 'unknown', camera: 'unknown' }, 'SD-API-MEDIA-PERMISSIONS — 질의가 던지면 unknown(값을 지어내지 않는다)')
+    n.permissions = undefined
+    assert.deepEqual(await c.media.permissions(), { microphone: 'unknown', camera: 'unknown' }, 'SD-API-MEDIA-PERMISSIONS — permissions API 가 없으면 unknown')
+    await c.close().catch(() => undefined)
+  } finally { n.permissions = saved }
+})
+
+test('PL-SDK-SILENCE-WINDOW-MS — 기본 창 1s · 창 동안 totalAudioEnergy 증가 0 → silence 1 · 소리가 있으면(에너지가 는다) 0', async () => {
+  assert.equal(DEFAULTS.silenceWindowMs, 1000, 'PL-SDK-SILENCE-WINDOW-MS — 기본 1s')
+  {
+    const x = await pubUp()
+    const t = await mic(x)
+    let n = 0
+    t.on('silence', () => { n++ })
+    await tick(60)
+    assert.equal(n, 1, 'PL-SDK-SILENCE-WINDOW-MS — 창(시험 20ms) 동안 에너지 그대로 → silence 1')
+  }
+  {
+    const x = await pubUp()
+    const p = x.r.c.media.enableMicrophone()
+    await tick()
+    const s = x.peer.slots.at(-1)!.transceiver.sender as unknown as { energy: number }
+    const loud = setInterval(() => { s.energy += 0.01 }, 2)
+    try {
+      await settlePublish(x, 't-mic')
+      const t = await p
+      let n = 0
+      t.on('silence', () => { n++ })
+      await tick(60)
+      assert.equal(n, 0, 'PL-SDK-SILENCE-WINDOW-MS — 소리가 있으면(창 동안 에너지 증가) silence 0')
+    } finally { clearInterval(loud) }
+  }
+})
+
+// ══ 누락 시험 웹 SDK 1층 묶음 5 — 연결 · 1pc 조립(진짜 PeerLink · 가짜 RTCPeerConnection) ══════════════════
+
+test('C-sym-R-LINK-SDP-WE-1PC-1 — 2pc 구독 연결은 클라 createOffer 0 · 서버(합성) offer 를 적용하고 answer · m-line > 0', async () => {
+  FakePC.made.length = 0
+  const offers = new Map<FakePC, number>()
+  const orig = FakePC.prototype.createOffer
+  FakePC.prototype.createOffer = async function (this: FakePC) { offers.set(this, (offers.get(this) ?? 0) + 1); return orig.call(this) }
+  try {
+    const p = new PeerLink('2pc', SC, 'minptime=10;useinbandfec=1', log)
+    p.open2pc(SC)
+    p.setRows(ROWS)
+    assert.equal((await p.negotiate()).ok, true)
+    const sub = FakePC.made.find((pc) => pc.remoteDescription?.type === 'offer')!
+    const ms = (sub.remoteDescription!.sdp ?? '').split('\r\n').filter((l) => l.startsWith('m='))
+    assert.deepEqual([offers.get(sub) ?? 0, sub.localDescription?.type, ms.length > 0], [0, 'answer', true], 'C-sym-R-LINK-SDP-WE-1PC-1 — 구독 연결 createOffer 0 · 서버 offer 적용 → answer · m-line > 0')
+    p.close()
+  } finally { FakePC.prototype.createOffer = orig }
+})
+
+test('C-sym-EX-LINK-SDP-LISTEN-ONLY-3 · C-cond-RULE-DOC-COND-INDEX-17①② — 1pc 첫 협상은 audio · video · DC 셋 · 새 발행 절 mid 는 0~31 최소 빈 값(구독 ≥32 와 충돌 0) · 멈춘 자리는 같은 구조에 다시 쓴다', async () => {
+  FakePC.made.length = 0
+  const p1 = new PeerLink('1pc', null, 'minptime=10;useinbandfec=1', log)
+  const pc1 = FakePC.made[0]!
+  await p1.first1pc()
+  assert.equal((await p1.complete1pc({ ...SC, pc_mode: '1pc' })).ok, true)
+  const sdk = pc1.trs.filter((t) => t.init !== null).map((t) => t.kind)
+  const dc = (pc1.localDescription?.sdp ?? '').split('\r\n').filter((l) => l.startsWith('m=application')).length
+  assert.deepEqual([sdk, dc], [['audio', 'video'], 1], 'C-cond-RULE-DOC-COND-INDEX-17① — 1pc 첫 협상 3(audio 1 + video 1 + DC)')
+  p1.setRows([{ ...ROWS[0]!, mid: '32' }, { ...ROWS[2]!, mid: '33' }])
+  const room = { name: 'H264' }
+  const cam = p1.acquireSlot('video', false, [], room, '')
+  const screen = p1.acquireSlot('video', true, LOW_FIRST, room, '')
+  assert.equal((await p1.negotiate()).ok, true, 'C-sym-EX-LINK-SDP-LISTEN-ONLY-3 — 협상 성공')
+  const used = new Set(['0', '1', '2', '32', '33'])
+  const free = [...Array(32).keys()].map(String).find((m) => !used.has(m))
+  assert.deepEqual([cam.mid, screen.mid, free], ['1', '3', '3'], 'C-sym-EX-LINK-SDP-LISTEN-ONLY-3 · C-cond-RULE-DOC-COND-INDEX-17① — 첫 카메라는 첫 협상 video 절 · 새 발행 절 mid = 0~31 최소 빈 값(3) · 구독 mid(32 · 33)와 충돌 0')
+  const before = pc1.trs.length
+  p1.releaseSlot(screen)
+  const again = p1.acquireSlot('video', true, LOW_FIRST, room, '')
+  assert.deepEqual([again.mid, pc1.trs.length], ['3', before], 'C-cond-RULE-DOC-COND-INDEX-17② — 멈춘 자리는 같은 kind · 구조에 다시 쓴다(절 증가 0)')
+  p1.close()
+})
+
+test('C-sym-RULE-LINK-SDP-1PC-PROC-2 — 1pc 첫 협상: negotiationneeded 로 시작된 협상 0(듣지 않는다 · 큐 밖 브라우저 offer 0) · 뒤 협상의 발행 절 코덱 = 확정본(answer) 것 — offer 에만 있던 코덱 되살아남 0', async () => {
+  FakePC.made.length = 0
+  const p1 = new PeerLink('1pc', null, 'minptime=10;useinbandfec=1', log)
+  const pc1 = FakePC.made[0]! as FakePC & { onnegotiationneeded?: (() => void) | null }
+  // 브라우저 offer 에 서버가 모르는 VP8 을 섞는다 — 확정본(answer)은 서버 코덱(H264)만 남긴다
+  const withVp8 = PUB_OFFER.replace('m=video 9 UDP/TLS/RTP/SAVPF 102 103', 'm=video 9 UDP/TLS/RTP/SAVPF 102 103 96').replace('a=rtpmap:102 H264/90000', 'a=rtpmap:96 VP8/90000\r\na=rtpmap:102 H264/90000')
+  assert.notEqual(withVp8, PUB_OFFER)
+  let offers = 0
+  pc1.createOffer = async () => { offers++; return { type: 'offer', sdp: withVp8 } }
+  await p1.first1pc()
+  assert.equal((await p1.complete1pc({ ...SC, pc_mode: '1pc' })).ok, true)
+  assert.equal(typeof pc1.onnegotiationneeded, 'undefined', 'C-sym-RULE-LINK-SDP-1PC-PROC-2 — negotiationneeded 를 듣지 않는다(손잡이 0)')
+  pc1.onnegotiationneeded?.()
+  // 뒤 협상(구독 줄이 생김) — 쉬는 발행 video 절은 확정본 코덱 목록을 그대로 싣는다(켜진 절은 방 코덱만 골라 VP8 이 어차피 걸러진다 — 그래서 쉬는 절에서 잰다)
+  p1.setRows([{ ...ROWS[0]!, mid: '32' }])
+  assert.equal((await p1.negotiate()).ok, true)
+  const video = (pc1.remoteDescription?.sdp ?? '').split('\r\nm=').find((s) => s.startsWith('video') && s.includes('a=mid:1\r\n')) ?? ''
+  assert.deepEqual([offers, video.includes('a=inactive'), /VP8/.test(video), /a=rtpmap:102 H264/.test(video)], [1, true, false, true], 'C-sym-RULE-LINK-SDP-1PC-PROC-2 — 브라우저 offer 는 첫 협상의 하나뿐(큐 밖 offer 0) · 뒤 협상의 쉬는 발행 video 절 코덱 = 확정본(H264) · offer 의 VP8 되살아남 0')
+  p1.close()
 })

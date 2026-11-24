@@ -155,8 +155,13 @@ export class AffCore {
     switch (fx) {
       case 'floor.pub_away': if (prev.pub !== NONE) this.rooms.get(prev.pub)?.floor.pubAway(); break
       case 'floor.pub_select': if (this.st.pub !== NONE) this.rooms.get(this.st.pub)?.floor.pubSelect(); break
-      // 서버를 건너는 전환 ① — 읽는 값 here = 트랙의 서버가 떠나는 발행 방(옛 상태 pub)의 서버다(연:RULE-AFF-SWITCH-TRACKS)
-      case 'pub.move_out': this.rooms.media.moveOut(prev.pub === NONE ? null : this.rooms.get(prev.pub)?.sfuId ?? null); break
+      // 서버를 건너는 전환 ① · 발언 방이 없을 때의 고르기 — 읽는 값 here = 트랙의 서버가 고른 방(옮겨 갈 방 want — 없으면 새 발행 방 pub)의 서버가 아니다
+      //   (연:RULE-AFF-SWITCH-TRACKS · 반이중은 사용자당 하나 — 20261124)
+      case 'pub.move_out': {
+        const tgt = this.st.want !== NONE ? this.st.want : this.st.pub
+        this.rooms.media.moveOut(tgt === NONE ? null : this.rooms.get(tgt)?.sfuId ?? null)
+        break
+      }
       // ② · ③ — 발행 방이 섰다(새 방 · 되돌린 옛 방) · 서버를 그 방의 서버로 다시 읽는 것은 발행 몫(SDK:IMPL-PUB-API LocalTrack.server)
       case 'pub.move_in': this.rooms.media.moveIn(this.st.pub === NONE ? null : this.st.pub); break
       default: {

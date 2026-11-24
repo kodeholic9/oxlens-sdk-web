@@ -791,13 +791,16 @@ test('재발 — 발행 거절 2006 은 막힌 비트(details.denied)를 auth �
 
 // ══ 서버를 건너는 발언 방 전환 — 발행 트랙이 따라간다(연:RULE-AFF-SWITCH-TRACKS · 위 입구 moveOut · moveIn) ═══════════
 
-/** 서버 A 의 r1(발언 방 · 전이중 마이크 발행) + 서버 B 의 r3(듣기 · 반이중 마이크) */
-async function xsfu(): Promise<X & { peerB: PubPeer; mic: Awaited<ReturnType<typeof mic>> }> {
+/** 서버 A 의 r1(발언 방 · 전이중 마이크 발행) + 서버 B 의 r3(듣기 · half=true 면 반이중 마이크) */
+async function xsfu(half = true): Promise<X & { peerB: PubPeer; mic: Awaited<ReturnType<typeof mic>> }> {
   const x = await pubUp()
   const m = await mic(x)
-  const r3 = await enter(x.r, 'r3', { sc: SB })
+  await enter(x.r, 'r3', { sc: SB })
   const peerB = wire(x.r, SB, x.log)
-  const h = r3.ptt.enable()
+  if (!half) return { ...x, peerB, mic: m }
+  // 다른 서버(sfu-b)에 반이중을 세운다 — ptt.enable 은 발언 방(r1)에 올리므로(반이중은 사용자당 하나 · 20261124) 발행 단 입구로 직접.
+  // ★발언 방(r1)과 다른 서버의 반이중은 새 규칙에서 통로가 빈 동안 생기지 않는 상태다(AH10) — here 가 거짓인 트랙이 필요한 입구 시험에만 쓴다
+  const h = x.r.core.media.ensureHalfMic('r3')
   await tick(); await drain(x.r, SB); answerAdd(x, 't-halfB'); await tick(); await tick()
   await h
   return { ...x, peerB, mic: m }
@@ -816,7 +819,7 @@ test('SD-ENTRY-PUB-MOVE-OUT — 서버를 건너는 발언 방 전환 ①(위 �
     assert.deepEqual(x.r.ws.last(Op.AFFILIATION).body, { pub_deselect: 'r1', pub_deselect_join_id: 'j-r1' }, '옛 서버 해제 요청')
     assert.equal(spy.n('moveOut'), 2, 'SD-ENTRY-PUB-MOVE-OUT① — 내 트랙마다 ENTRY.moveOut 하나')
     const byHere = spy.calls['moveOut']!.map((a) => a[0]).sort()
-    assert.deepEqual(byHere, [false, true], 'SD-ENTRY-PUB-MOVE-OUT① — 읽는 값 here = 트랙의 서버가 떠나는 발행 방(r1)의 서버다')
+    assert.deepEqual(byHere, [false, true], 'SD-ENTRY-PUB-MOVE-OUT① — 읽는 값 here = 트랙의 서버가 고른 방(r3)의 서버가 아니다(옛 서버 r1 의 트랙만 참)')
     // 시그널링 창 1 — remove 는 해제 응답 뒤에 나간다(본문은 이미 정해졌다)
     await affAnswer(x, { sub_rooms: ['r1'], pub_room: null, cause: 'user' })
     const sent = pubReqs(x, 'remove').slice(removes)
@@ -944,7 +947,7 @@ test('SD-EFFECT-PUB-APP-DUPLEX-FAILED — 위 효과 app.duplex_failed(거절 ·
 })
 
 test('SD-API-CLIENT-SET-SPEAKING-ROOM④ — 새 서버가 거절하면 옛 방으로 되돌린다(연:AFF.C.PUB.switch_back) · 트랙은 옛 서버에 다시 add', async () => {
-  const x = await xsfu()
+  const x = await xsfu(false)   // 트랙은 발언 방(r1)의 서버에만 — 되돌린 뒤 발행 방 서버 밖의 트랙은 새 move_out 이 데려온다(AFF.C.NOPUB.res_pub · 20261124)
   const sw = x.r.c.setSpeakingRoom('r3').catch((e: unknown) => e)
   await affAnswer(x, { sub_rooms: ['r1'], pub_room: null, cause: 'user' })
   answerLast(x, Op.PUBLISH_TRACKS, { action: 'remove' }); await tick(); await tick()
@@ -1003,6 +1006,14 @@ test('SD-ENTRY-PUB-REQ-EXPIRED · 연:RULE-TRN-REQ-ABANDON 발행 add — 기한
   await waitFor(() => err !== null)
   assert.ok(err instanceof OxLensError && err.category === 'closed' && err.name === 'REQ_EXPIRED', String(err))
   assert.ok(pubLabels(x).includes('PUB.C.STAGED.expired'))
+  assert.equal(pubLabels(x).filter((l) => l.endsWith('.expired')).length, 1, 'SD-ENTRY-PUB-REQ-EXPIRED① — 기한 넘긴 발행에 입구 reqExpired 1(결합 코드를 지난 걸음 하나)')
+  assert.ok(err instanceof OxLensError && err.name === 'REQ_EXPIRED' && pubReqs(x, 'remove').length === 0, 'SD-ENTRY-PUB-REQ-EXPIRED② — 앱에 발행 실패 · 철회 요청 0')
+  assert.deepEqual(x.r.trace.filter((s) => s.label === 'PUB.C.STAGED.expired').map((s) => [s.from, s.to]), [['STAGED', 'IDLE']], 'SD-ENTRY-PUB-REQ-EXPIRED② — 발행 대기(STAGED)였던 트랙은 발행 전(IDLE)으로')
+  await resumeSame(x)
+  const again = x.r.c.media.enableMicrophone().catch(() => undefined)
+  await tick(); await drain(x.r)
+  assert.equal(pubReqs(x, 'add').length, 1, 'SD-ENTRY-PUB-REQ-EXPIRED② — 발행 전으로 돌아가 다시 켜면 새 add 1(새 소켓 기준)')
+  void again
 })
 
 test('연:RULE-TRN-REQ-ABANDON TRACK_SET 전환 — 기한을 넘기면 확정된 값 그대로 · setDuplex() 는 closed(REQ_EXPIRED) · PUB.C.any.expired_set', async () => {
@@ -1015,6 +1026,7 @@ test('연:RULE-TRN-REQ-ABANDON TRACK_SET 전환 — 기한을 넘기면 확정�
   assert.ok(err instanceof OxLensError && err.name === 'REQ_EXPIRED', String(err))
   assert.equal(t.duplex, 'full', '확정된 값 그대로')
   assert.ok(pubLabels(x).includes('PUB.C.any.expired_set'))
+  assert.deepEqual([pubLabels(x).filter((l) => l.endsWith('expired_set')).length, t.duplex, err instanceof OxLensError], [1, 'full', true], 'SD-ENTRY-PUB-REQ-EXPIRED①③ — 기한 넘긴 전환에 입구 1 · 확정값(full) 그대로 · 앱에 전환 실패')
 })
 
 test('연:RULE-TRN-REQ-ABANDON remove — 기한을 넘기면 다시 보낸다(멱등) · 본문은 그때의 지목 방 · join_id', async () => {
@@ -1067,3 +1079,17 @@ test('연:RULE-TRN-REQ-ABANDON AFFILIATION — 기한을 넘기면 응답 실패
   assert.ok(err instanceof OxLensError && err.name === 'REQ_EXPIRED', String(err))
 })
 
+
+test('SD-API-LOCAL-TRACK-GET-STATS · SD-KNOB-GET-STATS(송신) — LocalTrack.getStats 는 그 트랙 sender.getStats 의 report(다른 트랙 0)', async () => {
+  const x = await pubUp()
+  const m = await mic(x)
+  const cp = x.r.c.media.enableCamera({ simulcast: true })
+  await settlePublish(x, 't-cam')
+  const c = await cp
+  const sa = x.peer.slots[0]!.transceiver.sender as unknown as { getStats: () => Promise<RTCStatsReport> }
+  const sb = x.peer.slots[1]!.transceiver.sender as unknown as { getStats: () => Promise<RTCStatsReport> }
+  sa.getStats = async () => new Map([['a', { id: 'a', mark: 'mic' }]]) as unknown as RTCStatsReport
+  sb.getStats = async () => new Map([['b', { id: 'b', mark: 'cam' }]]) as unknown as RTCStatsReport
+  const marks = async (t: { getStats(): Promise<RTCStatsReport> }): Promise<string[]> => [...(await t.getStats()).values()].map((v) => (v as { mark: string }).mark)
+  assert.deepEqual([await marks(m), await marks(c)], [['mic'], ['cam']], 'SD-API-LOCAL-TRACK-GET-STATS · SD-KNOB-GET-STATS — 송신 = 그 트랙 sender.getStats · 트랙 단위 report(다른 트랙 줄 0)')
+})

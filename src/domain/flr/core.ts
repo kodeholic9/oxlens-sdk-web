@@ -173,14 +173,15 @@ export class FloorCore {
     void this.arm()
   }
 
-  /** arming — 반이중 발행 → 발언 방 → DC 열림 · 연결 복구 대기 → 입구 press(시한 없음 · 단계 차례는 위가 정한다) */
+  /** arming — 발언 방 → 반이중 발행(없을 때만) → DC 열림 · 연결 복구 대기 → 입구 press(시한 없음 · 단계 차례는 위가 정한다)
+   *  ★먼저 고른다 — 서버를 건너면 내 반이중이 따라오므로 그래도 없을 때만 올린다(반이중은 사용자당 하나 · 연:RULE-FLR-PROC-PRESS 0 · 1) */
   private async arm(): Promise<void> {
     try {
-      this.stage('register')
-      await this.media.ensureHalfMic(this.room.id)
-      if (this.stopIfCancelled()) return
       this.stage('select')
       if (this.aff.speakingRoom !== this.room.id) await this.aff.setSpeakingRoom(this.room.id)
+      if (this.stopIfCancelled()) return
+      this.stage('register')
+      await this.media.ensureHalfMic(this.room.id)
       if (this.stopIfCancelled()) return
       for (;;) {
         if (this.disposed || this.room.closed) throw closedFault('CLOSED')

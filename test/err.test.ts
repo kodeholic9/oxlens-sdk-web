@@ -375,3 +375,13 @@ test('CP-CODE-UNKNOWN-OP② — 1001 은 클라 버그 — 앱에 bug 로 reject
   await tick(400)
   assert.equal(r.ws.requests(Op.ROOM_JOIN).length, 1, 'CP-CODE-UNKNOWN-OP② — 재시도 0')
 })
+
+test('CP-CODE-CODEC-REQUIRED② — 1005 의 details(supported)를 SDK 가 그대로 노출한다', async () => {
+  const r = await rig()
+  const p = r.c.join('r-1005').then(() => null, (e: unknown) => e)
+  await tick()
+  r.ws.answer(joinFrame(r.ws, 'r-1005'), FAIL(1005, 'CODEC_REQUIRED', { supported: ['VP8', 'H264'] }), false)
+  const e = await p
+  assert.ok(e instanceof OxLensError && e.code === 1005, String(e))
+  assert.deepEqual((e as OxLensError).details, { supported: ['VP8', 'H264'] }, 'CP-CODE-CODEC-REQUIRED② — details.supported 를 그대로')
+})

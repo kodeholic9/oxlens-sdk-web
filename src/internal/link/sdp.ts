@@ -296,6 +296,7 @@ export function onePcExtId(sc: ServerConfig, mine: ExtMap[], e: ExtMap): ExtMap 
 function recv(w: Wire, r: MlineEntry, mine: ExtMap[] | null): string[] {
   const rtx = r.rtx_pt !== undefined && r.rtx_ssrc !== undefined
   if ((r.rtx_pt !== undefined) !== (r.rtx_ssrc !== undefined)) throw new Error(`mid ${r.mid} 의 rtx 짝이 깨졌다`)
+  if (!Number.isInteger(r.pt)) throw new Error(`mid ${r.mid} 의 pt 가 없다`)
   const { clock, rate } = clockOf(r.codec)
   const pts = rtx ? [r.pt, r.rtx_pt!] : [r.pt]
   const out = [`m=${r.kind} ${w.sc.ice.port} UDP/TLS/RTP/SAVPF ${pts.join(' ')}`, ...head(w, r.mid, r.kind), 'a=sendonly', `a=rtpmap:${r.pt} ${r.codec}/${rate}`]

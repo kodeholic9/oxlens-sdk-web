@@ -43,6 +43,10 @@ export class LinkCore {
   private negotiating = false
   /** 재구축 끝(rebuilt)이 지운 협상 큐 — 새 연결은 지금 보관본으로 짓는다(연:LINK.C.REBUILD.rebuilt) · 떠 있는 협상이 끝나면 한 번 더 */
   private rebuildOwed = false
+  /** 이 연결이 한 걸음을 걷는 중(단일 출입구 step 의 깊이) */
+  private stepping = 0
+  /** 걸음 안에서 다시 들어온 재협상 요청 — 배정표 통지 하나가 그 서버의 방마다 낸 sdp.rebuild 를 그 걸음 끝에 입구 renego 하나로(표는 연결 단위 — 연:C-sym-R-ROOM-DETAIL-SYMPTOMS-3 · 떠 있는 협상이 있으면 위 상태기가 큐에 적는다) */
+  private renegoAsked = false
   /** 입장 응답의 자격이 보관값과 달라 갈아 끼운 새 연결의 세대 — 그 응답의 이음매 link.server_ice 가 넣는다(연:RULE-ROOM-JOIN-PROC) */
   private replaced: number | null = null
   private buildArev = 0
@@ -219,7 +223,10 @@ export class LinkCore {
 
   // ── 위 이음매가 부르는 입구(위 코드 REACTS) ──────────────────────────
 
-  renego(): void { this.enter('renego', 'seam', []) }
+  renego(): void {
+    if (this.stepping > 0) { this.renegoAsked = true; return }
+    this.enter('renego', 'seam', [])
+  }
   closeAll(): void { this.enter('closeAll', 'session', []) }
   repair(): void { this.enter('repair', 'resume', []) }
   epochChanged(): void { this.enter('epochChanged', 'epoch', []) }
@@ -307,12 +314,16 @@ export class LinkCore {
     const plan = LB.plan(step)
     this.st = plan.state
     this.core.record('LINK', this.server, prev.ls, this.st.ls, plan.label, cause, { rung: this.rung, attempt: this.attempt })
-    this.takeTable(prev)
-    for (const f of step.fx) this.effect(f)
-    for (const a of plan.actions) this.action(a, prev)
-    for (const tx of plan.send) this.send(tx)
-    for (const sm of plan.seams) this.seam(sm.fx)
+    this.stepping++
+    try {
+      this.takeTable(prev)
+      for (const f of step.fx) this.effect(f)
+      for (const a of plan.actions) this.action(a, prev)
+      for (const tx of plan.send) this.send(tx)
+      for (const sm of plan.seams) this.seam(sm.fx)
+    } finally { this.stepping-- }
     this.follow(prev, plan)
+    if (this.stepping === 0 && this.renegoAsked) { this.renegoAsked = false; this.enter('renego', 'seam', []) }
   }
 
   /** 효과 표의 덧붙임 — 낼 표면(link)은 결합이 정하고 SDK 고유의 몫만 여기 */

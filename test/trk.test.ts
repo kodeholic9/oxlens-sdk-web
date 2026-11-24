@@ -13,6 +13,7 @@ import * as UB from '../src/domain/gen/sub_binding.js'
 import { Op, type TrackEntry, type MlineEntry, type ServerConfig } from '../src/internal/wire/ws.js'
 import { OxLensError, RemoteTrack, type Room } from '../src/index.js'
 import type { LocalCore } from '../src/domain/pub/local.js'
+import { DEFAULTS } from '../src/domain/gen/sdk_defaults.js'
 
 /** 위 결합 ENTRY 의 입구마다 불린 인자(상태 뒤) — SDK 사건이 결합 코드를 지났나를 잰다 */
 function spyOn(entry: object): { calls: Record<string, unknown[][]>; n(k: string): number; restore(): void } {
@@ -250,7 +251,7 @@ test('SD-ENTRY-TRK-TABLE-CHANGED · SD-ENTRY-TRK-TABLE-REBOUND — 배정표 통
     await table(r, 7, [row('0', 't2'), row('1', 't3')])
     assert.equal(spy.n('tableChanged') - c0, 2, 'SD-ENTRY-TRK-TABLE-CHANGED — 그 서버의 방마다 ENTRY.tableChanged 하나(다른 서버 방 0)')
     await drain(r)
-    assert.ok(peer.assembled > asm, 'SD-ENTRY-TRK-TABLE-CHANGED — 이음매 sdp.rebuild → 다시 짓는다')
+    assert.equal(peer.assembled - asm, 1, 'SD-ENTRY-TRK-TABLE-CHANGED · C-sym-R-ROOM-DETAIL-SYMPTOMS-3 — 이음매 sdp.rebuild → 다시 짓는다 · 같은 서버 방 둘(r1 · r2)에 표 통지 하나 → 재조립 1(표는 연결 단위 — 방 수만큼 0)')
     // 줄은 그대로 · 실린 트랙만 바뀌었다
     const ready0 = r.ws.requests(Op.READY).length
     const asm2 = peer.assembled
@@ -598,4 +599,98 @@ test('PL-SDK-SIMULCAST-LAYERS — 캡처 긴 변으로 층 수 · 축소를 고�
   assert.deepEqual(at(480), ['l:1.5', 'h:1'], '480 → 둘')
   assert.deepEqual(at(320), ['h:1'], '작은 캡처는 원본 하나')
   assert.deepEqual(at(0), ['l:4', 'm:2', 'h:1'], '크기를 모르면 그대로')
+})
+
+test('C-sym-R-TRK-TRACK-EVENT-SYMPTOMS-1 — 남이 발행 · 쉼 · 퇴장해도 TRACK_EVENT 만으로는 구독 재협상 0 — MLINE_EVENT 를 받은 뒤 1 · 그 표의 arev 로 READY', async () => {
+  const r = await up()
+  await join(r, 'r1', { tracks: [tr('t2'), tr('t3')], mlines: [row('0', 't2')] })
+  const peer = r.peers.get('sfu-a')!
+  await drain(r)
+  const asm0 = peer.assembled
+  const ready0 = r.ws.requests(Op.READY).length
+  await note(r, Op.TRACK_EVENT, trackEvent('add', [tr('t4')], 2))
+  await note(r, Op.TRACK_EVENT, trackEvent('remove', [tr('t3')], 3))
+  await drain(r)
+  assert.deepEqual([peer.assembled - asm0, r.ws.requests(Op.READY).length - ready0], [0, 0], 'C-sym-R-TRK-TRACK-EVENT-SYMPTOMS-1 — TRACK_EVENT(발행 · 퇴장)만으로는 구독 재협상 0 · READY 0')
+  await table(r, 7, [row('0', 't2'), row('1', 't4')])
+  await drain(r)
+  const readies = r.ws.requests(Op.READY).slice(ready0).map((f) => (f.body as { room_id: string; arev: number }))
+  assert.deepEqual([peer.assembled - asm0, readies.map((b) => `${b.room_id}:${b.arev}`)], [1, ['r1:7']], 'C-sym-R-TRK-TRACK-EVENT-SYMPTOMS-1 — 재협상은 MLINE_EVENT 를 받은 뒤 1 · 그 표의 arev(7)로 READY')
+  await r.c.close()
+})
+
+// ══ 누락 시험 웹 SDK 1층 묶음 4 — 정책 손잡이 · 수신 표면 · 판정 조건 번호 ══════════════════
+
+/** 가짜 관측기 — 시험이 가시성 · 크기 바뀜을 넣는다 */
+function observers(): { visible(el: unknown, v: boolean): void; size(el: unknown, w: number, h: number): void; restore(): void } {
+  const g = globalThis as unknown as Record<string, unknown>
+  const saved = { io: g['IntersectionObserver'], ro: g['ResizeObserver'], ms: g['MediaStream'] }
+  let io: ((es: unknown[]) => void) | null = null
+  let ro: ((es: unknown[]) => void) | null = null
+  g['IntersectionObserver'] = class { constructor(cb: (es: unknown[]) => void) { io = cb } observe(): void {} unobserve(): void {} disconnect(): void {} }
+  g['ResizeObserver'] = class { constructor(cb: (es: unknown[]) => void) { ro = cb } observe(): void {} unobserve(): void {} disconnect(): void {} }
+  g['MediaStream'] = class { constructor(readonly tracks: unknown[]) {} }
+  return {
+    visible: (el, v) => io?.([{ target: el, isIntersecting: v }]),
+    size: (el, w, h) => ro?.([{ target: el, contentRect: { width: w, height: h } }]),
+    restore: () => { g['IntersectionObserver'] = saved.io; g['ResizeObserver'] = saved.ro; g['MediaStream'] = saved.ms },
+  }
+}
+const videoEl = (w = 960): HTMLVideoElement => ({ srcObject: null, autoplay: false, playsInline: false, muted: false, clientWidth: w, clientHeight: Math.round(w * 9 / 16), play: async () => undefined }) as unknown as HTMLVideoElement
+
+test('PL-SDK-ADAPTIVE-STREAM — 보이는 타일은 priority 200 · 안 보이면 정지 · priority 1', async () => {
+  const o = observers()
+  try {
+    const r = await up({ adaptiveStreamSettleMs: 5 })
+    const h = await join(r, 'r1', { tracks: [tr('t2', { scalability: 'L2T1' })], mlines: [row('0', 't2')] })
+    const t = h.tracks[0]!
+    const el = videoEl()
+    t.attach(el)
+    await tick(20)
+    const last = (): { paused?: boolean; priority?: number } => ((r.ws.last(Op.SUBSCRIBE_LAYER).body as { targets: { paused?: boolean; priority?: number }[] }).targets[0]!)
+    assert.deepEqual([last().paused, last().priority], [false, 200], 'PL-SDK-ADAPTIVE-STREAM — 보이는 타일 priority 200')
+    o.visible(el, false)
+    await tick(20)
+    assert.deepEqual([last().paused, last().priority], [true, 1], 'PL-SDK-ADAPTIVE-STREAM — 안 보이는 타일 정지 · priority 1')
+    t.detach(el)
+    await r.c.close()
+  } finally { o.restore() }
+})
+
+test('PL-SDK-ADAPTIVE-STREAM-SETTLE-MS — 기본 500ms · 창 안의 여러 바뀜은 SUBSCRIBE_LAYER 한 번으로 묶인다', async () => {
+  assert.equal(DEFAULTS.adaptiveStreamSettleMs, 500, 'PL-SDK-ADAPTIVE-STREAM-SETTLE-MS — 기본 500ms')
+  const o = observers()
+  try {
+    const r = await up({ adaptiveStreamSettleMs: 60 })
+    const h = await join(r, 'r1', { tracks: [tr('t2', { scalability: 'L3T1' })], mlines: [row('0', 't2')] })
+    const t = h.tracks[0]!
+    const el = videoEl(320)
+    t.attach(el)
+    await tick(100)
+    const n0 = r.ws.requests(Op.SUBSCRIBE_LAYER).length
+    o.size(el, 640, 360); await tick(10)
+    o.visible(el, false); await tick(10)
+    o.visible(el, true); await tick(10)
+    o.size(el, 1280, 720)
+    assert.equal(r.ws.requests(Op.SUBSCRIBE_LAYER).length, n0, '창 안에서는 아직 0')
+    await tick(120)
+    const sent = r.ws.requests(Op.SUBSCRIBE_LAYER).slice(n0)
+    assert.equal(sent.length, 1, 'PL-SDK-ADAPTIVE-STREAM-SETTLE-MS — 창(60ms) 안 바뀜 넷 → SUBSCRIBE_LAYER 1')
+    assert.deepEqual((sent[0]!.body as { targets: { paused: boolean }[] }).targets[0]!.paused, false, '묶인 뒤 마지막 상태(보임)로')
+    t.detach(el)
+    await r.c.close()
+  } finally { o.restore() }
+})
+
+test('SD-API-LOCAL-TRACK-GET-STATS · SD-KNOB-GET-STATS(수신) — RemoteTrack.getStats 는 그 트랙의 receiver.getStats(다른 줄 0)', async () => {
+  const r = await up()
+  const h = await join(r, 'r1', { tracks: [tr('t2'), tr('t3')], mlines: [row('0', 't2'), row('1', 't3')] })
+  const peer = r.peers.get('sfu-a')!
+  peer.rx.get('0')!.getStats = async () => new Map([['x', { id: 'x', mark: 'mid0' }]])
+  peer.rx.get('1')!.getStats = async () => new Map([['y', { id: 'y', mark: 'mid1' }]])
+  const byId = new Map(h.tracks.map((t) => [t.id, t]))
+  const a = [...(await byId.get('t2')!.getStats()).values()].map((v) => (v as { mark: string }).mark)
+  const b = [...(await byId.get('t3')!.getStats()).values()].map((v) => (v as { mark: string }).mark)
+  assert.deepEqual([a, b], [['mid0'], ['mid1']], 'SD-KNOB-GET-STATS — 수신 = 그 트랙 줄의 receiver.getStats · 다른 트랙 줄 0')
+  await r.c.close()
 })

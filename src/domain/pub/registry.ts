@@ -3,7 +3,7 @@
 // 옛 domain/media-registry.ts 의 발행 몫(로컬 트랙 목록 · 획득 · 장치 정책)을 다시 지었다 — 재생(Playback)은 trk/ · 진단 수집은 domain/diag(가로지름) 로 옮겼다.
 import type { Publication } from '../../internal/wire/ws.js'
 import { Emitter } from '../../platform/emitter.js'
-import { stateFault } from '../../platform/fault.js'
+import { closedFault, stateFault, type Fault } from '../../platform/fault.js'
 import { capture, enumerate, permission, deviceChanges, type PermState } from '../../platform/env.js'
 import type { LogBook, Logger } from '../../platform/log.js'
 import { opusFmtpLine, type Settings } from '../defaults.js'
@@ -139,14 +139,16 @@ export class MediaRegistry {
   halfMic(sfuId: string | null): LocalCore | undefined { return this.on(sfuId).find((t) => t.kind === 'audio' && t.duplex === 'half' && !t.ended) }
   halfMicCold(sfuId: string | null): boolean { return this.halfMic(sfuId)?.cold ?? false }
 
-  /** press 의 첫 단계 · ptt.enable — 그 방 서버에 반이중 마이크가 없으면 획득해(track 이면 그 외부 트랙으로) 발행한다(기준 방 = 그 방).
-   *  서버당 하나 — 옵션은 서버당 첫 것이 이긴다(뒤 것은 로그) · 자기가 만든 트랙이 실패하면 정지 */
+  /** press 의 발행 단계(발언 방을 고른 뒤) · ptt.enable — 그 방 서버에 반이중 마이크가 없으면 획득해(track 이면 그 외부 트랙으로) 발행한다(기준 방 = 그 방).
+   *  옵션은 첫 것이 이긴다(뒤 것은 로그) · 자기가 만든 트랙이 실패하면 정지.
+   *  ★서버를 건너는 고르기가 옮겨 온 마이크는 아직 새 서버 발행 중(STAGED)이다 — 그 발행이 끝나기를 기다린다(누름은 발행 응답 뒤 · 연:RULE-FLR-PROC-PRESS 2) */
   async ensureHalfMic(roomId: string, o: TrackOptions & { track?: MediaStreamTrack } = {}): Promise<LocalCore> {
     const room = this.pubRoom(roomId)
     if (!room) throw stateFault('STATE_NOT_JOINED', { room: roomId })
     const have = this.halfMic(room.sfuId)
     if (have && have.st.ps !== 'IDLE') {
-      if (Object.keys(o).length) this.log.info('그 서버에 반이중 마이크가 이미 있다 — 서버당 첫 enable 의 옵션이 이긴다(뒤 것은 무시)', { server: room.sfuId, room: roomId })
+      if (Object.keys(o).length) this.log.info('그 서버에 반이중 마이크가 이미 있다 — 첫 enable 의 옵션이 이긴다(뒤 것은 무시)', { server: room.sfuId, room: roomId })
+      if (have.st.ps === 'STAGED') await settled(have)
       return have
     }
     if (!room.bits.publishAudio) throw stateFault('STATE_NO_PERMISSION', { denied: ['publish_audio'] })
@@ -154,6 +156,17 @@ export class MediaRegistry {
     const t = have ?? (track ? this.external('audio', 'external', track, { ...opts, profile: opts.profile ?? 'ptt' }) : await this.acquireOne('audio', 'microphone', { ...opts, profile: opts.profile ?? 'ptt' }, 'sdk'))
     try { await t.publish(roomId, 'half') } catch (e) { if (!have && !track) await t.stop(); throw e }
     return t
+  }
+
+  /** ptt.enable — ★반이중은 사용자당 하나 · 발언 방을 따라간다: 내 반이중이 어디에도 없을 때만(옮기는 중 포함) 올린다 ·
+   *  발언 방이 있으면 발언 방에, 없으면 이 방에(발언 방이 다른 서버인데 이 방에 올리면 그 발언 방 누름이 RECV_ONLY — 20261124 모형 AH10) */
+  async enableHalf(roomId: string, o: TrackOptions & { track?: MediaStreamTrack } = {}): Promise<LocalCore> {
+    const mine = [...this.tracks].find((t) => t.kind === 'audio' && t.duplex === 'half' && !t.ended && (t.st.ps !== 'IDLE' || t.st.mv))
+    if (mine) {
+      if (Object.keys(o).length) this.log.info('내 반이중 마이크가 이미 있다 — 첫 enable 의 옵션이 이긴다(뒤 것은 무시)', { room: roomId })
+      return mine
+    }
+    return this.ensureHalfMic(this.aff.speakingRoom ?? roomId, o)
   }
 
   warmHalf(sfuId: string | null): Promise<void> { return this.halfMic(sfuId)?.warm() ?? Promise.resolve() }
@@ -173,9 +186,9 @@ export class MediaRegistry {
     for (const t of [...this.tracks]) if (sfuId === null || t.sfuId === sfuId) t.reregister()
   }
 
-  /** AFF pub.move_out — 서버를 건너는 발언 방 전환 ① · 읽는 값 here = 트랙의 서버가 떠나는 발행 방의 서버(sfuId)다 */
-  moveOut(sfuId: string | null): void {
-    for (const t of [...this.tracks]) t.moveOut(sfuId !== null && t.sfuId === sfuId)
+  /** AFF pub.move_out — 서버를 건너는 발언 방 전환 ① · 발언 방이 없을 때의 고르기 · 읽는 값 here = 트랙의 서버가 고른 방의 서버(target)가 아니다 */
+  moveOut(target: string | null): void {
+    for (const t of [...this.tracks]) t.moveOut(target !== null && t.sfuId !== null && t.sfuId !== target)
   }
 
   /** AFF pub.move_in — 발행 방이 섰다(② 새 방 · ③ 되돌린 옛 방) · 내린 트랙은 그 방의 서버를 다시 읽고 켠다 */
@@ -311,4 +324,15 @@ export class MediaRegistry {
     for (const t of [...this.tracks]) t.dispose(t.owner !== 'app')
     this.watchDevices(false)
   }
+}
+
+/** 발행 중(STAGED)인 트랙의 끝 — published 에 resolve · publishFailed 에 reject · 끝나 버리면 closed */
+function settled(t: LocalCore): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const offs: Array<() => void> = []
+    const done = (f?: Fault): void => { for (const off of offs) off(); if (f) reject(f); else resolve() }
+    offs.push(t.events.once('published', () => done()))
+    offs.push(t.events.once('publishFailed', (f) => done(f)))
+    offs.push(t.events.once('ended', () => done(closedFault('CLOSED'))))
+  })
 }

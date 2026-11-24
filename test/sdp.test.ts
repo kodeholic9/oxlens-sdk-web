@@ -120,7 +120,7 @@ const videoOf = (sdp: string): string[] => {
 
 test('연:RULE-LINK-SDP-PUB-MLINE 예외 둘 — 시뮬캐스트 video answer 의 코덱 fmtp 에 x-google-per-layer-pli=1 · RTX 줄은 그대로(대장 C-110)', () => {
   const v = videoOf(Sdp.answer(pub, Sdp.parse(simulcastOffer()), () => ROOM_OPUS_FMTP))
-  assert.ok(v.includes('a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f;x-google-per-layer-pli=1'), v.join('\n'))
+  assert.ok(v.includes('a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f;x-google-per-layer-pli=1'), 'C-sym-RULE-LINK-SDP-PUB-MLINE-5① — 시뮬캐스트 발행 answer 의 video 코덱 fmtp 에 x-google-per-layer-pli=1')
   assert.ok(v.includes('a=fmtp:103 apt=102'))
   assert.ok(v.includes('a=simulcast:recv l;h'))
   assert.equal(v.filter((l) => l.includes('x-google-per-layer-pli')).length, 1)
@@ -130,4 +130,53 @@ test('연:RULE-LINK-SDP-PUB-MLINE 예외 둘 — 코덱 fmtp 줄이 없으면 �
   const v = videoOf(Sdp.answer(pub, Sdp.parse(simulcastOffer(true)), () => ROOM_OPUS_FMTP))
   assert.ok(v.includes('a=fmtp:102 x-google-per-layer-pli=1'), v.join('\n'))
   assert.ok(!Sdp.answer(pub, Sdp.parse(PUB_OFFER), () => ROOM_OPUS_FMTP).includes('x-google-per-layer-pli'))
+})
+
+// ══ 누락 시험 웹 SDK 1층 묶음 5 — SDP 조립 · 판정 조건 번호 ══════════════════
+
+const sectionOf = (sdp: string, kind: string): string[] => {
+  const all = lines(sdp)
+  const at = all.findIndex((l) => l.startsWith(`m=${kind}`))
+  const end = all.findIndex((l, i) => i > at && l.startsWith('m='))
+  return all.slice(at, end < 0 ? undefined : end)
+}
+
+test('C-sym-RULE-LINK-SDP-PUB-MLINE-1 — answer 에 서버가 지원하지 않는 코덱 줄 0', () => {
+  const offer = PUB_OFFER.replace('m=video 9 UDP/TLS/RTP/SAVPF 102 103', 'm=video 9 UDP/TLS/RTP/SAVPF 98 102 103').replace('a=rtpmap:102 H264/90000', 'a=rtpmap:98 VP9/90000\r\na=fmtp:98 profile-id=0\r\na=rtpmap:102 H264/90000')
+  const v = sectionOf(Sdp.answer(pub, Sdp.parse(offer), () => ROOM_OPUS_FMTP), 'video')
+  assert.deepEqual([v[0], v.filter((l) => /:98 /.test(l)).length], ['m=video 7000 UDP/TLS/RTP/SAVPF 102 103', 0], 'C-sym-RULE-LINK-SDP-PUB-MLINE-1 — 서버 미지원(VP9 98) 줄 0 · 지원 코덱만')
+})
+
+test('C-sym-RULE-LINK-SDP-PUB-MLINE-2 — answer 의 PT · 프로파일은 offer 원문(다시 매김 0) · opus 는 수신 선호만 answer 값', () => {
+  const offer = PUB_OFFER.replace(/ 102 103/, ' 120 121').replace(/:102 /g, ':120 ').replace(/:103 /g, ':121 ').replace('apt=102', 'apt=120').replace('profile-level-id=42e01f', 'profile-level-id=42e01f')
+  const prefer = 'minptime=10;useinbandfec=1;usedtx=1'
+  const ans = Sdp.answer(pub, Sdp.parse(offer), () => prefer)
+  const v = sectionOf(ans, 'video')
+  const a = sectionOf(ans, 'audio')
+  assert.ok(v.includes('a=rtpmap:120 H264/90000') && v.includes('a=fmtp:120 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f') && v.includes('a=fmtp:121 apt=120'), 'C-sym-RULE-LINK-SDP-PUB-MLINE-2 — PT 120/121 · 프로파일 offer 그대로(다시 매김 0)')
+  assert.deepEqual(a.filter((l) => l.startsWith('a=fmtp:111')), [`a=fmtp:111 ${prefer}`], 'C-sym-RULE-LINK-SDP-PUB-MLINE-2 — opus fmtp 는 수신 선호(answer 값)')
+})
+
+test('C-sym-RULE-LINK-SDP-PUB-MLINE-4 — answer 의 extmap 번호 = offer 번호(다시 매김 0)', () => {
+  const offer = PUB_OFFER.replace(/a=extmap:1 urn:ietf:params:rtp-hdrext:sdes:mid/g, 'a=extmap:9 urn:ietf:params:rtp-hdrext:sdes:mid').replace(/a=extmap:6 http/g, 'a=extmap:13 http')
+  const ans = lines(Sdp.answer(pub, Sdp.parse(offer), () => ROOM_OPUS_FMTP)).filter((l) => l.startsWith('a=extmap:'))
+  assert.ok(ans.includes('a=extmap:9 urn:ietf:params:rtp-hdrext:sdes:mid') && ans.some((l) => l.startsWith('a=extmap:13 http')), 'C-sym-RULE-LINK-SDP-PUB-MLINE-4 — answer 에 offer 번호(9 · 13)')
+  assert.deepEqual(ans.filter((l) => l.startsWith('a=extmap:1 ') || l.startsWith('a=extmap:6 ')), [], 'C-sym-RULE-LINK-SDP-PUB-MLINE-4 — offer 번호(9 · 13) 그대로 · 서버 번호(1 · 6)로 다시 매김 0')
+})
+
+test('C-sym-RULE-LINK-SDP-SUB-MLINE-3 — pt 없는 잔존 항목은 정책표로 채우지 않는다(실패로 · 깨진 SDP 0 줄)', () => {
+  const noPt = [{ ...ROWS[0]!, pt: undefined } as unknown as (typeof ROWS)[number]]
+  let sdp: string | undefined
+  assert.throws(() => { sdp = Sdp.subOffer(sub, { id: '1', version: 1 }, noPt) }, (e: Error) => e.message.includes(`mid ${ROWS[0]!.mid} `) && e.message.includes('pt'), 'C-sym-RULE-LINK-SDP-SUB-MLINE-3 — pt 없는 줄 → throw(메시지에 mid · 정책표 채움 0)')
+  assert.equal(sdp, undefined, 'C-sym-RULE-LINK-SDP-SUB-MLINE-3 — 깨진 SDP 0 줄(만들어진 구독 SDP 없음)')
+})
+
+test('C-sym-RULE-LINK-SDP-SUB-MLINE-4① · C-cond-RULE-DOC-COND-INDEX-13① — 구독 SDP 는 배정표의 fmtp 원문(audio · video) · 모든 m-line 에 sdes:mid 선언', () => {
+  const rows = [{ ...ROWS[0]!, fmtp: 'minptime=10;useinbandfec=1;usedtx=1' }, { ...ROWS[1]!, fmtp: 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f' }, ROWS[2]!]
+  const sdp = Sdp.subOffer(sub, { id: '1', version: 1 }, rows)
+  assert.ok(sectionOf(sdp, 'audio').includes('a=fmtp:111 minptime=10;useinbandfec=1;usedtx=1'), 'C-sym-RULE-LINK-SDP-SUB-MLINE-4① — audio fmtp 원문')
+  assert.ok(lines(sdp).includes('a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f'), 'C-sym-RULE-LINK-SDP-SUB-MLINE-4① — video fmtp 원문')
+  const ms = lines(sdp).filter((l) => l.startsWith('m='))
+  const mids = lines(sdp).filter((l) => l === 'a=extmap:1 urn:ietf:params:rtp-hdrext:sdes:mid')
+  assert.deepEqual([ms.length, mids.length], [3, 3], 'C-cond-RULE-DOC-COND-INDEX-13① — 구독 SDP 모든 m-line(빈 줄 포함)에 sdes:mid 선언 1')
 })

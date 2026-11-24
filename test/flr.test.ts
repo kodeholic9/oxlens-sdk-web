@@ -426,7 +426,7 @@ test('SD-API-PTT-RELEASE — pending_request 의 뗌 · 재전송 열차 정지 
   c.media.half = false
   c.media.hold = new Promise<void>((r) => { go = r })
   await c.f.press()
-  assert.deepEqual([c.f.snapshot().arming, c.f.snapshot().armingStage], [true, 'register'], 'C-proc-RULE-FLR-PROC-PRESS① — 반이중 마이크가 없으면 press 는 발행 단계부터')
+  assert.deepEqual([c.f.snapshot().arming, c.f.snapshot().armingStage], [true, 'register'], 'C-proc-RULE-FLR-PROC-PRESS① — 이미 발언 방이고 반이중 마이크가 없으면 press 는 발행 단계(고를 것이 없다)')
   await c.f.release()
   assert.equal(c.f.snapshot().arming, true, '진행 중 단계는 끊지 않는다(절반 상태 금지)')
   go()
@@ -520,8 +520,9 @@ test('SD-API-PTT-PRESS①③④⑤ — 상태표 6 갈래 · arming 중 release 
   await tick(80)
   g.room.path = 'open'
   await tick(80)
-  const four: readonly ArmingStage[] = ['register', 'select', 'transport', 'recovering']
-  assert.deepEqual(stages, [...four], "SD-API-PTT-PRESS⑤ — armingStage 는 넷('recovering' 포함) · 0단(release_other) 0")
+  // ★차례는 고르기 먼저 — 그 뒤에도 반이중이 없을 때만 발행(연:RULE-FLR-PROC-PRESS 0 · 1 — 반이중은 사용자당 하나 · 20261124)
+  const four: readonly ArmingStage[] = ['select', 'register', 'transport', 'recovering']
+  assert.deepEqual(stages, [...four], "SD-API-PTT-PRESS⑤ — armingStage 는 넷('recovering' 포함) · 고르기 → 발행 차례 · 0단(release_other) 0")
   g.f.dispose()
 }))
 
@@ -950,6 +951,73 @@ test('SD-API-PTT-ENABLE — 서버당 반이중 발행 하나 · 옵션은 서�
   await hx.ptt.enable()
   assert.equal(adds(x).length, 1, 'SD-API-PTT-ENABLE — 외부 트랙이 선 뒤에도 서버당 하나')
   await x.c.close()
+})
+
+/** 마지막 PUBLISH_TRACKS remove 에 응답한다(서버를 건너는 고르기의 옛 서버 내림 — 창 1 이라 답해야 다음 다리가 나간다) */
+function answerRemove(r: Rig): void {
+  const f = r.ws.requests(Op.PUBLISH_TRACKS).filter((q) => (q.body as { action: string }).action === 'remove').at(-1)
+  if (f) r.ws.answer(f, { action: 'remove' })
+}
+
+test('C-proc-RULE-FLR-PROC-PRESS① — 다른 서버 방 누름은 먼저 고르고 옮겨 온 반이중을 쓴다 · 그 서버 반이중 하나 · 다시 건너도 가짜 발행 실패 0(20261124 마이크 둘)', async () => {
+  const r = await up()
+  const h1 = await enter(r, 'r1', { mode: 'talk', pub: 'r1' })
+  const h3 = await enter(r, 'r3', { sc: SB })
+  wire(r)
+  const pb = wire(r, SB)
+  linkUp(r); linkUp(r, SB)
+  const p = h1.ptt.enable()
+  await settlePublish(r, 't-half-a')
+  await p
+  const halfOn = (sfu: string): number => r.core.media.on(sfu).filter((t) => t.kind === 'audio' && t.duplex === 'half' && !t.ended).length
+  const failed: unknown[] = []
+  for (const t of r.core.media.tracks) t.events.on('publishFailed', (f) => failed.push(f))
+  assert.deepEqual([halfOn('sfu-a'), halfOn('sfu-b'), adds(r).length], [1, 0, 1])
+
+  await h3.ptt.press()
+  await tick()
+  assert.deepEqual([h3.ptt.state.armingStage, adds(r).length], ['select', 1], 'C-proc-RULE-FLR-PROC-PRESS② — 먼저 고른다 · 새 서버에 마이크를 따로 올리지 않는다')
+  await affReply(r, ['r1'], null)
+  answerRemove(r)
+  await affReply(r, ['r3'], 'r3')
+  await tick()
+  await drain(r, SB)
+  for (let i = 0; i < 10; i++) await tick(5)
+  assert.deepEqual([msgs(pb.sent), h3.ptt.state.arming], [[], true], 'C-proc-RULE-FLR-PROC-PRESS② — 옮겨 온 마이크의 발행 응답 전 REQUEST 0(연:RULE-FLR-PROC-PRESS 2 · 먼저 나가면 RECV_ONLY)')
+  answerAdd(r, 't-half-b')
+  for (let i = 0; i < 30 && h3.ptt.state.arming; i++) await tick(5)
+  assert.equal(adds(r).length, 2, 'C-proc-RULE-FLR-PROC-PRESS① — 새 서버 add 는 옮겨 온 마이크 하나')
+  assert.deepEqual([halfOn('sfu-a'), halfOn('sfu-b')], [0, 1], 'C-proc-RULE-FLR-PROC-PRESS① — 반이중은 사용자당 하나(새 서버에 하나 · 옛 서버 0)')
+  assert.deepEqual([msgs(pb.sent), h3.ptt.state.phase], [[C.Type.REQUEST], 'pending_request'], 'C-proc-RULE-FLR-PROC-PRESS② — 발행 응답 뒤 그 서버 DC 로 REQUEST 하나')
+
+  const back = r.c.setSpeakingRoom('r1')
+  await affReply(r, ['r3'], null)
+  answerRemove(r)
+  await affReply(r, ['r1'], 'r1')
+  await tick()
+  await drain(r)
+  answerAdd(r, 't-half-a2')
+  await back
+  await tick(); await tick()
+  assert.deepEqual([halfOn('sfu-a'), halfOn('sfu-b'), failed.length], [1, 0, 0], 'C-proc-RULE-FLR-PROC-PRESS① — 다시 건너도 반이중 하나 · 가짜 발행 실패 0')
+  await r.c.close()
+})
+
+test('SD-API-PTT-ENABLE — 반이중은 사용자당 하나 · 발언 방이 있으면 다른 서버 방에서 불러도 발언 방에 올린다 · 있으면 아무것도 안 한다(20261124 모형 AH10)', async () => {
+  const r = await up()
+  await enter(r, 'r1', { mode: 'talk', pub: 'r1' })
+  const h3 = await enter(r, 'r3', { sc: SB })
+  wire(r); wire(r, SB)
+  assert.equal(r.c.speakingRoom?.id, 'r1')
+  const halfOn = (sfu: string): number => r.core.media.on(sfu).filter((t) => t.kind === 'audio' && t.duplex === 'half' && !t.ended).length
+  const p = h3.ptt.enable()
+  await settlePublish(r, 't-half')
+  await p
+  assert.deepEqual([halfOn('sfu-a'), halfOn('sfu-b'), adds(r).length], [1, 0, 1], 'SD-API-PTT-ENABLE — 발언 방(r1 · sfu-a)에 올린다 · 이 방(r3 · sfu-b)이 아니다')
+  await h3.ptt.enable()
+  await tick()
+  assert.equal(adds(r).length, 1, 'SD-API-PTT-ENABLE — 이미 있으면 아무것도 안 한다(사용자당 하나)')
+  await r.c.close()
 })
 
 test('SD-API-PTT-ENABLE-VIDEO — 반이중 영상은 그 방 미디어 코덱(슬롯 코덱)을 따른다 · 방이 비운 칸은 기본값(H264)', async () => {

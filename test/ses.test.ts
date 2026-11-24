@@ -13,6 +13,7 @@ import * as LINK from '../src/domain/gen/link_client.js'
 import { DEFAULTS } from '../src/domain/gen/sdk_defaults.js'
 import { settle } from '../src/domain/defaults.js'
 import { LinkCore } from '../src/domain/link/core.js'
+import { Timer } from '../src/platform/clock.js'
 import { RoomCore } from '../src/domain/room/core.js'
 import type { Core } from '../src/domain/ses/core.js'
 import * as FC from '../src/internal/wire/floor_codec.js'
@@ -471,6 +472,7 @@ test('SD-ENTRY-SES-EXPIRE · SD-API-SESSION-REASON — 위가 건 타이머 만�
     const armed = (): string[] => [...r.core.clock.timers].filter(([, t]) => t.armed).map(([n]) => n)
     const p = r.c.connect()
     await flush(); lastWs().open(); await flush()
+    const first = lastWs()
     assert.deepEqual(armed(), SES.armed(r.core.ses), 'SD-ENTRY-SES-EXPIRE — 도는 타이머 = 위 armed()')
     assert.deepEqual(armed(), ['TBind'], 'SD-ENTRY-SES-EXPIRE — BIND 응답 대기 중에는 T-bind 하나 · C-proc-SES.C.CONNECTING.open②')
     mock.timers.tick(SES.TIMER_MS.TBind! - 1)
@@ -481,6 +483,7 @@ test('SD-ENTRY-SES-EXPIRE · SD-API-SESSION-REASON — 위가 건 타이머 만�
     assert.deepEqual(spy.calls['expire']![0], ['TBind'], 'SD-ENTRY-SES-EXPIRE — T-bind 만료에 ENTRY.expire 하나')
     assert.ok(r.labels.includes('SES.C.any.TBind'))
     assert.deepEqual(r.c.session.reason, { code: 0, name: 'BIND_TIMEOUT' }, 'SD-API-SESSION-REASON · C-proc-RULE-SES-CONN-TBIND② — T-bind 만료 = code:0 · BIND_TIMEOUT')
+    assert.deepEqual([first.readyState, r.c.session.state], [3, 'connecting'], 'C-proc-RULE-SES-CONN-TBIND① — 만료한 소켓을 닫고(readyState 3) 백오프로 다시 붙으러 간다')
     assert.deepEqual(spy.calls['expire']![1], ['Backoff'], 'SD-ENTRY-SES-EXPIRE — 첫 칸(0ms) 백오프 만료에 ENTRY.expire 하나')
     assert.equal(spy.n('expire'), 2)
     assert.deepEqual(armed(), SES.armed(r.core.ses), 'SD-ENTRY-SES-EXPIRE — 걸지 않은 타이머 0(소켓 여는 중 — 아무것도 안 돈다)')
@@ -919,7 +922,7 @@ test('연:RULE-TRN-REQ-LIFE ②③④⑥ — 끊긴 동안 보낸 요청을 들�
   assert.deepEqual([requests(ws, Op.ROOM_JOIN), requests(ws, Op.MESSAGE)], [0, 0], '② 세션이 서기 전(RESUME 응답 전)에는 대기표 요청이 나가지 않는다 · 끊김은 버림이 아니다')
   ws.reply(Op.RESUME, { snapshot: {}, publications: [], mline_tables: [] }); await real()
   const again = ws.last(Op.ROOM_JOIN)
-  assert.deepEqual([requests(ws, Op.ROOM_JOIN), again.pid, again.body], [1, join.pid, join.body], '③ 같은 세션이 이어지면 처음 pid · 처음 본문 그대로 다시 보낸다')
+  assert.deepEqual([requests(ws, Op.ROOM_JOIN), again.pid, again.body], [1, join.pid, join.body], '③ · C-sym-R-SES-RESUME-SYMPTOMS-5 — 같은 세션이 이어지면 처음 pid · 처음 본문 그대로 다시 보낸다(보낸 뒤 응답을 잃은 입장 요청 포함)')
   assert.equal(requests(ws, Op.MESSAGE), 0, '③ 끊긴 동안 낸 요청은 다시 보낸 요청 뒤에 간다(창 1)')
   ws.reply(Op.ROOM_JOIN, { code: 3005, name: 'X', permanent: true }, false); await real()
   const msg = ws.last(Op.MESSAGE)
@@ -1114,7 +1117,7 @@ test('CP-TIMER-T-REQ — 요청을 처음 보낸 때부터 T-req 안에 응답�
 
 /** 방 하나 든 세션 + 닫힘을 세는 가짜 미디어 연결 */
 async function upHolding(): Promise<{ r: Rig; ws: FakeWS; closes: () => number }> {
-  const r = rig()
+  const r = rig({ massJitterMs: 0 })
   const ws = await up(r)
   r.c.join('r1').catch(() => undefined); await real()
   let n = 0
@@ -1189,5 +1192,192 @@ test('CP-CODE-SESSION-NOT-FOUND② — RESUME 이 2008 이면 전면 재구축 �
   assert.ok(r.labels.includes('SES.C.RESUMING.resume_2008'), r.labels.join(' · '))
   for (let i = 0; i < 300 && requests(w2, Op.ROOM_JOIN) === 0; i++) await tick(10)   // 다시 입장은 몰림 분산(massJitterMs) 뒤
   assert.deepEqual([closes() > 0, r.rebuilt, requests(w2, Op.ROOM_JOIN)], [true, 1, 1], 'CP-CODE-SESSION-NOT-FOUND② — 전면 재구축: 미디어 닫음 · rebuilt 1 · 든 방(r1) ROOM_JOIN 다시 1')
+  await r.c.close()
+})
+
+test('C-sym-R-SES-LEAVE-SYMPTOMS-1 — 사유는 LEAVE 로만 판단 — WS Close code 는 보지 않는다(어긋나게 실어도 LEAVE 를 따른다 · LEAVE 없으면 사유 없음)', async () => {
+  const closeWith = (ws: FakeWS, code: number): void => { ws.readyState = 3; (ws.onclose as unknown as ((e: { code: number; reason: string }) => void) | null)?.({ code, reason: 'X' }) }
+  {
+    const r = rig()
+    const ws = await up(r)
+    ws.deliver(encodeFrame('request', Op.LEAVE, 9, { code: 4008, name: 'HEARTBEAT_TIMEOUT' }))
+    closeWith(ws, 4007)
+    await tick(5)
+    assert.deepEqual([r.closed.length, r.c.session.state, r.c.session.reason?.code], [0, 'connecting', 4008], 'C-sym-R-SES-LEAVE-SYMPTOMS-1 — LEAVE{4008} 와 Close 4007 이 어긋나면 LEAVE 를 따른다(다시 붙는다 · 끝내지 않는다 · reason 4008)')
+    await r.c.close()
+  }
+  {
+    const r = rig()
+    const ws = await up(r)
+    closeWith(ws, 4007)
+    await tick(5)
+    assert.deepEqual([r.closed.length, r.c.session.state], [0, 'connecting'], 'C-sym-R-SES-LEAVE-SYMPTOMS-1 — LEAVE 없이 Close 4007 만 오면 사유 없음(끝내지 않는다 — close code 로 판단 0)')
+    await r.c.close()
+  }
+})
+
+test('C-proc-RULE-SES-DISC-CONNECT① — connect() 하면 CONNECTING · 소켓 하나', async () => {
+  const r = rig()
+  const p = r.c.connect()
+  for (let i = 0; i < 50 && FakeWS.made.length === 0; i++) await tick(2)
+  await tick(20)
+  assert.deepEqual([r.c.session.state, FakeWS.made.length], ['connecting', 1], 'C-proc-RULE-SES-DISC-CONNECT① — CONNECTING · 소켓 1(열리기 전 더 만들지 않는다)')
+  lastWs().open(); await real(); lastWs().reply(Op.BIND, BIND_OK); await p
+  await r.c.close()
+})
+
+test('CP-CODE-NOT-BOUND② — SDK 는 BIND 응답 전에 다른 op 을 보내지 않는다(2001 을 낼 길 0)', async () => {
+  const r = rig()
+  const p = r.c.connect()
+  for (let i = 0; i < 50 && FakeWS.made.length === 0; i++) await tick(2)
+  const ws = lastWs()
+  r.c.join('r1').catch(() => undefined)
+  ws.open(); await real()
+  await tick(30)
+  assert.deepEqual(ws.frames().filter((f) => f.kind === 'request').map((f) => f.op), [Op.BIND], 'CP-CODE-NOT-BOUND② — BIND 응답 전 송신은 BIND 하나(입장 요청은 기다린다)')
+  ws.reply(Op.BIND, BIND_OK); await p; await real()
+  assert.equal(requests(ws, Op.ROOM_JOIN), 1, '양성 대조 — BIND 응답 뒤 입장이 나간다')
+  await r.c.close()
+})
+
+test('C-cond-RULE-DOC-COND-INDEX-15①②③ — 창 밖 재접속은 토큰 갈래 BIND(session_id 0) · 만료 토큰 2003 → tokenRequired 1 · 새 토큰이면 붙는다 · 안 주면 복구 0(판정 시간 800ms 안 — 영원히 0 은 아니다)', async () => {
+  {
+    const r = rig()
+    const ws = await up(r, { ...BIND_OK, resume_window_ms: 40 })
+    r.c.join('r1').catch(() => undefined); await real()
+    ws.close(); await tick(120)
+    const w2 = (await nextWs(2))!
+    w2.open(); await real()
+    assert.equal((w2.last(Op.BIND).body as Record<string, unknown>)['session_id'], undefined, 'C-cond-RULE-DOC-COND-INDEX-15① — 창을 넘긴 재접속 BIND 는 토큰 갈래(session_id 미탑재)')
+    w2.reply(Op.BIND, FAIL(2003, 'TOKEN_EXPIRED'), false); await real()
+    assert.equal(r.tokens.length, 1, 'C-cond-RULE-DOC-COND-INDEX-15② — 만료 토큰 2003 → tokenRequired 1')
+    r.c.setToken('tok-2')
+    const w3 = await bind({ ...BIND_OK, session_id: 's-2' })
+    assert.deepEqual([(w3.last(Op.BIND).body as Record<string, unknown>)['token'], r.c.session.state], ['tok-2', 'active'], 'C-cond-RULE-DOC-COND-INDEX-15② — 새 토큰을 주면 붙는다')
+    await r.c.close()
+  }
+  {
+    // 방에 든 채 끊긴다 — 이어받을 것이 있어 RESUMING(창 초과 → 토큰 갈래 BIND) 길로 간다(방이 없으면 CONNECTING 길 — 위 블록 · ses 의 다른 시험)
+    const r = rig()
+    const ws = await up(r, { ...BIND_OK, resume_window_ms: 40 })
+    r.c.join('r1').catch(() => undefined); await real()
+    ws.close(); await tick(120)
+    const w2 = (await nextWs(2))!
+    w2.open(); await real()
+    assert.equal((w2.last(Op.BIND).body as Record<string, unknown>)['session_id'], undefined, '창을 넘긴 재접속 — 토큰 갈래')
+    w2.reply(Op.BIND, FAIL(2003, 'TOKEN_EXPIRED'), false); await real()
+    const made = FakeWS.made.length
+    await tick(800)
+    // ③ 은 판정 시간(800ms) 안의 관측이다 — 「영원히 0」을 증명하지는 않는다(백오프 첫 칸들이 지나는 시간만 본다)
+    assert.deepEqual([FakeWS.made.length - made, r.c.session.state, r.closed.length, r.tokens.length], [0, 'disconnected', 0, 1], 'C-cond-RULE-DOC-COND-INDEX-15③ — 앱이 토큰을 안 주면 복구 0: 800ms 동안 새 소켓 0 · DISCONNECTED 에 머문다 · closed 0(tokenRequired 하나로 기다린다)')
+  }
+})
+
+// ══ 누락 시험 웹 SDK 1층 묶음 7 — 신호 op 의 SDK 쪽(RESUME · BIND 에코 · 끊긴 동안 요청) ══════════════════
+
+test('CP-OP-RESUME①③④ — 같은 세션 BIND 응답 뒤 RESUME 하나 · body 비어 있음(rooms · publish 필드 0 · 0바이트) · BIND 응답 전 송신 0 · 이어받을 것 없으면 op 생략', async () => {
+  {
+    const r = rig()
+    const ws = await up(r)
+    r.c.join('r1').catch(() => undefined); await real()
+    ws.close(); await tick(5)
+    for (let i = 0; i < 300 && (FakeWS.made.length < 2 || lastWs().readyState !== 0); i++) await tick(10)
+    const ws2 = lastWs()
+    ws2.open(); await real()
+    assert.equal(requests(ws2, Op.RESUME), 0, 'CP-OP-RESUME③ — BIND 응답 전 RESUME 송신 0(직렬)')
+    ws2.reply(Op.BIND, BIND_OK); await real()
+    const i = ws2.sent.findIndex((b) => decodeFrame(b).op === Op.RESUME)
+    const f = decodeFrame(ws2.sent[i]!)
+    assert.deepEqual([requests(ws2, Op.RESUME), f.body, ws2.sent[i]!.length], [1, {}, 8], 'CP-OP-RESUME① — RESUME 하나 · body 비어 있음(rooms · publish 필드 0 — 프레임 머리 8바이트뿐)')
+    await r.c.close()
+  }
+  {
+    const r = rig()
+    const ws = await up(r)
+    await real()
+    ws.close(); await tick(5)
+    const ws2 = await bind(BIND_OK)
+    await real()
+    assert.deepEqual([r.c.session.state, requests(ws2, Op.RESUME)], ['active', 0], 'CP-OP-RESUME④ — 이어받을 것(방 · 발행)이 없으면 RESUME op 생략(프레임 0)')
+    await r.c.close()
+  }
+})
+
+test('C-sym-R-SES-BIND-SYMPTOMS-4 — pc_mode auto 로 붙으면 session.pcMode 는 요청이 아니라 BIND 응답 에코의 확정값을 따른다', async () => {
+  for (const echo of ['1pc', '2pc'] as const) {
+    const r = rig({ pcMode: 'auto' })
+    const ws = await up(r, { ...BIND_OK, pc_mode: echo })
+    const asked = (ws.last(Op.BIND).body as Record<string, unknown>)['pc_mode']
+    assert.deepEqual([asked, r.c.session.pcMode], ['2pc', echo], `C-sym-R-SES-BIND-SYMPTOMS-4 — auto 요청(이 런타임은 2pc 로 묻는다) · 에코 ${echo} → session.pcMode ${echo}`)
+    await r.c.close()
+  }
+})
+
+// ══ 누락 시험 웹 SDK 1층 묶음 8 — 정책 손잡이(PL-SDK-*) · 세션 쪽 ══════════════════
+
+test('PL-SDK-MASS-JITTER-MS — 기본 5,000 · 재구축 칸 첫 ROOM_JOIN 지연은 [0, 5000) 균등(0ms 몰림 0) · 가벼운 칸(BIND)은 지연 0', async () => {
+  assert.equal(DEFAULTS.massJitterMs, 5000, 'PL-SDK-MASS-JITTER-MS — 기본값 5,000(정책:sdk.massJitterMs)')
+  {
+    const r = rig({ massJitterMs: 5000 })
+    const core = r.core as unknown as { jitter: unknown; jitterRooms: Set<unknown>; rejoinAll(rooms: unknown[]): void }
+    const draws: number[] = []
+    for (let i = 0; i < 800; i++) {
+      core.jitter = { armed: false, start: (ms: number) => { draws.push(ms) }, stop: () => undefined }
+      core.jitterRooms.clear()
+      core.rejoinAll([{ id: `r${i}`, st: { rejoin: true } }])
+    }
+    const bins = [0, 0, 0, 0]
+    for (const d of draws) bins[Math.min(3, Math.floor(d / 1250))]! += 1
+    const zeros = draws.filter((d) => d === 0).length
+    assert.ok(draws.length === 800 && draws.every((d) => Number.isInteger(d) && d >= 0 && d < 5000), 'PL-SDK-MASS-JITTER-MS — 지연은 모두 [0, 5000) 정수')
+    assert.ok(bins.every((n) => n > 140 && n < 260) && zeros <= 4, `PL-SDK-MASS-JITTER-MS — 네 구간 고르게(기대 200 · ${JSON.stringify(bins)}) · 0ms 몰림 0(${zeros})`)
+    await r.c.close()
+  }
+  {
+    const r = rig({ massJitterMs: 60_000 })
+    const ws = await up(r)
+    r.c.join('r1').catch(() => undefined); await real()
+    ws.close(); await tick(5)
+    for (let i = 0; i < 300 && (FakeWS.made.length < 2 || lastWs().readyState !== 0); i++) await tick(10)
+    const ws2 = lastWs()
+    ws2.open(); await real()
+    assert.equal(requests(ws2, Op.BIND), 1, 'PL-SDK-MASS-JITTER-MS — 가벼운 칸(BIND)은 분산 창(60s)과 무관하게 열리자마자')
+    await r.c.close()
+  }
+})
+
+test('PL-SDK-WAKE-DETECT-MS — 기본 2,000 · 문턱보다 덜 늦은 만료는 시한 초과로 센다 · 문턱을 넘긴 만료(동결 뒤 깨어남)는 시한 초과로 안 세고 다시 잰다', async () => {
+  assert.equal(DEFAULTS.wakeDetectMs, 2000, 'PL-SDK-WAKE-DETECT-MS — 기본값 2,000(정책:sdk.wakeDetectMs)')
+  const block = (ms: number): void => { const e = performance.now() + ms; while (performance.now() < e) { /* 이벤트 고리를 붙잡는다(동결 흉내) */ } }
+  const fired = (late: number): Promise<{ lateMs: number; woke: boolean }> => new Promise((res) => { const t = new Timer(100); t.start(5, res); block(late) })
+  const a = await fired(60)
+  const b = await fired(300)
+  assert.deepEqual([a.woke, b.woke], [false, true], `PL-SDK-WAKE-DETECT-MS — 문턱 100 에 늦음 ${Math.round(a.lateMs)}ms(1.2s 꼴) → 시한 초과로 셈 · ${Math.round(b.lateMs)}ms(30s 꼴) → 깨어남`)
+  const r = rig()
+  const labels: string[] = []
+  r.c.diagnostics.on('transition', (t) => labels.push(`${t.label}|${t.cause}`))
+  const expired: string[] = []
+  const core = r.core as unknown as { expired(n: string, c: string): void; clock: { fire(n: string, w: boolean): void } }
+  core.expired = (n, c) => { expired.push(`${n}|${c}`) }
+  core.clock.fire('TBind', true)
+  core.clock.fire('TBind', false)
+  // 다시 잰 TBind(10s)가 시험 프로세스를 붙잡지 않게 멈춘다
+  ;(core.clock as unknown as { timers: Map<string, Timer> }).timers.get('TBind')?.stop()
+  assert.deepEqual([labels.filter((l) => l.startsWith('SDK.wake.TBind')).length, expired], [1, ['TBind|timer']], 'PL-SDK-WAKE-DETECT-MS — 깨어난 만료는 시한 초과 0(다시 잼 · wake 기록 1) · 보통 만료만 시한 초과 1')
+  await r.c.close()
+})
+
+test('C-proc-RULE-TRN-NOTIFY-ACK-STEPS①② — 모르는 통지 op 에도 ACK 1 이 먼저(op · pid 그대로 · 8바이트) · 처리 0 · 소켓 · 세션 그대로', async () => {
+  const r = rig()
+  const ws = await up(r)
+  const trace: string[] = []
+  r.c.diagnostics.on('transition', (t) => trace.push(t.label))
+  const sent0 = ws.sent.length
+  ws.deliver(encodeFrame('request', 0x7f7f, 88, { x: 1 }))
+  await real()
+  const out = ws.sent.slice(sent0)
+  const f = out.map(decodeFrame)
+  assert.deepEqual([out.length, f[0]?.kind, f[0]?.op, f[0]?.pid, out[0]?.length], [1, 'ok', 0x7f7f, 88, 8], 'C-proc-RULE-TRN-NOTIFY-ACK-STEPS① — 모르는 op 의 통지에도 ACK 하나(op · pid 받은 그대로 · flags 01 · body 0바이트)')
+  assert.deepEqual([trace.length, ws.readyState, r.c.session.state], [0, 1, 'active'], 'C-proc-RULE-TRN-NOTIFY-ACK-STEPS② — 처리 0(전이 0 · 다른 송신 0) · 소켓 · 세션 그대로')
   await r.c.close()
 })

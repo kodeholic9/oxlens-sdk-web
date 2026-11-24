@@ -91,3 +91,12 @@ test('SDK:RULE-ERR-DEVICE — 표준 예외 이름 → DEVICE_* · blockedBy 는
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: saved })
   }
 })
+
+test('PL-SDK-QUALITY — 4단 경계값: excellent 손실 < 2.0% ∧ RTT < 150 · good 손실 < 5.0% ∧ RTT < 400 · 그 밖 poor · 죽음 lost', () => {
+  const th = DEFAULTS.quality
+  assert.deepEqual(th, { excellent: { lossPct: 2, rttMs: 150 }, good: { lossPct: 5, rttMs: 400 } }, 'PL-SDK-QUALITY — 원장 값')
+  const at = (lossPct: number, rtt: number): string => grade({ lost: 0, received: 0, rttMs: null, outgoingBps: null }, { lost: lossPct * 100, received: 10000 - lossPct * 100, rttMs: rtt, outgoingBps: null }, true, th)
+  assert.deepEqual([at(1.99, 100), at(2.0, 100), at(4.99, 100), at(5.0, 100)], ['excellent', 'good', 'good', 'poor'], 'PL-SDK-QUALITY — 손실 경계 2.0% · 5.0% 바로 아래 · 그 값')
+  assert.deepEqual([at(0, 149), at(0, 150), at(0, 399), at(0, 400)], ['excellent', 'good', 'good', 'poor'], 'PL-SDK-QUALITY — RTT 경계 150 · 400ms 바로 아래 · 그 값')
+  assert.equal(grade(null, { lost: 0, received: 0, rttMs: 10, outgoingBps: null }, false, th), 'lost', 'PL-SDK-QUALITY — 죽음 판정이면 lost')
+})

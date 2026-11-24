@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { SA, up, linkOf, enter, fakeTrack, type Rig } from './_rig.js'
 import { Op, type TrackEntry, type MlineEntry } from '../src/internal/wire/ws.js'
 import { tick } from './_ws.js'
+import { DEFAULTS } from '../src/domain/gen/sdk_defaults.js'
 
 // ══ 가짜 navigator — 시험마다 있음 · 없음 · 던짐을 고른다 ═══════════════════════════════════════════
 
@@ -128,4 +129,30 @@ test('SD-FIELD-ERROR — 수집 자체가 던지면 error 만(반쯤 모은 칸 
   await tick(); await tick()
   const sent = r.ws.requests(Op.TASK).at(-1)!.body as { result: Record<string, unknown> }
   assert.deepEqual(Object.keys(sent.result), ['error'], 'SD-FIELD-ERROR — report 에도 error 만')
+})
+
+// ══ 누락 시험 웹 SDK 1층 묶음 4 — 진단 · 통계 손잡이 · 판정 조건 번호 ══════════════════
+
+test('CP-OP-TASK① — TASK{probe} 를 받으면 ACK 가 먼저 · 그 뒤 report 요청 하나', async () => {
+  const r = await rig()
+  navWith()
+  const n = r.ws.frames().length
+  r.ws.notify(Op.TASK, { phase: 'request', req_id: 7, type: 'probe' })
+  await tick(); await tick(); await tick()
+  const fs = r.ws.frames().slice(n).filter((f) => f.op === Op.TASK)
+  assert.deepEqual(fs.map((f) => [f.kind, (f.body as { phase?: string } | undefined)?.phase ?? null]), [['ok', null], ['request', 'report']], 'CP-OP-TASK① — ACK(ok) 뒤 report 순서')
+})
+
+test('PL-SDK-STATS-INTERVAL-MS — 기본 5,000ms · 값만큼마다 stats · 0 이면 끔', async () => {
+  assert.equal(DEFAULTS.statsIntervalMs, 5000, 'PL-SDK-STATS-INTERVAL-MS — 기본 5s')
+  const on = await up({ statsIntervalMs: 40 })
+  rigs.push(on)
+  const off = await up({ statsIntervalMs: 0 })
+  rigs.push(off)
+  const seen = { on: 0, off: 0 }
+  on.c.diagnostics.on('stats', () => { seen.on += 1 })
+  off.c.diagnostics.on('stats', () => { seen.off += 1 })
+  await tick(220)
+  assert.ok(seen.on >= 3 && seen.on <= 6, `PL-SDK-STATS-INTERVAL-MS — 40ms 주기면 220ms 에 3 ~ 6 번(${seen.on})`)
+  assert.equal(seen.off, 0, 'PL-SDK-STATS-INTERVAL-MS — 0 이면 끔(stats 0)')
 })

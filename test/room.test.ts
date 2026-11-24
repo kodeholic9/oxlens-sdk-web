@@ -5,8 +5,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { FakeWS, tick, type Frame } from './_ws.js'
+import { decodeFrame, encodeFrame } from '../src/internal/ses/signaling.js'
 import { BIND_OK, SA, SB, up, linkOf, drain, joinBody, joinFrame, leaveFrame, FAIL, enter, vers, note, httpMock, getRoom, mem, type Rig, type JB } from './_rig.js'
 import * as ROOM from '../src/domain/gen/room_client.js'
+import { DEFAULTS } from '../src/domain/gen/sdk_defaults.js'
 import * as RB from '../src/domain/gen/room_binding.js'
 import { RoomCore } from '../src/domain/room/core.js'
 import { Op, type MemberInfo, type Permission, type RoomSnapshot } from '../src/internal/wire/ws.js'
@@ -848,4 +850,200 @@ test('C-proc-RULE-ROOM-LEAVE-RES③ — 퇴장 실패 3001 · 3002 · 5xxx 도 �
     assert.equal(r.ws.requests(Op.ROOM_LEAVE).filter((f) => (f.body as { room_id: string }).room_id === id).length, 1, `C-proc-RULE-ROOM-LEAVE-RES③ — ${code} 뒤 다시 보내지 않는다`)
   }
   await r.c.close()
+})
+
+// ══ 누락 시험 웹 SDK 1층 묶음 3 — 방 버전 · 재동기(연:RULE-ROOM-VERSION-CLIENT-RULES · 연:ROOM.C.JOINED) · 판정 조건 번호 ══════════════
+
+const JST = (o: Partial<ROOM.St> = {}): ROOM.St => ({ ...ROOM.initial(), rs: 'JOINED', cseq: 3, cepoch: 1, ...o })
+const dv = (seq: number, epoch = 1, t: 'PARTICIPANT_EVENT' | 'TRACK_EVENT' = 'TRACK_EVENT') => ({ t, version: { epoch, seq } })
+const gets = (st: ROOM.Step | null): number => (st?.out ?? []).filter((o) => o.ws === 'GET_ROOM').length
+
+test('C-proc-ROOM.C.JOINED — seq 건너뜀은 재동기 하나 · 응답은 재설정(또 갭 0) · resync 하나 · epoch 변경은 조용히 재구축', async () => {
+  const gap = ROOM.delta(JST(), dv(5), false)
+  assert.deepEqual([gets(gap), gap.s.rsync], [1, true], 'C-proc-ROOM.C.JOINED① — 이벤트 정지 → GET ?tracks=1 재동기 1')
+  const snap = ROOM.snapshot(gap.s, { version: { epoch: 1, seq: 9 } })
+  assert.deepEqual([gets(snap), snap.s.cseq, snap.s.rsync], [0, 9, false], 'C-proc-ROOM.C.JOINED② — 응답은 재설정(보관 seq = 응답 9 · 또 갭 판정 0)')
+  assert.equal(gets(ROOM.delta(snap.s, dv(10), false)), 0, 'C-proc-ROOM.C.JOINED② — 재설정 뒤 다음 통지(10)는 갭 아님 — 연속 재동기 0')
+  const ep = ROOM.delta(JST(), dv(1, 2), false)
+  assert.deepEqual([gets(ep), ep.seams.map((x) => x.fx), ep.fx], [0, ['link.epoch_changed'], []], 'C-proc-ROOM.C.JOINED④ — epoch 변경은 조용히 재구축(재동기 0 · 앱 표면 0 · 그 서버 epoch_changed)')
+  const http = httpMock((url) => ({ status: 200, body: getRoom('r1', 9) }))
+  try {
+    const r = await up()
+    const h = await enter(r, 'r1', { seq: 1 })
+    let resync = 0
+    h.on('resync', () => { resync += 1 })
+    await note(r, Op.TRACK_EVENT, { action: 'add', room_id: 'r1', tracks: [{ type: 'individual', room_id: 'r1', track_id: 't2', kind: 'audio', user_id: 'u2' }], version: vers(3) })
+    await tick(); await tick()
+    assert.deepEqual([http.calls.length, resync], [1, 1], 'C-proc-ROOM.C.JOINED①③ — 건너뛴 통지에 재동기 GET 1 · resync 1')
+    await note(r, Op.PARTICIPANT_EVENT, { type: 'joined', room_id: 'r1', user_id: 'u5', select: false, participant_type: 0, version: vers(10) })
+    await tick()
+    assert.deepEqual([http.calls.length, resync], [1, 1], 'C-proc-ROOM.C.JOINED② — 응답(9) 뒤 통지 10 은 갭 아님 — 재동기 더 0')
+    await r.c.close()
+  } finally { http.restore() }
+})
+
+test('C-sym-R-ROOM-VERSION-SYMPTOMS-1 — 낡은 재동기 응답이 최신 통지를 되감지 않는다 — 보관 seq 단조', () => {
+  const st = JST({ cseq: 6, rsync: true })
+  const old = ROOM.snapshot(st, { version: { epoch: 1, seq: 4 } })
+  assert.deepEqual([old.s.cseq, old.fx.includes('app.members'), old.seams.length], [6, false, 0], 'C-sym-R-ROOM-VERSION-SYMPTOMS-1 — 응답 seq 4 < 보관 6 → 되감김 0(보관 seq 6 그대로 · 명단 반영 0)')
+})
+
+test('C-sym-R-ROOM-VERSION-SYMPTOMS-2 — 통지 하나 유실 → 재동기 하나 · 그 방 재동기가 떠 있으면 새로 안 던진다', () => {
+  const a = ROOM.delta(JST(), dv(5), false)
+  assert.equal(gets(a), 1, 'C-sym-R-ROOM-VERSION-SYMPTOMS-2 — 4 를 놓침 → 재동기 1(놓친 것을 안다)')
+  const b = ROOM.delta(a.s, dv(7), false)
+  assert.deepEqual([gets(b), b.s.rsync], [0, true], 'C-sym-R-ROOM-VERSION-SYMPTOMS-2 — 재동기가 떠 있는 동안 또 건너뜀 → 새 GET 0')
+})
+
+test('C-sym-R-ROOM-VERSION-SYMPTOMS-3 — 서버 재기동(epoch 변경) 뒤 통지는 버리지 않는다 — 작은 seq 라도 낡은 것으로 치지 않는다', () => {
+  const st = JST({ cseq: 50 })
+  const nw = ROOM.delta(st, dv(1, 2), false)
+  assert.notEqual(nw.label, 'ROOM.C.JOINED.delta_old', '새 epoch 의 seq 1 은 낡은 통지가 아니다')
+  assert.deepEqual([nw.label, nw.seams.map((x) => x.fx)], ['ROOM.C.JOINED.delta_epoch', ['link.epoch_changed']], 'C-sym-R-ROOM-VERSION-SYMPTOMS-3 — 이후 통지 폐기 0 — 그 서버 재구축으로 새 epoch 를 받는다')
+})
+
+test('C-sym-R-ROOM-VERSION-SYMPTOMS-5 — 다시 들어올 때 입장 응답 seq 가 크게 뛰어도 재동기 0 · 카운터는 응답 값으로', () => {
+  let s = JST({ cseq: 3 })
+  s = ROOM.leave(s)!.s
+  s = ROOM.leaveRes(s, { part: 'res' }).s
+  const j = ROOM.join({ ...s, rs: 'NONE' })!
+  const ok = ROOM.joinRes(j.s, { code: 0, join_id: 5, part: 'res', server_config: { pc_mode: '2pc', sfu_id: 1 }, version: { epoch: 1, seq: 40 } }, '2pc')!
+  assert.deepEqual([gets(ok), ok.s.cseq], [0, 40], 'C-sym-R-ROOM-VERSION-SYMPTOMS-5 — 3 → 40 점프에 재동기 0 · 보관 seq = 응답 40(규칙 2 = 재설정)')
+  assert.equal(gets(ROOM.delta(ok.s, dv(41), false)), 0, '양성 대조 — 응답 뒤 41 은 이어짐')
+})
+
+/** 소켓이 끊긴 뒤 새 소켓을 열고 BIND 에 답한다(이어받을 것이 없으면 곧 active) */
+async function rebind(r: Rig): Promise<FakeWS> {
+  for (let i = 0; i < 300 && (FakeWS.made.at(-1) === r.ws || FakeWS.made.at(-1)!.readyState !== 0); i++) await tick(10)
+  const ws = FakeWS.made.at(-1)!
+  ws.open(); await tick(); await tick()
+  ws.reply(Op.BIND, BIND_OK); await tick(); await tick()
+  r.ws = ws
+  return ws
+}
+
+test('SD-ENTRY-ROOM-REQ-EXPIRED · C-sym-R-SES-RESUME-SYMPTOMS-6 — 기한을 넘긴 입장 · 퇴장은 입구 하나 · 입장 중이면 join_id 없는 퇴장 · 앱에 실패 · NONE · 다시 누르면 새 입장 하나 · 퇴장 중이면 같은 값으로 퇴장', async () => {
+  const spy = spyEntry()
+  try {
+    const r = await up()
+    const sig = r.core.sig as unknown as { opts: { reqTimeoutMs: number } }
+    sig.opts.reqTimeoutMs = 30
+    const log: [string, Record<string, unknown>][] = []
+    const sg = r.core.sig as unknown as { request: (op: string, body: Record<string, unknown>) => Promise<unknown> }
+    const orig = sg.request.bind(sg)
+    sg.request = (op, body) => { log.push([op, body]); return orig(op, body) }
+    let err: unknown = null
+    r.c.join('r1').catch((e: unknown) => { err = e })
+    await tick(); await tick()
+    for (let i = 0; i < 300 && err === null; i++) await tick(10)
+    assert.equal(spy.n('reqExpired'), 1, 'SD-ENTRY-ROOM-REQ-EXPIRED① — 기한 넘긴 입장에 입구 reqExpired 1')
+    const leaves = log.filter(([op]) => op === 'ROOM_LEAVE').map(([, b]) => b)
+    assert.deepEqual(leaves, [{ room_id: 'r1' }], 'SD-ENTRY-ROOM-REQ-EXPIRED② — 입장 중이면 ROOM_LEAVE{join_id 없음} 1')
+    assert.ok(err instanceof OxLensError && err.name === 'REQ_EXPIRED', 'SD-ENTRY-ROOM-REQ-EXPIRED② · C-sym-R-SES-RESUME-SYMPTOMS-6 — 앱에 입장 실패')
+    assert.equal(r.c.rooms.has('r1'), false, 'SD-ENTRY-ROOM-REQ-EXPIRED② · C-sym-R-SES-RESUME-SYMPTOMS-6 — 응답을 기다리지 않고 그 방은 NONE(입장 중 잔류 0)')
+    const ws2 = await rebind(r)
+    const h = await enter(r, 'r1')
+    assert.equal(ws2.requests(Op.ROOM_JOIN).filter((f) => (f.body as { room_id: string }).room_id === 'r1').length, 1, 'C-sym-R-SES-RESUME-SYMPTOMS-6 — 다시 누르면 새 ROOM_JOIN 1(입장 중 잔류가 막지 않는다)')
+    const jid = (joinBody(r, 'r1') as { join_id: string }).join_id
+    void h.leave().catch(() => undefined)
+    await tick()
+    const before = spy.n('reqExpired')
+    for (let i = 0; i < 300 && spy.n('reqExpired') === before; i++) await tick(10)
+    assert.equal(spy.n('reqExpired') - before, 1, 'SD-ENTRY-ROOM-REQ-EXPIRED① — 기한 넘긴 퇴장에 입구 reqExpired 1')
+    const outs = log.filter(([op, b]) => op === 'ROOM_LEAVE' && b['join_id'] !== undefined).map(([, b]) => b as { room_id: string; join_id?: string })
+    assert.deepEqual([outs.length, outs.every((b) => b.join_id === jid), r.c.rooms.has('r1')], [2, true, false], 'SD-ENTRY-ROOM-REQ-EXPIRED③ — 퇴장 중이면 떠난 것으로 내리고 같은 값(join_id)으로 ROOM_LEAVE 1 더')
+    await r.c.close()
+  } finally { spy.restore() }
+})
+
+test('C-cond-RULE-DOC-COND-INDEX-14② — 방 닫힘 통지(ROOM_EVENT · version 없음)는 견주지 않고 곧바로 방을 내린다', async () => {
+  const r = await up()
+  const h = await enter(r, 'r1', { seq: 9 })
+  const room = r.core.rooms.get('r1')!
+  assert.equal(room.st.cseq, 9, '전제 — 보관 seq 9')
+  await note(r, Op.ROOM_EVENT, { type: 'affiliation', room_id: 'r1', affiliation: { sub_rooms: [], pub_room: null }, cause: 'room_closed' })
+  assert.deepEqual([h.state, r.c.rooms.has('r1')], ['closed', false], 'C-cond-RULE-DOC-COND-INDEX-14② — version 없는 방 닫힘 통지에 견줌 없이 곧바로 방을 내린다')
+  await r.c.close()
+})
+
+test('C-cond-RULE-DOC-COND-INDEX-20① — 2pc ROOM_JOIN 에는 번호표(codecs · extmap)가 없다(1pc 만 싣는다)', async () => {
+  const r = await up()
+  await enter(r, 'r1')
+  const body = joinFrame(r.ws, 'r1').body as Record<string, unknown>
+  assert.deepEqual([r.c.session.pcMode, 'codecs' in body, 'extmap' in body], ['2pc', false, false], 'C-cond-RULE-DOC-COND-INDEX-20① — 2pc 입장 요청에 codecs · extmap 0')
+  await r.c.close()
+})
+
+// ══ 누락 시험 웹 SDK 1층 묶음 7 — 신호 op 의 SDK 쪽(LEAVE · PARTICIPANT_STATE · ROOM_EVENT) ══════════════════
+
+test('CP-OP-LEAVE①④⑥ — close() 의 LEAVE 는 body 0바이트 · 보낸 뒤 소켓 곧바로 닫음(응답 대기 0) · ROOM_LEAVE 선행 0 · 서버 LEAVE 에 LEAVE 되보냄 0', async () => {
+  {
+    const r = await up()
+    await enter(r, 'r1')
+    const leaves = r.ws.requests(Op.ROOM_LEAVE).length
+    await r.c.close()
+    const raw = r.ws.sent.filter((b) => decodeFrame(b).op === Op.LEAVE)
+    assert.deepEqual([raw.length, raw[0]?.length, r.ws.readyState], [1, 8, 3], 'CP-OP-LEAVE① — LEAVE 하나 · body 0바이트(머리 8바이트뿐) · 응답 없이 소켓이 곧바로 닫혔다')
+    assert.equal(r.ws.requests(Op.ROOM_LEAVE).length - leaves, 0, 'CP-OP-LEAVE⑥ — 방을 든 채 close() 해도 ROOM_LEAVE 선행 0')
+  }
+  {
+    const r = await up()
+    await enter(r, 'r1')
+    r.ws.deliver(encodeFrame('request', Op.LEAVE, 9, { code: 2010, name: 'DUPLICATE_SESSION' }))
+    r.ws.close(); await tick(5)
+    assert.equal(r.ws.frames().filter((f) => f.op === Op.LEAVE).length, 0, 'CP-OP-LEAVE④ — 서버 LEAVE 에 LEAVE(요청 · ACK 어느 꼴로도) 되보냄 0')
+    await r.c.close()
+  }
+})
+
+test('CP-OP-PARTICIPANT-STATE③⑤ — 권한 통지의 비트 넷을 통째로 반영(델타로 옛 비트를 남기지 않는다) · room_id 의 방만 바뀐다(다른 방의 같은 사람 불변)', async () => {
+  const r = await up()
+  const h1 = await enter(r, 'r1', { others: [mem('u2', NO_FLOOR)] })
+  const h2 = await enter(r, 'r2', { others: [mem('u2', NO_FLOOR)] })
+  await note(r, Op.PARTICIPANT_STATE, { type: 'permission', room_id: 'r1', user_id: 'u2', permission: ALL, version: vers(2) })
+  const u2 = (h: Room): unknown => h.participants.find((p) => p.userId === 'u2')!.permission
+  assert.deepEqual(u2(h1), { publishAudio: true, publishVideo: true, publishScreen: true, floorRequest: true }, 'CP-OP-PARTICIPANT-STATE③ — 받은 비트 넷 그대로(내려가 있던 floor_request 도 받은 값으로)')
+  assert.equal((u2(h2) as { floorRequest: boolean }).floorRequest, false, 'CP-OP-PARTICIPANT-STATE⑤ — 다른 방(r2)의 같은 사람 비트 불변')
+  await note(r, Op.PARTICIPANT_STATE, { type: 'permission', room_id: 'r1', user_id: 'u1', permission: NO_AUDIO, version: vers(3) })
+  assert.deepEqual([h1.permission.publishAudio, h2.permission.publishAudio], [false, true], 'CP-OP-PARTICIPANT-STATE⑤ — 내 권한도 room_id 의 방만 바뀐다')
+  await r.c.close()
+})
+
+test('CP-OP-ROOM-EVENT①② — 사유별 하나(kick · room_closed → forced 1 · 사유 그대로 / sync_required → 재동기 1 · forced 0) · version 없는 통지를 견주지 않고 곧바로 반영', async () => {
+  for (const cause of ['kick', 'room_closed'] as const) {
+    const r = await up()
+    const h = await enter(r, 'r1', { seq: 9 })
+    const forced: { cause: string }[] = []
+    h.on('forced', (x) => forced.push(x))
+    await note(r, Op.ROOM_EVENT, { type: 'affiliation', room_id: 'r1', affiliation: { sub_rooms: [], pub_room: null }, cause })
+    assert.deepEqual(forced, [{ cause }], `CP-OP-ROOM-EVENT① — ${cause}: forced 1 · 사유 그대로`)
+    assert.deepEqual([h.state, r.c.rooms.has('r1')], ['closed', false], `CP-OP-ROOM-EVENT② — ${cause}: version 없는 통지를 견주지 않고 곧바로 반영(보관 seq 9 와 무관)`)
+    await r.c.close()
+  }
+  const http = httpMock(() => new Promise(() => undefined))
+  try {
+    const r = await up()
+    const h = await enter(r, 'r1', { seq: 9 })
+    const forced: unknown[] = []
+    h.on('forced', (x) => forced.push(x))
+    await note(r, Op.ROOM_EVENT, { type: 'sync_required', room_id: 'r1', reason: 'x' })
+    assert.deepEqual([http.calls.length, forced.length, h.state], [1, 0, 'joined'], 'CP-OP-ROOM-EVENT①② — sync_required: 재동기(GET) 1 · forced 0 · version 없이 곧바로')
+    await r.c.close()
+  } finally { http.restore() }
+})
+
+// ══ 누락 시험 웹 SDK 1층 묶음 8 — 정책 손잡이(PL-SDK-*) · 마이크 전원 ══════════════════
+
+test('PL-SDK-MIC-COLD-AFTER-MS — 기본 30,000 · 반이중 마이크의 무발화 cold 시계는 그 값 · keepWarm(0) 도 그 값 · keepWarm(ms) 는 ms', async () => {
+  assert.equal(DEFAULTS.micColdAfterMs, 30000, 'PL-SDK-MIC-COLD-AFTER-MS — 기본값 30,000(정책:sdk.micColdAfterMs · 손잡이는 ptt.keepWarm 하나)')
+  const r = await up()
+  try {
+    const t = new LocalCore(r.core.media, 'audio', 'microphone', fakeTrack('audio'), 'sdk', {})
+    t.st = { ...t.st, half: true }
+    const starts: number[] = []
+    ;(t as unknown as { coldTimer: unknown }).coldTimer = { armed: false, start: (ms: number) => { starts.push(ms) }, stop: () => undefined }
+    t.keepWarm(0)
+    t.keepWarm(500)
+    assert.deepEqual([(r.core.media as unknown as { coldAfter: number }).coldAfter, starts], [30000, [30000, 500]], 'PL-SDK-MIC-COLD-AFTER-MS — 무발화 cold 시계 = 30,000 · keepWarm(0) = 그 값 · keepWarm(500) = 500')
+  } finally { await r.c.close() }
 })

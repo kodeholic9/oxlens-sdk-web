@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/pub/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 619041f25db89a1d · 영역 PUB 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 207c0df6ea211dc9 · 영역 PUB 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
@@ -67,7 +67,7 @@ export const REACTS = {
 } as const
 /** 읽는 것 — 판단이 다른 영역 상태를 읽는 인자(부르는 쪽이 넣는다 · 무엇을 읽는지는 위가 정한다) */
 export const READS = {
-  'moveOut.here': ['AFF.pub', 'ROOM.sfu'],
+  'moveOut.here': ['AFF.pub', 'AFF.want', 'ROOM.sfu'],
 } as const
 
 /** 원장 — 타이머(ms) · 횟수 */
@@ -235,7 +235,7 @@ export function roomGone(s: St, self: boolean): Step {
   return done(s, { ...s, lost: false }, 'PUB.C.any.room_gone_other', [], [], [], [])
 }
 
-/** 서버를 건너는 전환 ① — 옛 서버의 내 발행 트랙을 내린다(PUBLISH_TRACKS{remove}) · 읽는 것: here = AFF.pub · ROOM.sfu */
+/** 서버를 건너는 전환 ① — 옛 서버의 내 발행 트랙을 내린다(PUBLISH_TRACKS{remove}) · 읽는 것: here = AFF.pub · AFF.want · ROOM.sfu */
 export function moveOut(s: St, here: boolean): Step {
   if (!here) {
     return done(s, s, 'PUB.C.any.move_out_other', [], [], [], [])
