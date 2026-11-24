@@ -327,7 +327,7 @@ export class FloorCore {
       case 'app.granted':
       case 'app.granted_queued':
         this.remainingSec = this.st.grant
-        this.grantedPrio = this.st.prio
+        this.grantedPrio = this.st.gprio
         this.talkId = this.lastRx?.t === 'GRANTED' ? this.lastRx.talk : this.talkId
         this.lastEnd = undefined
         if (f === 'app.granted_queued') this.intentOwed = true

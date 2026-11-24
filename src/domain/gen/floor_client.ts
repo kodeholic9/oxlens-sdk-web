@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/floor_client.mts 가 원천(context/spec/protocol · areas/flr/behavior/client.ts)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 ef87069f6280c8ed · 3GPP TS 24.380 §6.2.4 floor participant. 같은 원천의 검증 모형 out/floor/Floor.tla 와 실행 기록 재생으로 견준다(tools/replay_client.mts).
+// IR sha256 619041f25db89a1d · 3GPP TS 24.380 §6.2.4 floor participant. 같은 원천의 검증 모형 out/floor/Floor.tla 와 실행 기록 재생으로 견준다(tools/replay_client.mts).
 // 집행은 부르는 쪽 몫이다 — out(DC 로 보낼 것) · ack(ACK 으로 답할 것) · fx(마이크 · 화면 · 앱 알림) · start(다시 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
@@ -28,6 +28,8 @@ export interface Cl {
   readonly prio: number
   /** 허가된 시간(초) */
   readonly grant: number
+  /** 허가된 우선순위 — 받은 GRANTED 의 값(연:RULE-FLR-PROC-GRANTED 1 · 연:RULE-FLR-PROC-PERM-GRANTED 2) */
+  readonly gprio: number
   /** 이 방이 발행 방인가(전환 응답을 받았다) */
   readonly isPub: boolean
   /** 방을 나갔다 */
@@ -35,7 +37,7 @@ export interface Cl {
   /** 화자 표시 — 화면에 보이는 화자(내가 말하는 중이면 없음) */
   readonly shown: string | null
 }
-export const initial = (): Cl => ({ cs: 'NOPERM', sub: 'WAIT', want: false, c101: 0, c100: 0, c104: 0, presses: 0, prio: 0, grant: 0, isPub: false, left: false, shown: null })
+export const initial = (): Cl => ({ cs: 'NOPERM', sub: 'WAIT', want: false, c101: 0, c100: 0, c104: 0, presses: 0, prio: 0, grant: 0, gprio: 0, isPub: false, left: false, shown: null })
 
 /** 서버 → 클라 메시지(wire 이름 · 방 칸은 입구가 거른다 · ack = 머리의 A 비트 — 서야 ACK 으로 답한다) */
 export type Rx =
@@ -150,7 +152,7 @@ export function leave(s: Cl): Step {
 
 /** WS ROOM_JOIN — 방에 든다 */
 export function join(s: Cl): Step {
-  return done(s, { ...s, sub: 'WAIT', want: false, prio: 0, grant: 0, isPub: false, shown: null, left: false }, 'FLR.C.any.join', [], [], [], [])
+  return done(s, { ...s, sub: 'WAIT', want: false, prio: 0, grant: 0, gprio: 0, isPub: false, shown: null, left: false }, 'FLR.C.any.join', [], [], [], [])
 }
 
 /** 재구축으로 그 방 발언권을 내린다(세션 전체 · 그 서버) */
@@ -220,7 +222,7 @@ export function receive(s: Cl, m: Rx): Step {
     case 'PREQ':
       switch (m.t) {
         case 'GRANTED': {
-          return done(s, { ...s, cs: 'PERM', grant: m.duration, shown: null }, 'FLR.C.PREQ.rx_GRANTED', [], [...(m.ack ? [{ of: 'GRANTED' as const }] : [])], ['app.granted', 'app.speaker_none', 'mic.open'], [])
+          return done(s, { ...s, cs: 'PERM', grant: m.duration, gprio: m.priority, shown: null }, 'FLR.C.PREQ.rx_GRANTED', [], [...(m.ack ? [{ of: 'GRANTED' as const }] : [])], ['app.granted', 'app.speaker_none', 'mic.open'], [])
         }
         case 'DENY': {
           return done(s, { ...s, cs: 'NOPERM', want: false }, 'FLR.C.PREQ.rx_DENY', [], [...(m.ack ? [{ of: 'DENY' as const }] : [])], ['app.denied'], [])
@@ -244,7 +246,7 @@ export function receive(s: Cl, m: Rx): Step {
           return done(s, { ...s, cs: 'PREL', want: false, c100: 1 }, 'FLR.C.PERM.rx_REVOKE', [{ t: 'RELEASE' }], [], ['mic.close', 'app.revoked'], ['T100'])
         }
         case 'GRANTED': {
-          return done(s, { ...s, grant: m.duration }, 'FLR.C.PERM.rx_GRANTED', [], [...(m.ack ? [{ of: 'GRANTED' as const }] : [])], [], [])
+          return done(s, { ...s, grant: m.duration, gprio: m.priority }, 'FLR.C.PERM.rx_GRANTED', [], [...(m.ack ? [{ of: 'GRANTED' as const }] : [])], ['app.granted'], [])
         }
         case 'IDLE': {
           return done(s, s, 'FLR.C.PERM.rx_IDLE', [], [], [], [])
@@ -287,7 +289,7 @@ export function receive(s: Cl, m: Rx): Step {
         }
         case 'GRANTED': {
           if (s.sub !== 'GRANTED') {
-            return done(s, { ...s, sub: 'GRANTED', grant: m.duration, shown: null }, 'FLR.C.QUEUED.rx_GRANTED', [], [...(m.ack ? [{ of: 'GRANTED' as const }] : [])], ['app.granted_queued', 'app.speaker_none'], [])
+            return done(s, { ...s, sub: 'GRANTED', grant: m.duration, gprio: m.priority, shown: null }, 'FLR.C.QUEUED.rx_GRANTED', [], [...(m.ack ? [{ of: 'GRANTED' as const }] : [])], ['app.granted_queued', 'app.speaker_none'], [])
           }
           return done(s, s, 'FLR.C.QUEUED.rx_GRANTED_again', [], [...(m.ack ? [{ of: 'GRANTED' as const }] : [])], [], [])
         }
