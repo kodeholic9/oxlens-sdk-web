@@ -1,6 +1,7 @@
 // author: kodeholic (powered by Claude)
 // 샘플 앱 — README 「빠른 시작」의 실행판. SDK 는 dist/index.js 의 공개 표면만 쓴다.
 // 회의: 말하기 모드로 들어가 마이크 · 카메라를 켜고 남의 영상을 타일로 붙인다.
+// 채팅: 무전 방은 room_id 가 곧 공간이다(연:RULE-CHAT-SPACE) — 그 공간의 메시지 · 발언 기록 · 답장 · 반응을 한 패널에.
 // 무전: 말하기 모드로 들어가 ptt.enable() 로 마이크를 데우고, 누르고 말하기(hold)는 버튼을 누른 동안 press · 떼면 release ·
 //       토글(toggle)은 한 번 눌러 press · 다시 눌러 release(큐에서 차례가 오면 다시 눌러 받는다 — 원문 T132 · 기본 2초 안에 PTT 를 눌러야 한다).
 //       차례가 오면 진동 · 삑 소리로 알린다(원문 6.2.4.9.4 「floor granted notification」).
@@ -12,6 +13,8 @@ const ui = {
   status: $('status'), banner: $('banner'), tiles: $('tiles'), roster: $('roster'),
   ptt: $('ptt'), pttBtn: $('pttBtn'), pttState: $('pttState'), speaker: $('speaker'), log: $('log'),
   logCopy: $('logCopy'), logClear: $('logClear'), hideBeat: $('hideBeat'),
+  chat: $('chat'), chatSpace: $('chatSpace'), chatUnread: $('chatUnread'), chatRead: $('chatRead'), chatOlder: $('chatOlder'),
+  chatList: $('chatList'), chatReply: $('chatReply'), chatSend: $('chatSend'), chatText: $('chatText'),
 }
 
 const LOG_MAX = 2000
@@ -132,6 +135,7 @@ async function enter(userId, roomId, mode) {
   room.on('forced', (e) => log('error', `서버가 내보냄 (${e.cause})`))
   room.on('trackUnreachable', (t) => log('info', `track ${t.kind} ${t.userId ?? ''} ${t.id} — 받을 줄이 모자람 · 줄이 오면 track 으로 온다`))
   room.on('error', (e) => log('error', `room ${e.code} ${e.name}`))
+  void openChat(client, roomId, userId, entered.signal)
   room.ptt.on('speaker', (e) => { ui.speaker.textContent = `speaker: ${e.userId ?? '—'}` })
 
   if (mode === 'conf') {
@@ -194,6 +198,169 @@ async function enter(userId, roomId, mode) {
     }
   }
   return room
+}
+
+// ── 채팅 패널 ──────────────────────────────────────────────────────────
+// SDK 는 반응 · 고침 · 지움 · 발언 기록 갱신을 원본에 접어 준다(ChatMessage.reactions · talk). 답장(ref 가 있는 글)은 따로 오므로
+// 앱이 원본 아래 접는다 — 원본보다 먼저 온 답장은 들고 있다가 원본이 오면 함께 그린다(연:RULE-CHAT-FOLD).
+const TRANSLATE = 'demo.translate'     // 「번역」 흉내의 ext 표지 — 확장 kind 는 서버가 아직 받지 않아 답장 글에 싣는다
+const REACT = '👍'
+const PAGE = 30
+const TALK_STATE = { talking: '말하는 중', ok: '정상', short: '짧음', cut: '끊김', silent: '소리 없음', lost: '끝을 못 받음' }
+const MEMBER = { join: '들어옴', leave: '나감', add: '추가됨', remove: '빠짐' }
+
+function openChat(client, spaceId, me, signal) {
+  const chat = client.chat
+  const posts = new Map()     // msgId → 글 · 발언 기록 · 멤버 변경(ref 없음)
+  const kids = new Map()      // 원본 msgId → Map(msgId → 답장)
+  let replyTo = null
+  let oldest = null
+  let more = false
+
+  const hm = (t) => new Date(t).toLocaleTimeString('ko-KR', { hour12: false })
+  const order = (a, b) => a.t - b.t || (a.msgId < b.msgId ? -1 : a.msgId > b.msgId ? 1 : 0)
+  const put = (m) => {
+    if (m.ref !== undefined && !m.kind) {
+      let k = kids.get(m.ref)
+      if (!k) { k = new Map(); kids.set(m.ref, k) }
+      k.set(m.msgId, m)
+    } else posts.set(m.msgId, m)
+    if (oldest === null || m.t < oldest) oldest = m.t
+  }
+  const take = (list) => { list.forEach(put); draw() }
+
+  const button = (text, fn) => {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = text
+    b.addEventListener('click', () => { fn().catch((e) => log('error', `채팅: ${e.code ?? ''} ${e.name ?? ''} ${e.message ?? e}`)) })
+    return b
+  }
+  const reacts = (m) => {
+    const r = Object.entries(m.reactions ?? {}).filter(([, who]) => who.length > 0)
+    if (!r.length) return null
+    const el = document.createElement('div'); el.className = 'reacts'
+    el.textContent = r.map(([k, who]) => `${k} ${who.length}`).join('  ')
+    el.title = r.map(([k, who]) => `${k} ${who.join(', ')}`).join(' · ')
+    return el
+  }
+  const toggleReact = (m) => () => {
+    const mine = (m.reactions?.[REACT] ?? []).includes(me)
+    return chat.react(spaceId, m.msgId, mine ? [] : [REACT])
+  }
+  const talkLine = (m) => {
+    const t = m.talk
+    const el = document.createElement('div'); el.className = 'talkLine'
+    const st = document.createElement('span'); st.className = `state ${t?.state ?? ''}`
+    st.textContent = TALK_STATE[t?.state] ?? t?.state ?? '?'
+    const len = t?.duration_ms != null ? ` · ${(t.duration_ms / 1000).toFixed(1)}s` : ''
+    const why = t?.state === 'cut' && t.reason != null ? ` · 사유 ${t.reason}` : ''
+    el.append(`무전 · ${m.userId} · ${hm(t?.start ?? m.t)} · `, st, `${len}${why} · `)
+    if (t?.rec) {
+      el.append(button(`▶ 녹취 ${(t.rec.duration_ms / 1000).toFixed(1)}s`, async () => {
+        const blob = await chat.fetchRec(m)          // 토큰을 머리로 실어 받는다(주소에 싣지 않는다 — 연:CHAT.http.REC_FILE)
+        const a = document.createElement('audio'); a.controls = true; a.src = URL.createObjectURL(blob)
+        el.append(a); await a.play().catch(() => {})
+      }))
+    } else el.append('녹취 없음')
+    return el
+  }
+  const kidEl = (k) => {
+    const el = document.createElement('div')
+    const tr = k.ext?.[TRANSLATE]
+    el.className = tr ? 'kid translate' : 'kid'
+    if (tr) {
+      const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = `번역(흉내) ${tr.lang ?? ''}`
+      el.append(tag, ` ${k.userId}: ${k.deleted ? '(지운 메시지)' : k.content}`)
+    } else el.append(`↳ ${k.userId}: ${k.deleted ? '(지운 메시지)' : k.content}`)
+    const r = reacts(k); if (r) el.append(r)
+    return el
+  }
+  const msgEl = (m) => {
+    const el = document.createElement('div'); el.dataset.id = m.msgId
+    if (m.kind in MEMBER) {
+      el.className = 'msg member'
+      el.textContent = `${hm(m.t)} · ${m.target ?? m.userId} ${MEMBER[m.kind]}`
+      return el
+    }
+    const talk = m.kind === 'talk'
+    el.className = talk ? 'msg talk' : 'msg'
+    if (talk) el.append(talkLine(m))
+    else {
+      const who = document.createElement('div'); who.className = 'who'; who.textContent = `${m.userId} · ${hm(m.t)}${m.edited ? ' · 고침' : ''}`
+      const body = document.createElement('div'); body.textContent = m.deleted ? '(지운 메시지)' : m.content
+      el.append(who, body)
+    }
+    const r = reacts(m); if (r) el.append(r)
+    const acts = document.createElement('div'); acts.className = 'acts'
+    acts.append(button('답장', async () => { replyTo = m; showReply() }), button(REACT, toggleReact(m)))
+    if (talk) {
+      acts.append(button('번역(흉내)', () => chat.send(spaceId, `[번역 흉내] ${m.userId} 님의 발언 — 실제 번역이 아닌 고정 문구입니다`, {
+        ref: m.msgId, ext: { [TRANSLATE]: { lang: 'en', rec: m.talk?.rec?.path ?? null } },
+      }).then((x) => take([x]))))
+    }
+    el.append(acts)
+    const ks = [...(kids.get(m.msgId)?.values() ?? [])].sort(order)
+    if (ks.length) {
+      const box = document.createElement('div'); box.className = 'kids'
+      box.append(...ks.map(kidEl))
+      el.append(box)
+    }
+    return el
+  }
+  const draw = () => {
+    const stick = ui.chatList.scrollTop + ui.chatList.clientHeight >= ui.chatList.scrollHeight - 4
+    ui.chatList.replaceChildren(...[...posts.values()].sort(order).map(msgEl))
+    if (stick) ui.chatList.scrollTop = ui.chatList.scrollHeight
+    ui.chatOlder.disabled = !more
+  }
+  const showReply = () => {
+    ui.chatReply.style.display = replyTo ? 'block' : 'none'
+    ui.chatReply.textContent = replyTo ? `답장 → ${replyTo.userId}: ${replyTo.kind === 'talk' ? '무전 발언' : replyTo.content}  (Esc 로 취소)` : ''
+    if (replyTo) ui.chatText.focus()
+  }
+  const unread = (list) => {
+    const s = list.find((x) => x.spaceId === spaceId)
+    ui.chatUnread.textContent = String(s?.unread ?? 0)
+    ui.chatUnread.className = s?.unread ? '' : 'zero'
+  }
+
+  const offs = [
+    chat.on('messages', (sid, list) => { if (sid === spaceId) take(list) }),
+    chat.on('updates', (sid, list) => { if (sid === spaceId) take(list) }),
+    chat.on('spaces', unread),
+  ]
+  signal.addEventListener('abort', () => { offs.forEach((off) => off()); ui.chat.style.display = 'none'; ui.chatList.replaceChildren() })
+
+  const sig = { signal }
+  ui.chatSend.addEventListener('submit', (ev) => {
+    ev.preventDefault()
+    const text = ui.chatText.value.trim()
+    if (!text) return
+    const ref = replyTo?.msgId
+    ui.chatText.value = ''; replyTo = null; showReply()
+    chat.send(spaceId, text, ref ? { ref } : {}).then((m) => take([m])).catch((e) => log('error', `채팅 보내기: ${e.code ?? ''} ${e.name ?? ''}`))
+  }, sig)
+  ui.chatText.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { replyTo = null; showReply() } }, sig)
+  ui.chatRead.addEventListener('click', () => { void chat.view(spaceId).catch(() => {}) }, sig)
+  ui.chatOlder.addEventListener('click', async () => {
+    const page = await chat.history(spaceId, { before: oldest ?? Date.now(), limit: PAGE })
+    more = page.more; take(page.messages)
+  }, sig)
+
+  ui.chat.style.display = 'block'
+  ui.chatSpace.textContent = `공간 ${spaceId}`
+  return (async () => {
+    try {
+      unread(await chat.spaces())
+      const page = await chat.history(spaceId, { limit: PAGE })     // 기준 없이 = 가장 최근 쪽(연:RULE-CHAT-HISTORY-PAGE)
+      more = page.more; take(page.messages)
+      await chat.catchup({ spaceId })                               // 못 받은 것은 messages(catchup) 로 온다
+    } catch (e) {
+      const what = { 3014: '이 배포에 채팅이 없다', 3012: '이 방에 붙은 공간이 없다', 3013: '이 공간의 멤버가 아니다' }[e.code] ?? ''
+      const why = `${what} (${e.code ?? ''} ${e.name ?? e})`
+      ui.chatList.textContent = `채팅을 열지 못했다 — ${why}`
+      log('warn', `채팅: ${why}`)
+    }
+  })()
 }
 
 // 차례 알림 소리 — 폰 브라우저는 사용자 손짓 안에서 만든 AudioContext 만 소리를 낸다(버튼을 누를 때 연다)

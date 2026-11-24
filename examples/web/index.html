@@ -34,6 +34,30 @@
   #log .warn { color: #e9a600; } #log .error { color: #d32f2f; }
   #log.hideBeat .beat { display: none; }
   #leave { display: none; }
+  #chat { display: none; margin-top: 12px; border: 1px solid #8884; border-radius: 6px; padding: 8px; }
+  #chatHead { display: flex; gap: 8px; align-items: center; font-size: 14px; margin-bottom: 6px; }
+  #chatHead .grow { flex: 1; }
+  #chatUnread { font-family: ui-monospace, monospace; font-size: 12px; padding: 1px 6px; border-radius: 10px; background: #d32f2f; color: #fff; }
+  #chatUnread.zero { background: #8884; color: inherit; }
+  #chatList { max-height: 360px; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+  .msg { border: 1px solid #8883; border-radius: 6px; padding: 6px 8px; font-size: 14px; }
+  .msg .who { font-size: 12px; opacity: .7; }
+  .msg.talk { border-left: 4px solid #1565c0; }
+  .msg.member { font-size: 12px; opacity: .7; border-style: dashed; }
+  .msg .talkLine { font-family: ui-monospace, monospace; font-size: 13px; }
+  .state { padding: 0 5px; border-radius: 4px; background: #8883; }
+  .state.ok { background: #2e7d3233; } .state.cut, .state.lost { background: #d32f2f33; } .state.talking { background: #e9a60055; }
+  .msg .reacts { font-size: 13px; margin-top: 2px; }
+  .msg .acts { display: flex; gap: 4px; margin-top: 4px; }
+  .msg .acts button { font-size: 12px; padding: 2px 8px; }
+  .kids { margin: 6px 0 0 14px; display: flex; flex-direction: column; gap: 4px; }
+  .kid { font-size: 13px; border-left: 2px solid #8886; padding-left: 6px; }
+  .kid.translate { border-left-color: #6a1b9a; }
+  .kid .tag { font-size: 11px; padding: 0 4px; border-radius: 3px; background: #6a1b9a33; }
+  #chatSend { display: flex; gap: 6px; margin-top: 8px; }
+  #chatSend input { flex: 1; }
+  #chatReply { display: none; font-size: 12px; margin-top: 6px; }
+  #chatNote { font-size: 12px; opacity: .7; margin-top: 4px; }
   @media (max-width: 720px) {
     #stage { grid-template-columns: 1fr; }
     aside { order: -1; }
@@ -74,6 +98,18 @@
     <ul id="roster"></ul>
   </aside>
 </div>
+<section id="chat">
+  <div id="chatHead">
+    <strong>채팅</strong><span id="chatSpace" class="grow"></span>
+    <span id="chatUnread" class="zero">0</span>
+    <button type="button" id="chatRead">읽음</button>
+    <button type="button" id="chatOlder">지난 쪽</button>
+  </div>
+  <div id="chatList"></div>
+  <div id="chatReply"></div>
+  <form id="chatSend"><input id="chatText" placeholder="메시지" autocomplete="off"><button type="submit">보내기</button></form>
+  <div id="chatNote">「번역」 버튼은 흉내입니다 — 실제로 번역하지 않고 고정 문구를 발언 기록의 답장(ext 표지)으로 보냅니다.</div>
+</section>
 <div id="logBar">
   <button type="button" id="logCopy">복사</button>
   <button type="button" id="logClear">지우기</button>
