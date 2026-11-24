@@ -1283,3 +1283,49 @@ test('FLR.C.PREL.rx_GRANTED — 줄 철회 중 승계 허가가 오면 화자 �
   assert.deepEqual([u.f.st.cs, u.f.st.shown, u.f.snapshot().phase], ['NOPERM', null, 'no_permission'], '서버가 허가 상태였던 나에게 IDLE 을 안 보내도 앞 화자가 남지 않는다')
   u.f.dispose()
 })
+
+test('CP-TIMER-T101 · CP-TIMER-T100 · CP-TIMER-T104 · CP-TIMER-T132 — 클라 발언권 타이머의 값(원장) · 시작 · 정지 · 만료(상태기 — 걸린 타이머가 진짜 시계로 도는 것은 SD-ENTRY-FLR-EXPIRE)', () => {
+  const on = (s: FLR.Cl, k: FLR.TimerName): boolean => FLR.armed(s).includes(k)
+  const outs = (st: FLR.Step | null): string[] => (st?.out ?? []).map((o) => o.t)
+  const G = { t: 'GRANTED', priority: 0, duration: 30 } as const
+  const D = { t: 'DENY', cause: 1 } as const
+  const Q = { t: 'QINFO', info: { position: 1, priority: 0 } } as const
+  const TK = { t: 'TAKEN', speaker: 'u9', seq: 1 } as const
+  const I = { t: 'IDLE', seq: 2 } as const
+  // T101
+  assert.deepEqual([FLR.TIMER_MS.T101, FLR.COUNTS.C101], [500, 3], 'CP-TIMER-T101① — 0.5초 · 3회(원장)')
+  const preq = FLR.press(FLR.initial(), 0).s
+  assert.deepEqual([preq.cs, on(preq, 'T101')], ['PREQ', true], 'CP-TIMER-T101① — REQUEST 송신과 함께 시작')
+  for (const m of [G, D, Q] as FLR.Rx[]) assert.equal(on(FLR.receive(preq, m).s, 'T101'), false, `${m.t} 에 T101 정지`)
+  assert.equal(on(FLR.release(preq)!.s, 'T101'), false, '뗌에 T101 정지')
+  let s = preq
+  const sent: string[] = []
+  for (let i = 0; i < 2; i++) { const st = FLR.expire(s, 'T101')!; sent.push(...outs(st)); s = st.s }
+  const last = FLR.expire(s, 'T101')!
+  assert.deepEqual([sent, last.s.cs, last.fx], [['REQUEST', 'REQUEST'], 'NOPERM', ['app.request_timeout']], '만료마다 REQUEST 다시(처음 포함 C101=3 번) · 셋째 만료에 no_permission · app.request_timeout')
+  // T100
+  assert.deepEqual([FLR.TIMER_MS.T100, FLR.COUNTS.C100], [500, 3], 'CP-TIMER-T100① — 0.5초 · 3회(원장)')
+  const prel = FLR.release(preq)!.s
+  assert.equal(on(prel, 'T100'), true, 'CP-TIMER-T100① — RELEASE 송신과 함께 시작')
+  for (const m of [I, TK] as FLR.Rx[]) assert.equal(on(FLR.receive(prel, m).s, 'T100'), false, `CP-TIMER-T100② — 그 방 ${m.t} 에 정지`)
+  s = prel
+  for (let i = 0; i < 2; i++) s = FLR.expire(s, 'T100')!.s
+  assert.equal(FLR.expire(s, 'T100')!.s.cs, 'NOPERM', 'CP-TIMER-T100③ — RELEASE 3회(처음 포함) 뒤 no_permission')
+  // T104
+  assert.deepEqual([FLR.TIMER_MS.T104, FLR.COUNTS.C104], [500, 3], 'CP-TIMER-T104① — 0.5초 · 3회(원장)')
+  const queued = FLR.receive(preq, Q).s
+  const query = FLR.queuePosition(queued)!
+  assert.deepEqual([outs(query), on(query.s, 'T104')], [['QPOS_REQ'], true], 'CP-TIMER-T104① — 앱 질의로 QUEUE_POS_REQUEST 송신과 함께 시작')
+  for (const m of [Q, G, D, I] as FLR.Rx[]) assert.equal(on(FLR.receive(query.s, m).s, 'T104'), false, `CP-TIMER-T104② — ${m.t} 에 정지`)
+  s = query.s
+  for (let i = 0; i < 2; i++) s = FLR.expire(s, 'T104')!.s
+  const ex = FLR.expire(s, 'T104')!
+  assert.deepEqual([outs(ex), ex.s.cs, on(ex.s, 'T100')], [['RELEASE'], 'PREL', true], 'CP-TIMER-T104③ — 3회 뒤 RELEASE 1 · T100 · pending Release')
+  // T132
+  assert.equal(FLR.TIMER_MS.T132, 2000, 'CP-TIMER-T132① — 2초(원장)')
+  const succ = FLR.receive(queued, G).s
+  assert.deepEqual([succ.sub, on(succ, 'T132')], ['GRANTED', true], 'CP-TIMER-T132① — 큐 승계 GRANTED 로 시작')
+  assert.equal(on(FLR.intent(succ)!.s, 'T132'), false, 'CP-TIMER-T132② — 의지 표시에 정지')
+  const t132 = FLR.expire(succ, 'T132')!
+  assert.deepEqual([outs(t132), t132.s.cs], [['RELEASE'], 'NOPERM'], 'CP-TIMER-T132③ — 만료 → RELEASE')
+})

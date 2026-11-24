@@ -1085,3 +1085,27 @@ test('C-proc-SES.C.any② — 소켓이 끊기면 미디어 축은 LEAVE 사유 
     await r.c.close()
   }
 })
+
+test('CP-TIMER-T-REQ — 요청을 처음 보낸 때부터 T-req 안에 응답이 없으면 버린다 · 다시 붙어 다시 보내도 기한을 다시 재지 않는다', async () => {
+  assert.equal(SES.TIMER_MS.TReq, 30000, 'CP-TIMER-T-REQ① — 30초(위 원장)')
+  const r = rig()
+  const ws = await up(r)
+  const sig = r.core.sig as unknown as { opts: { reqTimeoutMs: number }; inflight: Map<number, { op: string; pid: number; sentAt: number }>; held: { op: string; pid: number; sentAt: number }[] }
+  let err: unknown = null
+  r.c.join('r1').catch((e: unknown) => { err = e })
+  await real()
+  const first = [...sig.inflight.values()].find((x) => x.op === 'ROOM_JOIN')!
+  const [pid, sentAt] = [first.pid, first.sentAt]
+  assert.ok(pid > 0 && sentAt > 0, '전제 — 처음 보낸 요청에 pid · 보낸 시각')
+  await tick(30)
+  ws.close(); await tick(5)
+  const ws2 = await bind(BIND_OK)
+  for (let i = 0; i < 50 && requests(ws2, Op.ROOM_JOIN) === 0; i++) { if (requests(ws2, Op.RESUME) > 0) ws2.reply(Op.RESUME, { snapshot: {}, publications: [], mline_tables: [] }); await tick(10) }
+  assert.equal(ws2.last(Op.ROOM_JOIN).pid, pid, '전제 — 다시 붙어 같은 pid 로 다시 보냈다')
+  const again = [...sig.inflight.values(), ...sig.held].find((x) => x.pid === pid)!
+  assert.equal(again.sentAt, sentAt, 'CP-TIMER-T-REQ② — 다시 보내도 기한의 시작(sentAt)은 처음 보낸 때 그대로 — 다시 재지 않는다')
+  sig.opts.reqTimeoutMs = 30
+  for (let i = 0; i < 300 && err === null; i++) await tick(10)
+  assert.ok(err instanceof OxLensError && err.name === 'REQ_EXPIRED', `CP-TIMER-T-REQ① — 기한 안에 응답이 없으면 그 요청을 버린다: ${String(err)}`)
+  await r.c.close()
+})
