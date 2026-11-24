@@ -40,8 +40,8 @@ test('연:TRN.frame.DC — ver · svc 0x01 · len(BE) · 잘린 프레임은 조
 })
 
 test('연:RULE-FLR-TLV — 우선순위 0(보통)은 싣지 않는다 · 실으면 값 + 예비', () => {
-  assert.equal(hexOf(Mbcp.unwrap(Mbcp.request('r1', 0))!), '00011d027231')
-  assert.equal(hexOf(Mbcp.unwrap(Mbcp.request('r1', 5))!), '00021d0272310002' + '0500')
+  assert.equal(hexOf(Mbcp.unwrap(Mbcp.request('r1', 0))!), '00011d027231', 'CP-MSG-FLOOR-REQUEST①② — 필수 TLV 0x1D 하나 · 우선순위 0 은 TLV 0 없음 · 시간(1) 0 · 첫 칸 A 비트 0')
+  assert.equal(hexOf(Mbcp.unwrap(Mbcp.request('r1', 5))!), '00021d0272310002' + '0500', 'CP-MSG-FLOOR-REQUEST①② — 우선순위가 0 이 아니면 TLV 0 만 더한다 · 시간(1) 0 · A 비트 0')
 })
 
 test('연:RULE-FLR-ROOM-KEY — 방 키는 0x1D 단일 · 없으면 버린다', () => {

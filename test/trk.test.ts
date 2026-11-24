@@ -260,7 +260,7 @@ test('SD-ENTRY-TRK-TABLE-CHANGED · SD-ENTRY-TRK-TABLE-REBOUND — 배정표 통
     assert.equal(spy.n('tableChanged') - c0, 2, 'SD-ENTRY-TRK-TABLE-REBOUND — 실린 트랙만 바뀐 표는 tableChanged 가 아니다')
     await drain(r)
     assert.equal(peer.assembled, asm2, 'SD-ENTRY-TRK-TABLE-REBOUND — 재조립 0')
-    assert.deepEqual(r.ws.requests(Op.READY).slice(ready0).map((f) => (f.body as { room_id: string; arev: number })).map((b) => `${b.room_id}:${b.arev}`).sort(), ['r1:8', 'r2:8'], 'SD-ENTRY-TRK-TABLE-REBOUND — 바로 READY{arev}')
+    assert.deepEqual(r.ws.requests(Op.READY).slice(ready0).map((f) => (f.body as { room_id: string; arev: number })).map((b) => `${b.room_id}:${b.arev}`).sort(), ['r1:8', 'r2:8'], 'SD-ENTRY-TRK-TABLE-REBOUND — 바로 READY{arev} · CP-OP-READY③ — 다방이면 방마다 하나씩')
     await r.c.close()
   } finally { spy.restore() }
 })

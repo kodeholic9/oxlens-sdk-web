@@ -364,9 +364,13 @@ test('C-sym-EX-LINK-SDP-LISTEN-ONLY-3 · C-cond-RULE-DOC-COND-INDEX-17①② —
   assert.deepEqual([sdk, dc], [['audio', 'video'], 1], 'C-cond-RULE-DOC-COND-INDEX-17① — 1pc 첫 협상 3(audio 1 + video 1 + DC)')
   p1.setRows([{ ...ROWS[0]!, mid: '32' }, { ...ROWS[2]!, mid: '33' }])
   const room = { name: 'H264' }
+  const nBefore = pc1.trs.length
   const cam = p1.acquireSlot('video', false, [], room, '')
   const screen = p1.acquireSlot('video', true, LOW_FIRST, room, '')
   assert.equal((await p1.negotiate()).ok, true, 'C-sym-EX-LINK-SDP-LISTEN-ONLY-3 — 협상 성공')
+  const screenTr = pc1.trs.find((t) => t.mid === '3')
+  assert.deepEqual([pc1.trs.length - nBefore - 2, screenTr?.direction, [cam.mid, screen.mid].every((m) => Number(m) < 32)], [1, 'sendonly', true],
+    'C-cond-RULE-DOC-COND-INDEX-17①③ — 화면공유 증설 = 발행 절 +1(구독 줄 둘은 서버 offer 가 만든 것) · 새 트랜시버는 sendonly 로 만든다 · 발행 절 mid 는 모두 32 미만(32 도달 0)')
   const used = new Set(['0', '1', '2', '32', '33'])
   const free = [...Array(32).keys()].map(String).find((m) => !used.has(m))
   assert.deepEqual([cam.mid, screen.mid, free], ['1', '3', '3'], 'C-sym-EX-LINK-SDP-LISTEN-ONLY-3 · C-cond-RULE-DOC-COND-INDEX-17① — 첫 카메라는 첫 협상 video 절 · 새 발행 절 mid = 0~31 최소 빈 값(3) · 구독 mid(32 · 33)와 충돌 0')

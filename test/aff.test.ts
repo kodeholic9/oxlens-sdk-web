@@ -509,6 +509,26 @@ test('SD-API-CLIENT-SET-SPEAKING-ROOM — 전환은 AFFILIATION 만(발언권 RE
   await r.c.close()
 })
 
+test('C-proc-RULE-AFF-CHANGE-PROC③ — 옛 방에서 큐 대기(queued)였어도 클라 RELEASE · REQUEST 0 · 응답 뒤 그 방 no_permission · lastEnd:moved(서버가 큐에서 뺀다)', async () => {
+  const r = await up()
+  const h1 = await enter(r, 'r1', { mode: 'talk', pub: 'r1' })
+  await enter(r, 'r2', { pub: 'r1' })
+  const media = r.core.media as unknown as { hasHalfMic(): boolean }
+  media.hasHalfMic = () => true
+  const dc = dcSent(r, SA.sfu_id)
+  const floor = r.core.rooms.get('r1')!.floor
+  floor.st = { ...floor.st, cs: 'QUEUED', sub: 'WAIT', want: true }
+  floor.surface()
+  assert.equal(h1.ptt.state.phase, 'queued', '판정 불가 — 옛 방이 큐 대기가 아니다')
+  const p = r.c.setSpeakingRoom('r2')
+  await tick()
+  await affReply(r, res(['r1', 'r2'], 'r2'))
+  await p
+  assert.ok(!dc.includes(C.Type.REQUEST) && !dc.includes(C.Type.RELEASE), 'C-proc-RULE-AFF-CHANGE-PROC③ — queued 였어도 클라 RELEASE 0 · REQUEST 0')
+  assert.deepEqual([h1.ptt.state.phase, h1.ptt.state.lastEnd], ['no_permission', 'moved'], "C-proc-RULE-AFF-CHANGE-PROC③ — 응답 뒤 옛 방 no_permission · lastEnd:'moved'")
+  await r.c.close()
+})
+
 test('연:RULE-ROOM-JOIN-START 2 — select:true 입장이 떠 있는 동안의 setSpeakingRoom() 은 그 입장 응답을 기다렸다가 낸다(옛 결합은 받지 않는 사건으로 버리고 요청 없이 resolve 했다)', async () => {
   const r = await up()
   await enter(r, 'r1')

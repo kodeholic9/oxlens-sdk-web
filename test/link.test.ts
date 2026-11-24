@@ -301,18 +301,18 @@ test('SD-ENTRY-LINK-LINK-EVENT①②③ — LINK_EVENT{suspect} 가 ENTRY.linkEv
     const hb1 = heartbeats(y)
     await note(y.r, Op.LINK_EVENT, { type: 'suspect', sfu_id: 'sfu-a', ufrag: 'pubUf0-old' })
     assert.equal(spy.n('linkEvent'), 1)
-    assert.equal(y.link.state, 'up', 'SD-ENTRY-LINK-LINK-EVENT② · C-sym-R-LINK-EVENT-SYMPTOMS-1 — 옛 세대는 버린다')
+    assert.equal(y.link.state, 'up', 'SD-ENTRY-LINK-LINK-EVENT② · C-sym-R-LINK-EVENT-SYMPTOMS-1 · CP-OP-LINK-EVENT② — 옛 세대는 버린다')
     await tick(30)
-    assert.equal(heartbeats(y), hb1, 'SD-ENTRY-LINK-LINK-EVENT② · C-sym-R-LINK-EVENT-SYMPTOMS-1 — 복구 시작 0(WS 점검 0)')
+    assert.equal(heartbeats(y), hb1, 'SD-ENTRY-LINK-LINK-EVENT② · C-sym-R-LINK-EVENT-SYMPTOMS-1 · CP-OP-LINK-EVENT② — 복구 시작 0(WS 점검 0)')
 
     y.pc.ice('disconnected'); await tick()
     await note(y.r, Op.LINK_EVENT, { type: 'suspect', sfu_id: 'sfu-a', ufrag: 'subUf1' })
     assert.equal(spy.n('linkEvent'), 2)
-    assert.equal(y.link.state, 'wobbly', 'SD-ENTRY-LINK-LINK-EVENT③ — 복구(기다림) 중이면 흡수')
+    assert.equal(y.link.state, 'wobbly', 'SD-ENTRY-LINK-LINK-EVENT③ · CP-OP-LINK-EVENT③ — 복구(기다림) 중이면 흡수')
     assert.equal(heartbeats(y), hb1, 'SD-ENTRY-LINK-LINK-EVENT③ — 흡수 — 새 복구 0 · C-sym-R-LINK-EVENT-SYMPTOMS-2')
     await until(() => heartbeats(y) > hb1)
     await tick(20)
-    assert.equal(heartbeats(y) - hb1, 1, 'SD-ENTRY-LINK-LINK-EVENT③ — 복구 시작 1회(기다림 만료의 WS 점검 하나) · C-sym-R-LINK-EVENT-SYMPTOMS-2')
+    assert.equal(heartbeats(y) - hb1, 1, 'SD-ENTRY-LINK-LINK-EVENT③ — 복구 시작 1회(기다림 만료의 WS 점검 하나) · C-sym-R-LINK-EVENT-SYMPTOMS-2 · CP-OP-LINK-EVENT③')
     await y.r.c.close()
   } finally { spy.restore() }
 })
@@ -1169,6 +1169,8 @@ test('C-sym-R-LINK-ICE-RESTART-SYMPTOMS-1①② — ICE_RESTART 응답 뒤 재�
 test('C-cond-RULE-DOC-COND-INDEX-23① — 두 서버에 방을 둔 채 한 서버 연결만 끊으면 그 서버만 재시작 · 재구축 — 다른 서버의 방 · 발행 · 발언권 변화 0', async () => {
   for (const cut of ['restart', 'rebuild'] as const) {
     const x = await upLink()
+    const sesRebuilt: unknown[] = []
+    x.r.c.on('rebuilt', () => sesRebuilt.push(1))
     const media = x.r.core.media as unknown as { reregisterAll(s: string | null): void }
     const orig = media.reregisterAll.bind(media)
     const rereg: (string | null)[] = []
@@ -1191,6 +1193,7 @@ test('C-cond-RULE-DOC-COND-INDEX-23① — 두 서버에 방을 둔 채 한 서�
     const restartsB = x.r.ws.requests(Op.ICE_RESTART).slice(rs0).filter((f) => (f.body as { sfu_id: string }).sfu_id !== 'sfu-a').length
     const after = [linkB.state, rb.state, rb.ptt.state.trusted, x.r.ws.requests(Op.ROOM_JOIN).filter((f) => (f.body as { room_id: string }).room_id === 'rb').length]
     assert.deepEqual([after, pcsB.some((q) => q.closed), restartsB, rereg.filter((s) => s !== 'sfu-a')], [before, false, 0, []], `C-cond-RULE-DOC-COND-INDEX-23① — sfu-a ${cut} 동안 sfu-b 의 연결(up · PC 닫힘 0 · ICE_RESTART 0) · 방(joined · 다시 입장 0) · 발언권(trusted) · 발행(다시 걸기 0) 변화 0`)
+    assert.equal(sesRebuilt.length, 0, `C-cond-RULE-DOC-COND-INDEX-23② — 한 서버 연결의 ${cut} 은 세션 전체 재구축(rebuilt)이 아니다(2008 · 새 세션 · 창 초과에서만)`)
     await x.r.c.close()
   }
 })

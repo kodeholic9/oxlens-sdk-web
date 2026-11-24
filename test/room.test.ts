@@ -220,11 +220,11 @@ test('SD-ENTRY-ROOM-LEAVE · SD-ENTRY-ROOM-LEAVE-RES · SD-EFFECT-ROOM-APP-LEFT 
     const l2 = room2.leave()
     await tick()
     assert.equal(spy.n('leave'), 2, 'SD-ENTRY-ROOM-LEAVE — 입장 응답 대기: ENTRY.leave 하나')
-    assert.equal(r.ws.requests(Op.ROOM_LEAVE).filter((f) => (f.body as { room_id: string }).room_id === 'r2').length, 0, '응답 전에는 ROOM_LEAVE 0 · C-proc-ROOM.C.JOINED.leave②')
+    assert.equal(r.ws.requests(Op.ROOM_LEAVE).filter((f) => (f.body as { room_id: string }).room_id === 'r2').length, 0, '응답 전에는 ROOM_LEAVE 0 · C-proc-ROOM.C.JOINED.leave② · CP-OP-ROOM-LEAVE③ — 진행 중 JOIN 뒤 순서 보존')
     linkOf(r, SA)
     r.ws.answer(joinFrame(r.ws, 'r2'), joinBody(r, 'r2'))
     await tick()
-    assert.ok(leaveFrame(r.ws, 'r2'), '입장 응답 뒤 ROOM_LEAVE(ROOM.C.JOINING.join_ok_quit) · C-proc-ROOM.C.JOINED.leave②')
+    assert.ok(leaveFrame(r.ws, 'r2'), '입장 응답 뒤 ROOM_LEAVE(ROOM.C.JOINING.join_ok_quit) · C-proc-ROOM.C.JOINED.leave② · CP-OP-ROOM-LEAVE③ — 진행 중 JOIN 뒤 순서 보존')
     r.ws.answer(leaveFrame(r.ws, 'r2'), { code: 3001, name: 'NOT_IN_ROOM', permanent: false }, false)
     await l2; await j2
     assert.equal(spy.n('leaveRes'), 2, 'SD-ENTRY-ROOM-LEAVE-RES — 실패 응답도 ENTRY.leaveRes 하나')
@@ -1006,6 +1006,31 @@ test('CP-OP-PARTICIPANT-STATE③⑤ — 권한 통지의 비트 넷을 통째로
   assert.equal((u2(h2) as { floorRequest: boolean }).floorRequest, false, 'CP-OP-PARTICIPANT-STATE⑤ — 다른 방(r2)의 같은 사람 비트 불변')
   await note(r, Op.PARTICIPANT_STATE, { type: 'permission', room_id: 'r1', user_id: 'u1', permission: NO_AUDIO, version: vers(3) })
   assert.deepEqual([h1.permission.publishAudio, h2.permission.publishAudio], [false, true], 'CP-OP-PARTICIPANT-STATE⑤ — 내 권한도 room_id 의 방만 바뀐다')
+  await r.c.close()
+})
+
+test('C-proc-RULE-TRN-NOTIFY-ACK-STEPS①② — 아는 통지(ROOM_EVENT kick)도 ACK 가 처리보다 먼저 나가고 · 처리 결과로 나가는 송신 0 · 돌아가는 것은 ACK 하나', async () => {
+  const r = await up()
+  const h = await enter(r, 'r1', { seq: 9 })
+  await drain(r)
+  const sent0 = r.ws.sent.length
+  r.ws.notify(Op.ROOM_EVENT, { type: 'affiliation', room_id: 'r1', affiliation: { sub_rooms: [], pub_room: null }, cause: 'kick' })
+  const early = r.ws.sent.slice(sent0).map(decodeFrame)
+  assert.deepEqual([early.length, early[0]?.kind, early[0]?.op, h.state], [1, 'ok', Op.ROOM_EVENT, 'joined'],
+    'C-proc-RULE-TRN-NOTIFY-ACK-STEPS① — 통지를 받자마자(처리 전) ACK 하나가 나가 있다 · 방은 아직 그대로(처리는 그 뒤)')
+  await tick()
+  const all = r.ws.sent.slice(sent0).map(decodeFrame)
+  assert.deepEqual([h.state, all.length, all.filter((f) => f.kind !== 'ok').length], ['closed', 1, 0],
+    'C-proc-RULE-TRN-NOTIFY-ACK-STEPS② — 처리(방 닫음)가 끝난 뒤에도 그 통지에 돌아간 송신은 ACK 하나뿐(처리 결과 송신 0)')
+  await r.c.close()
+})
+
+test('C-sym-R-ROOM-ROOM-EVENT-SYMPTOMS-3 — 한 서버의 방 소속 통지(kick)가 다른 서버 방 목록을 지우지 않는다 · 그 방만 내려간다', async () => {
+  const r = await up()
+  const h1 = await enter(r, 'r1')
+  const hb = await enter(r, 'rb', { sc: SB })
+  await note(r, Op.ROOM_EVENT, { type: 'affiliation', room_id: 'r1', affiliation: { sub_rooms: [], pub_room: null }, cause: 'kick' })
+  assert.deepEqual([h1.state, hb.state, [...r.c.rooms.keys()]], ['closed', 'joined', ['rb']], 'C-sym-R-ROOM-ROOM-EVENT-SYMPTOMS-3 — 서버 a 의 방 r1 만 내려가고 서버 b 의 방 rb 는 목록에 남는다(통지의 소속은 그 방의 것)')
   await r.c.close()
 })
 
