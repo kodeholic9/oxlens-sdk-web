@@ -103,7 +103,7 @@ test('연:RULE-PUB-NEGO-OK — 협상 끝은 협상을 기다리는 트랙만 �
     await tick(); await tick()
   }
   const mids = adds().map(midOf)
-  assert.equal(new Set(mids).size, mids.length, `트랙마다 add 하나 — 남의 협상 끝에 다시 보내지 않는다(mid ${mids.join(' · ')})`)
+  assert.equal(new Set(mids).size, mids.length, `C-proc-PUB.C.STAGED.nego_ok① — 트랙마다 add 하나 — 남의 협상 끝에 다시 보내지 않는다(mid ${mids.join(' · ')})`)
   const [m, k] = [await p, await c]
   assert.ok(!(m instanceof Error) && !(k instanceof Error), `날아가던 발행은 남의 협상 실패에 무너지지 않는다(마이크 ${String(m)} · 카메라 ${String(k)})`)
   assert.deepEqual([(m as { state: string }).state, (k as { state: string }).state], ['sending', 'sending'], '응답으로 발행이 선다 — 앱이 아는 것과 서버가 같다')
@@ -319,6 +319,24 @@ test('SD-EFFECT-PUB-APP-PUBLISH-FAILED — 위 효과 app.publish_failed → pub
     assert.equal(failed.length, 1, 'SD-EFFECT-PUB-APP-PUBLISH-FAILED — publishFailed 하나')
     assert.deepEqual([a!.state, a!.owner, nav.gum[0]!.track.stops], ['acquired', 'app', 0], 'SD-EFFECT-PUB-APP-PUBLISH-FAILED — 그 단만 되돌린다: acquired · owner app · 정지 0')
   } finally { spy.restore() }
+})
+
+test('C-proc-PUB.C.STAGED.pub_ok — PUBLISH_TRACKS 성공이면 REGISTERED(sending) · 실패면 잡은 트랜시버를 되돌린다(유령 발행 0 · remove 송신 0)', async () => {
+  const x = await pubUp()
+  const [a] = await x.r.c.media.acquire({ microphone: true })
+  const p = x.r.c.media.publish(a!).catch((e: unknown) => e)
+  await tick(); await drain(x.r)
+  assert.equal(pubReqs(x, 'add').length, 1, '전제 — 협상 끝 add 하나')
+  const slot = x.peer.slots[0]!
+  assert.equal(slot.owned, true, '양성 대조 — 협상 동안 자리를 쥐고 있다')
+  answerLast(x, Op.PUBLISH_TRACKS, { code: 1005, name: 'CODEC_UNSUPPORTED', permanent: true }, false)
+  await tick(); await tick()
+  const e = await p
+  assert.ok(e instanceof OxLensError, '전제 — 발행 실패')
+  assert.deepEqual([slot.owned, x.peer.released.includes(slot) || x.peer.deactivated.includes(slot)], [false, true], 'C-proc-PUB.C.STAGED.pub_ok② — 실패면 잡은 트랜시버를 되돌린다(자리를 놓는다)')
+  assert.deepEqual([pubReqs(x, 'remove').length, a!.state], [0, 'acquired'], 'C-proc-PUB.C.STAGED.pub_ok② — 유령 발행 0(서버에 없는 발행을 지우러 가지 않는다 · 트랙은 획득 상태로)')
+  const ok = await mic(x, 't-mic2')
+  assert.equal(ok.state, 'sending', 'C-proc-PUB.C.STAGED.pub_ok① — 성공이면 REGISTERED(전이중 sending)')
 })
 
 test('SD-EFFECT-PUB-APP-REVOKED · SD-EFFECT-PUB-TRANSCEIVER-INACTIVE — 서버가 내 발행을 지우면 ended{revoked} · state idle · 그 트랜시버 inactive + 재협상 · remove 송신 0 · Source 를 멈춘다(핸들이 끝나 아무도 못 놓는다) · 결합 plan() 이 낸다', async () => {

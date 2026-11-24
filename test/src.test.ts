@@ -207,3 +207,31 @@ test('C-proc-ROOM.C.NONE.join①③④ — 세션 active 전 join() 은 기다�
     await jp
   } finally { proto.createDataChannel = orig }
 })
+
+test('C-proc-PUB.C.STAGED.nego_ok — 협상 끝 발행 항목: video 는 codec + fmtp(answer 의 것)를 싣는다 · ssrc 는 단일 트랙만(시뮬캐스트는 0 · rtx_ssrc 없음)', async () => {
+  const H264 = 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f'
+  const vid = (mid: string, extra: string[]): string[] => ['m=video 9 UDP/TLS/RTP/SAVPF 102 103', 'c=IN IP4 0.0.0.0', 'a=ice-ufrag:cliU', 'a=ice-pwd:cliP', 'a=fingerprint:sha-256 11:22', 'a=setup:actpass', `a=mid:${mid}`, 'a=sendonly', 'a=rtcp-mux', 'a=rtpmap:102 H264/90000', `a=fmtp:102 ${H264}`, 'a=rtpmap:103 rtx/90000', 'a=fmtp:103 apt=102', ...extra]
+  const OFFER = ['v=0', 'o=- 1 2 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=group:BUNDLE 0 1 2', 'a=msid-semantic: WMS',
+    ...vid('0', ['a=msid:s0 t0', 'a=ssrc-group:FID 111 222', 'a=ssrc:111 cname:x', 'a=ssrc:222 cname:x']),
+    ...vid('1', ['a=msid:s1 t1', 'a=rid:l send', 'a=rid:h send', 'a=simulcast:send l;h']),
+    'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0', 'a=mid:2', 'a=sctp-port:5000'].join('\r\n') + '\r\n'
+  FakePC.made.length = 0
+  const proto = FakePC.prototype as unknown as { createOffer: () => Promise<Desc> }
+  const orig = proto.createOffer
+  proto.createOffer = async () => ({ type: 'offer', sdp: OFFER })
+  try {
+    const pl = new PeerLink('2pc', SC, 'minptime=10;useinbandfec=1', log)
+    const room = { name: 'H264' }
+    const single = pl.acquireSlot('video', false, [], room, '')
+    const sim = pl.acquireSlot('video', true, [{ rid: 'l' }, { rid: 'h' }] as never, room, '')
+    assert.equal((await pl.negotiate()).ok, true, '전제 — 협상 성공')
+    const a = pl.sendInfo(single)!.track
+    const b = pl.sendInfo(sim)!.track
+    const ansFmtp = (mid: string): string | undefined => { const m = /a=mid:(\d+)[\s\S]*?a=fmtp:102 ([^\r\n]+)/g; let x; const sdp = FakePC.made[0]!.remoteDescription!.sdp!; while ((x = m.exec(sdp))) if (x[1] === mid) return x[2]; return undefined }
+    assert.deepEqual([a.codec, a.fmtp, b.codec, b.fmtp], ['H264', ansFmtp('0'), 'H264', ansFmtp('1')], 'C-proc-PUB.C.STAGED.nego_ok① — video 발행 항목은 codec + fmtp(answer 의 것)를 싣는다')
+    assert.ok(a.fmtp?.startsWith(H264), '양성 대조 — fmtp 가 비지 않았다')
+    assert.deepEqual([a.ssrc, a.rtx_ssrc], [111, 222], 'C-proc-PUB.C.STAGED.nego_ok② — 단일 트랙은 ssrc(+ rtx_ssrc)를 싣는다')
+    assert.deepEqual([b.ssrc, b.rtx_ssrc], [0, undefined], 'C-proc-PUB.C.STAGED.nego_ok② — 시뮬캐스트는 ssrc 를 싣지 않는다(0 · rtx_ssrc 없음)')
+    pl.close()
+  } finally { proto.createOffer = orig }
+})

@@ -114,7 +114,7 @@ test('연:SES.C.any.drop_carry 아님 — 방 · 발행이 없으면 끊김 뒤 
   FakeWS.made[0]!.close()
   await tick(5)
   assert.equal(c.session.state, 'connecting')
-  assert.equal(FakeWS.made.length, 2, '첫 칸 0ms 로 새 소켓을 연다')
+  assert.equal(FakeWS.made.length, 2, 'C-proc-SES.C.any.Backoff② · C-proc-SES.C.any① — 백오프 진입(CONNECTING) · 첫 칸 0ms 뒤 소켓 재시도 1')
   FakeWS.made[1]!.open(); await tick()
   assert.equal(FakeWS.made[1]!.last(Op.BIND).body && (FakeWS.made[1]!.last(Op.BIND).body as Record<string, unknown>)['session_id'], undefined, '이어받을 것이 없으면 session_id 를 싣지 않는다')
   FakeWS.made[1]!.reply(Op.BIND, { ...BIND_OK, session_id: 's-2' })
@@ -370,7 +370,7 @@ test('SD-ENTRY-SES-DROP — WebSocket close 하나에 ENTRY.drop 하나 · c = �
     assert.equal(r.c.session.state, 'active')
     serverLeave(ws, 2009, 'SESSION_REVOKED'); await tick(5)
     assert.deepEqual(spy.calls['drop']![2], [2009, true], 'SD-ENTRY-SES-DROP — c = 받은 LEAVE code')
-    assert.deepEqual(r.c.session.reason, { code: 2009, name: 'SESSION_REVOKED' }, 'SD-ENTRY-SES-DROP — session.reason 보관')
+    assert.deepEqual(r.c.session.reason, { code: 2009, name: 'SESSION_REVOKED' }, 'SD-ENTRY-SES-DROP · C-proc-SES.C.any③ — session.reason 보관')
     assert.equal(r.c.session.state, 'connecting', 'SD-ENTRY-SES-DROP — 회수는 다시 붙는다(위가 가른다)')
     assert.equal(r.closed.length, 0, 'SD-ENTRY-SES-DROP — 회수에 closed 0')
     assert.equal(spy.n('drop'), 3, 'SD-ENTRY-SES-DROP — 끊김마다 하나')
@@ -488,7 +488,7 @@ test('SD-ENTRY-SES-EXPIRE · SD-API-SESSION-REASON — 위가 건 타이머 만�
     lastWs().open(); await flush()
     lastWs().reply(Op.BIND, { ...BIND_OK, heartbeat_interval: 60_000 }); await flush()
     await p
-    assert.deepEqual(armed().sort(), ['THb', 'TStable'], 'SD-ENTRY-SES-EXPIRE — 재시도 뒤 ACTIVE: 하트비트 · 안정 관찰')
+    assert.deepEqual(armed().sort(), ['THb', 'TStable'], 'SD-ENTRY-SES-EXPIRE · C-proc-SES.C.CONNECTING.bind_ok② — 재시도 뒤 ACTIVE: 하트비트 · 안정 관찰')
     mock.timers.tick(SES.TIMER_MS.TStable!)
     assert.deepEqual(spy.calls['expire']![2], ['TStable'], 'SD-ENTRY-SES-EXPIRE — 안정 관찰 만료에 ENTRY.expire 하나')
     assert.equal(r.core.ses.tries, 0)
@@ -522,8 +522,8 @@ test('SD-EFFECT-SES-APP-NEED-TOKEN · SD-API-CONNECT — 재접속 중이면 tok
   const p = a.c.connect()
   p.catch(() => undefined)
   await bind(FAIL(2003, 'TOKEN_EXPIRED'), false)
-  await assert.rejects(p, (e: unknown) => e instanceof OxLensError && e.category === 'auth' && e.code === 2003, 'SD-API-CONNECT — 최초 2003 은 reject')
-  assert.equal(a.tokens.length, 0, 'SD-EFFECT-SES-APP-NEED-TOKEN② — 최초 접속이면 이벤트 0 · connect() reject(auth)')
+  await assert.rejects(p, (e: unknown) => e instanceof OxLensError && e.category === 'auth' && e.code === 2003, 'SD-API-CONNECT · C-proc-RULE-SES-CONN-BIND-FAIL① — 최초 2003 은 reject')
+  assert.equal(a.tokens.length, 0, 'SD-EFFECT-SES-APP-NEED-TOKEN② · C-proc-RULE-SES-CONN-BIND-FAIL① — 최초 접속이면 tokenRequired 0 · connect() reject(auth)')
   const b = rig()
   const ws = await up(b)
   ws.close(); await tick(5)
@@ -547,7 +547,7 @@ test('SD-EFFECT-SES-APP-BUG — 재접속 중이면 closed{retryable:false} 하�
   assert.deepEqual(b.closed, [{ code: 1004, name: 'BAD_VERSION', retryable: false }], 'SD-EFFECT-SES-APP-BUG① — 재접속 중 closed{retryable:false} 하나 · CP-CODE-VERSION-MISMATCH②')
   assert.equal(b.c.session.state, 'disconnected')
   await tick(10)
-  assert.equal(FakeWS.made.length, 2, '다시 붙지 않는다 · CP-CODE-VERSION-MISMATCH②')
+  assert.equal(FakeWS.made.length, 2, '다시 붙지 않는다 · CP-CODE-VERSION-MISMATCH② · C-proc-RULE-SES-CONN-BIND-FAIL② permanent 재시도 0')
 })
 
 test('SD-EFFECT-SES-APP-REBUILT — 이어받기 실패 뒤 새 세션이면 rebuilt 하나 · 같은 방 핸들이 rebuilding → rebuilt(다시 입장)', async () => {
@@ -711,7 +711,7 @@ test('SD-API-SESSION-REASON — LEAVE 의 code/name 보관 · LEAVE 없는 끊�
   let ws = await up(r)
   assert.equal(r.c.session.reason, null)
   ws.close(); await tick(5)
-  assert.deepEqual(r.c.session.reason, { code: 0, name: 'TRANSPORT' }, 'SD-API-SESSION-REASON — LEAVE 없는 끊김')
+  assert.deepEqual(r.c.session.reason, { code: 0, name: 'TRANSPORT' }, 'SD-API-SESSION-REASON · C-proc-SES.C.any③ — LEAVE 없는 끊김(사유 없음 보관)')
   await bind(FAIL(5003, 'INTERNAL_ERROR'), false)
   assert.deepEqual(r.c.session.reason, { code: 0, name: 'BIND_FAILED' }, 'SD-API-SESSION-REASON — 접속 실패')
   await r.c.close()
@@ -809,10 +809,17 @@ test('SD-EVENT-CLOSED — retryable 사상: 끝내는 LEAVE 사유 · 클라 버
     const p = r.c.connect()
     await flush(); lastWs().open(); await flush(); lastWs().reply(Op.BIND, BIND_OK); await flush(); await p
     r.c.join('r1').catch(() => undefined); await flush()
+    let mediaClosed = 0
+    const link = fakeLink()
+    ;(link as unknown as { closeAll: () => void }).closeAll = () => { mediaClosed += 1 }
+    r.core.links.set('sfu-x', link)
+    assert.equal(r.c.rooms.size, 1, '양성 대조 — 들고 있는 방이 있다')
     lastWs().close(); await flush()
     const gone = new Promise<void>((res) => r.c.once('closed', () => res()))
     await exhaust(r, gone, (w) => { w.close() })
-    assert.deepEqual(r.closed.map((x) => [x.name, x.retryable]), [['TRANSPORT', true]], 'SD-EVENT-CLOSED — 백오프 소진은 retryable:true')
+    assert.deepEqual(r.closed.map((x) => [x.name, x.retryable]), [['TRANSPORT', true]], 'SD-EVENT-CLOSED · C-proc-SES.C.RESUMING.Backoff_exhaust② — 백오프 소진은 retryable:true')
+    assert.ok(mediaClosed >= 1, 'C-proc-SES.C.RESUMING.Backoff_exhaust① — 소진하면 미디어를 닫는다')
+    assert.equal(r.c.rooms.size, 0, 'C-proc-SES.C.RESUMING.Backoff_exhaust③ — rooms 를 비운다')
     assert.ok(r.labels.includes('SES.C.RESUMING.Backoff_exhaust'))
   } finally { mock.timers.reset() }
 })
@@ -994,4 +1001,87 @@ test('SD-API-SESSION-FINGERPRINT — 세션 지문(통화 번호) = SHA-256(sess
   const surface = JSON.stringify({ events: r.sessions, getters: Object.getOwnPropertyNames(Object.getPrototypeOf(r.c.session)).filter((k) => k !== 'constructor').map((k) => (r.c.session as unknown as Record<string, unknown>)[k]) })
   assert.ok(!surface.includes('"s-1"') && !surface.includes('"s-2"'), 'SD-API-SESSION-FINGERPRINT④ session_id 원값이 공개 표면 어디에도 없다')
   await r.c.close()
+})
+
+test('C-proc-LINK.C.any.hb_res② — 하트비트 응답이 T-req(30초) 안에 없으면 소켓을 끊는다(절단 인식) · 다시 붙으러 간다', async () => {
+  assert.equal(SES.TIMER_MS.TReq, 30000, 'C-proc-LINK.C.any.hb_res② — 기한 30초(위 원장)')
+  const r = rig()
+  assert.equal((r.core.sig as unknown as { opts: { reqTimeoutMs: number } }).opts.reqTimeoutMs, 30000, 'C-proc-LINK.C.any.hb_res② — 신호 층 기한 = 위 원장 T-req')
+  const ws = await up(r, { ...BIND_OK, heartbeat_interval: 20 })
+  ;(r.core.sig as unknown as { opts: { reqTimeoutMs: number } }).opts.reqTimeoutMs = 40
+  for (let i = 0; i < 100 && requests(ws, Op.HEARTBEAT) === 0; i++) await tick(5)
+  assert.ok(requests(ws, Op.HEARTBEAT) >= 1, 'C-proc-LINK.C.any.hb_res① — 하트비트를 보냈다')
+  for (let i = 0; i < 300 && ws.readyState !== 3; i++) await tick(10)
+  assert.equal(ws.readyState, 3, 'C-proc-LINK.C.any.hb_res② — 응답 없는 하트비트가 기한을 넘기면 소켓을 끊는다')
+  assert.notEqual(r.c.session.state, 'active', 'C-proc-LINK.C.any.hb_res② — 절단으로 인식(ACTIVE 가 아니다)')
+  await r.c.close()
+})
+
+test('C-proc-SES.C.CONNECTING.bind_ok③ — 이어받을 것(방 · 발행)이 없으면 BIND 성공 뒤 RESUME 0', async () => {
+  const r = rig()
+  const ws = await up(r)
+  await real()
+  assert.deepEqual([r.c.session.state, requests(ws, Op.RESUME)], ['active', 0], 'C-proc-SES.C.CONNECTING.bind_ok①③ — ACTIVE · 첫 접속은 이어받을 것이 없다 — RESUME 0')
+  ws.close(); await tick(5)
+  const ws2 = await bind(BIND_OK)
+  await real()
+  assert.deepEqual([r.c.session.state, requests(ws2, Op.RESUME)], ['active', 0], 'C-proc-SES.C.CONNECTING.bind_ok③ — 방 없이 끊겼다 다시 붙어도 RESUME 0')
+  await r.c.close()
+})
+
+test('C-proc-SES.C.any.Backoff① — n 회차 대기 = 사다리 칸값(0 · 300 · 1200 · 2700 · 4800 · 7000 …) · 넷째 칸부터 지터 1초 안', async () => {
+  assert.deepEqual(SES.LADDER.waits.slice(0, 6), [0, 300, 1200, 2700, 4800, 7000], 'C-proc-SES.C.any.Backoff① — 표값(위 원장)')
+  const r = rig()
+  const st = r.core as unknown as { ses: SES.St }
+  for (let i = 0; i < SES.LADDER.waits.length + 2; i++) {
+    st.ses = { ...st.ses, tries: i }
+    const want = SES.LADDER.waits[Math.min(i, SES.LADDER.waits.length - 1)]!
+    const span = i >= SES.LADDER.jitterFrom - 1 ? SES.LADDER.jitterMs : 1
+    for (let k = 0; k < 20; k++) {
+      const ms = r.core.clock.ms('Backoff')
+      assert.ok(ms >= want && ms < want + span, `C-proc-SES.C.any.Backoff① — ${i + 1} 회차 대기 ${ms}ms = 칸값 ${want}${span > 1 ? ' + 지터 < 1초' : ''}`)
+    }
+  }
+  await r.c.close()
+})
+
+test('C-proc-RULE-SES-RES-OPEN — 다시 연 소켓은 같은 토큰 + 옛 session_id 로 BIND · BIND 응답 전 RESUME 0 · 죽은 연결이 있어도 RESUME 1', async () => {
+  const r = rig()
+  const ws = await up(r)
+  r.c.join('r1').catch(() => undefined); await real()
+  const link = fakeLink({ assoc: false })
+  r.core.links.set('sfu-x', link)
+  ws.close(); await tick(5)
+  for (let i = 0; i < 300 && (FakeWS.made.length < 2 || lastWs().readyState !== 0); i++) await tick(10)
+  const ws2 = lastWs()
+  ws2.open(); await real()
+  const body = ws2.last(Op.BIND).body as Record<string, unknown>
+  assert.deepEqual([body['token'], body['session_id']], ['tok', 's-1'], 'C-proc-RULE-SES-RES-OPEN① — 같은 토큰 + 옛 session_id 로 BIND 를 다시 보낸다')
+  assert.equal(requests(ws2, Op.RESUME), 0, 'C-proc-RULE-SES-RES-OPEN② — BIND 응답 전 RESUME 0')
+  ws2.reply(Op.BIND, BIND_OK); await real()
+  assert.equal(requests(ws2, Op.RESUME), 1, 'C-proc-RULE-SES-RES-OPEN③ — 죽은 연결이 있어도 이어받을 방이 있으면 RESUME 1')
+  await r.c.close()
+})
+
+test('C-proc-SES.C.any② — 소켓이 끊기면 미디어 축은 LEAVE 사유 표대로: 4008 · 모르는 사유 · 사유 없음은 닫지 않는다 · 1008 · 4006 · 4007 · 2010 은 닫고 DISCONNECTED · 2009 · 5004 는 닫고 CONNECTING(session_id 0)', async () => {
+  const cases: [number | null, boolean, string][] = [[4008, false, 'resuming'], [4999, false, 'resuming'], [null, false, 'resuming'], [1008, true, 'disconnected'], [4006, true, 'disconnected'], [4007, true, 'disconnected'], [2010, true, 'disconnected'], [2009, true, 'connecting'], [5004, true, 'connecting']]
+  for (const [code, closes, state] of cases) {
+    const r = rig()
+    const ws = await up(r)
+    r.c.join('r1').catch(() => undefined); await real()
+    let closed = 0
+    const link = fakeLink()
+    ;(link as unknown as { closeAll: () => void }).closeAll = () => { closed += 1 }
+    r.core.links.set('sfu-x', link)
+    if (code === null) ws.close()
+    else serverLeave(ws, code, `X${code}`)
+    await tick(5)
+    assert.deepEqual([closed > 0, r.c.session.state], [closes, state], `C-proc-SES.C.any①② — 사유 ${code ?? '없음'}: 미디어 ${closes ? '닫음' : '닫지 않음'} · ${state}`)
+    if (state === 'connecting') {
+      for (let i = 0; i < 300 && (FakeWS.made.length < 2 || lastWs().readyState !== 0); i++) await tick(10)
+      lastWs().open(); await real()
+      assert.equal((lastWs().last(Op.BIND).body as Record<string, unknown>)['session_id'], undefined, `C-proc-SES.C.any② — 사유 ${code}: 새 세션(BIND 에 session_id 0)`)
+    }
+    await r.c.close()
+  }
 })

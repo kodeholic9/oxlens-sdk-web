@@ -810,7 +810,7 @@ test('K-sym-IMPL-ROOM-API-1 · K-sym-IMPL-ROOM-API-2 — 10채널 기본 join �
   }
   await drain(r)
   const res = await all
-  assert.deepEqual(res.map((x) => x.status), ids.map((id) => (id === 'ch-3' ? 'rejected' : 'fulfilled')), 'K-sym-IMPL-ROOM-API-2 — 3001 하나는 그 방만 reject · 나머지 아홉은 들어간다')
+  assert.deepEqual(res.map((x) => x.status), ids.map((id) => (id === 'ch-3' ? 'rejected' : 'fulfilled')), 'K-sym-IMPL-ROOM-API-2 · C-proc-ROOM.C.JOINING② — 3001 하나는 그 방만 reject · 나머지 아홉은 들어간다(다른 방 영향 0)')
   assert.ok(ids.every((id) => (joinFrame(r.ws, id).body as { select: boolean }).select === false), '기본 listen = select:false')
   assert.equal(r.c.speakingRoom, null, 'K-sym-IMPL-ROOM-API-1 — 기본 join 열 번 뒤 발언 방 = null(마지막 입장 방이 아니다)')
   assert.equal(r.c.rooms.size, 9)
@@ -830,5 +830,22 @@ test('SDK:RULE-API-ASYNC 재진입 금지 — 이벤트 핸들러 안에서 부�
   const h2 = await enter(r, 'r2')
   void h2.leave()
   assert.equal(r.ws.requests(Op.ROOM_LEAVE).length, 2, 'SDK:RULE-API-ASYNC — 핸들러 밖이면 곧바로')
+  await r.c.close()
+})
+
+test('C-proc-RULE-ROOM-LEAVE-RES③ — 퇴장 실패 3001 · 3002 · 5xxx 도 성공으로 친다 — NONE(closed) · LEAVING 잔류 0 · leave() resolve', async () => {
+  const r = await up()
+  for (const [id, code, name] of [['ra', 3001, 'ROOM_NOT_FOUND'], ['rb', 3002, 'NOT_IN_ROOM'], ['rc', 5003, 'INTERNAL_ERROR']] as const) {
+    const h = await enter(r, id)
+    const core = r.core.rooms.get(id)!
+    const l = h.leave()
+    await tick()
+    assert.deepEqual([h.state, core.st.rs], ['leaving', 'LEAVING'], '전제 — 응답 전 LEAVING')
+    r.ws.answer(leaveFrame(r.ws, id), { code, name, permanent: false }, false)
+    const out = await l.then(() => 'ok', (e: unknown) => e)
+    await tick()
+    assert.deepEqual([h.state, r.c.rooms.has(id), out, core.st.rs], ['closed', false, 'ok', 'NONE'], `C-proc-RULE-ROOM-LEAVE-RES③ — ${code} 도 성공 취급: closed · rooms 에서 빠짐 · leave() resolve · 상태기 NONE(LEAVING 잔류 0)`)
+    assert.equal(r.ws.requests(Op.ROOM_LEAVE).filter((f) => (f.body as { room_id: string }).room_id === id).length, 1, `C-proc-RULE-ROOM-LEAVE-RES③ — ${code} 뒤 다시 보내지 않는다`)
+  }
   await r.c.close()
 })

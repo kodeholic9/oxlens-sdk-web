@@ -95,7 +95,7 @@ test('SD-CATEGORY-BUG — 1xxx 는 재시도 0(permanent 가 거짓으로 와도
   await tick(400)
   const e = await p
   assert.ok(e instanceof OxLensError && e.category === 'bug' && e.code === 1002, 'SD-CATEGORY-BUG — bug 로 reject · CP-CODE-INVALID-PAYLOAD②')
-  assert.equal(r.ws.requests(Op.ROOM_JOIN).length, 1, 'SD-CATEGORY-BUG — 재시도 0 · C-sym-R-ERR-SYMPTOMS-1')
+  assert.equal(r.ws.requests(Op.ROOM_JOIN).length, 1, 'SD-CATEGORY-BUG — 재시도 0 · C-sym-R-ERR-SYMPTOMS-1 · C-proc-RULE-ERR-CLIENT-FAIL-DEFAULT①')
 })
 
 test('SD-CATEGORY-AUTH — 2xxx 는 auth · 재접속 중의 2003 은 tokenRequired 가 먼저 받는다(앱 reject 0 · 새 토큰으로 이어간다)', async () => {
@@ -131,6 +131,24 @@ test('SD-CATEGORY-STATE — 3xxx 는 state(code 그대로) · wire 를 안 탄 �
   assert.equal(r.ws.sent.length, before, 'wire 를 타지 않는다')
 })
 
+test('C-proc-RULE-ERR-CLIENT-FAIL-DEFAULT③ · C-proc-ROOM.C.JOINING① — 입장 실패 3001 · 4001 · 4004 · 4005 는 즉시 앱에 reject · 재시도 0(다른 방 입장은 그대로)', async () => {
+  const r = await rig()
+  for (const [i, code, name] of [[1, 3001, 'ROOM_NOT_FOUND'], [2, 4001, 'ROOM_FULL'], [3, 4004, 'JOIN_LIMIT'], [4, 4005, 'MID_LIMIT']] as const) {
+    const id = `r-${code}`
+    const t0 = Date.now()
+    const p = r.c.join(id).then(() => null, (e: unknown) => e)
+    await tick()
+    r.ws.answer(joinFrame(r.ws, id), FAIL(code, name), false)
+    const e = await p
+    const took = Date.now() - t0
+    assert.ok(e instanceof OxLensError && e.code === code, `C-proc-RULE-ERR-CLIENT-FAIL-DEFAULT③ · C-proc-ROOM.C.JOINING① — ${code} 는 앱에 reject`)
+    assert.ok(took < 200, `C-proc-RULE-ERR-CLIENT-FAIL-DEFAULT③ — ${code} 는 즉시(${took}ms · 백오프 없음)`)
+    await tick(400)
+    assert.equal(r.ws.requests(Op.ROOM_JOIN).filter((f) => (f.body as { room_id: string }).room_id === id).length, 1, `C-proc-ROOM.C.JOINING① — ${code} 재시도 0`)
+    assert.equal(r.ws.requests(Op.ROOM_JOIN).length, i, '양성 대조 — 방마다 입장 하나씩 나갔다')
+  }
+})
+
 test('SD-CATEGORY-LIMIT①② — 4005 는 재시도 0 · 4009 는 앱 reject 0 · retry_after_ms 이상 기다린 뒤 다시 · 횟수 제한 0 · join() pending(취소 = leave())', async () => {
   const r = await rig()
   const p = r.c.join('r1').then(() => null, (e: unknown) => e)
@@ -151,10 +169,10 @@ test('SD-CATEGORY-LIMIT①② — 4005 는 재시도 0 · 4009 는 앱 reject 0 
     const t0 = performance.now()
     for (let k = 0; k < 100 && r.ws.requests(Op.ROOM_JOIN).length === n; k++) await tick(2)
     at.push(performance.now() - t0)
-    assert.equal(r.ws.requests(Op.ROOM_JOIN).length, n + 1, `SD-CATEGORY-LIMIT② — ${i + 1} 번째 4009 뒤 다시 보낸다(횟수 제한 0)`)
+    assert.equal(r.ws.requests(Op.ROOM_JOIN).length, n + 1, `SD-CATEGORY-LIMIT② · C-proc-ROOM.C.JOINING④ — ${i + 1} 번째 4009 뒤 다시 보낸다(횟수 제한 0)`)
   }
-  assert.ok(at.every((ms) => ms >= 28), `SD-CATEGORY-LIMIT② — retry_after_ms(30) 이상 기다린 뒤: ${at.map((x) => x.toFixed(0)).join(',')}`)
-  assert.equal(settled, 'pending', 'SD-CATEGORY-LIMIT② — 앱 reject 0 · join() pending')
+  assert.ok(at.every((ms) => ms >= 28), `SD-CATEGORY-LIMIT② · C-proc-ROOM.C.JOINING④ — retry_after_ms(30) 이상 기다린 뒤: ${at.map((x) => x.toFixed(0)).join(',')}`)
+  assert.equal(settled, 'pending', 'SD-CATEGORY-LIMIT② · C-proc-ROOM.C.JOINING④ — 4009 는 앱 reject 0 · join() pending')
   // 취소 = leave() — 떠 있는 입장 요청의 응답을 기다렸다가 나간다(연:DEV-ROOM-LEAVE-WHILE-JOINING)
   const l = r.c.rooms.get('r2')!.leave()
   await tick()
@@ -162,7 +180,7 @@ test('SD-CATEGORY-LIMIT①② — 4005 는 재시도 0 · 4009 는 앱 reject 0 
   await tick(50)
   await l; await q
   const end = settled as unknown
-  assert.ok(end instanceof OxLensError && end.category === 'closed', 'SD-CATEGORY-LIMIT② — 취소는 leave() — 기다리던 join() 이 closed 로 끝난다')
+  assert.ok(end instanceof OxLensError && end.category === 'closed', 'SD-CATEGORY-LIMIT② · C-proc-ROOM.C.JOINING④ — 취소는 leave() — 기다리던 join() 이 closed 로 끝난다(멈춤)')
   assert.equal(r.c.rooms.has('r2'), false)
 })
 
@@ -182,14 +200,14 @@ test('SD-CATEGORY-SERVER — 5xxx 는 기본 재시도 3회(300 · 1200 · 2700m
       mock.timers.tick(want - 1); await flush()
       assert.equal(r.ws.requests(Op.ROOM_JOIN).length, n, `SD-CATEGORY-SERVER — ${i + 1} 번째 재시도는 ${want}ms 전에 안 나간다`)
       mock.timers.tick(1); await flush()
-      assert.equal(r.ws.requests(Op.ROOM_JOIN).length, n + 1, `SD-CATEGORY-SERVER — ${i + 1} 번째 재시도는 ${want}ms 에 나간다`)
+      assert.equal(r.ws.requests(Op.ROOM_JOIN).length, n + 1, `SD-CATEGORY-SERVER · C-proc-RULE-ERR-CLIENT-FAIL-DEFAULT② — ${i + 1} 번째 재시도는 ${want}ms 에 나간다`)
       assert.equal(settled, false, `SD-CATEGORY-SERVER — ${i + 1} 번째 실패 뒤엔 reject 0(다시 보낸다)`)
     }
     r.ws.answer(joinFrame(r.ws, 'r1'), FAIL(5003, 'INTERNAL_ERROR'), false)
     await flush()
     const e = await p
     assert.equal(r.ws.requests(Op.ROOM_JOIN).length, 4, 'SD-CATEGORY-SERVER — 처음 + 재시도 3 · PL-SDK-RETRY-LADDER')
-    assert.ok(e instanceof OxLensError && e.category === 'server' && e.code === 5003, 'SD-CATEGORY-SERVER — 다 한 뒤 server reject')
+    assert.ok(e instanceof OxLensError && e.category === 'server' && e.code === 5003, 'SD-CATEGORY-SERVER · C-proc-RULE-ERR-CLIENT-FAIL-DEFAULT② — 3회 다 한 뒤 앱에 server reject')
   } finally { mock.timers.reset() }
 })
 
