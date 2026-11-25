@@ -1108,6 +1108,23 @@ test('SD-EVENT-SPEAKER — 화자는 방마다 갈린다 · 슬롯 트랙이 늦
   await r.c.close()
 })
 
+test('C-sym-RULE-FLR-ROOM-KEY-2 — 화자의 슬롯 트랙 고르기는 그 방(room_id) + type:slot 으로만 — 다른 방의 슬롯 · 슬롯처럼 id 를 지은 개인 트랙은 안 들어온다', async () => {
+  const r = await up()
+  const h1 = await enter(r, 'r1')
+  await enter(r, 'r2')
+  const s1: { userId: string | null; trackIds: string[] }[] = []
+  h1.ptt.on('speaker', (x) => s1.push(x))
+  rxSlot(r, '0', 'audio'); rxSlot(r, '1', 'audio'); rxSlot(r, '2', 'audio')
+  await note(r, Op.MLINE_EVENT, { table: { sfu_id: SA.sfu_id, arev: 2, mlines: [row('0', 'ptt-r1-audio', 'audio'), row('1', 'ptt-r2-audio', 'audio', 'r2'), row('2', 'ptt-r1-lookalike', 'audio')] } })
+  await note(r, Op.TRACK_EVENT, { action: 'add', room_id: 'r1', tracks: [slotOf('r1', 'audio'), { type: 'individual', room_id: 'r1', track_id: 'ptt-r1-lookalike', kind: 'audio', user_id: 'u3' }], version: vers(2) })
+  await note(r, Op.TRACK_EVENT, { action: 'add', room_id: 'r2', tracks: [slotOf('r2', 'audio')], version: vers(2) })
+  await drain(r)
+  dcIn(r, C.buildTaken({ speaker: 'u2', seq: 1, room: 'r1' }))
+  await drain(r)
+  assert.deepEqual(s1.at(-1), { userId: 'u2', trackIds: ['ptt-r1-audio'] }, 'C-sym-RULE-FLR-ROOM-KEY-2 — r1 화자의 trackIds 는 r1 의 type:slot 하나뿐(r2 슬롯 · 슬롯 이름의 개인 트랙 0)')
+  await r.c.close()
+})
+
 test('SD-SIGNAL-LINK — link 이벤트 · room.link · health 는 같은 연결 기록(LINK 전이)에서 나온다(어긋남 0)', async () => {
   const r = await up()
   const h1 = await enter(r, 'r1')

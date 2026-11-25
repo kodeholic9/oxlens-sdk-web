@@ -938,10 +938,10 @@ test('SD-EFFECT-LINK-APP-LINK-BLOCKED — 위 효과 app.link_blocked 는 unreac
     assert.equal(x.link.info().cause, null, `SD-EFFECT-LINK-APP-LINK-BLOCKED — ${OPTS.unreachableAfter} 회째 전에는 표시만 미룬다`)
     assert.notEqual(x.r.c.health, 'offline')
     await until(() => spy.n('applyTimeout') === 2, 3000)
-    assert.equal(lastLink(x).cause, 'path_unreachable', `SD-EFFECT-LINK-APP-LINK-BLOCKED · PL-SDK-UNREACHABLE-AFTER — ${OPTS.unreachableAfter} 회째에 link{cause:path_unreachable}`)
+    assert.equal(lastLink(x).cause, 'path_unreachable', `C-proc-RULE-LINK-RECOVERY-UNIT⑧ · SD-EFFECT-LINK-APP-LINK-BLOCKED · PL-SDK-UNREACHABLE-AFTER — ${OPTS.unreachableAfter} 회째에 link{cause:path_unreachable}(앱에 드러냄)`)
     assert.equal(x.r.c.health, 'offline', 'SD-EFFECT-LINK-APP-LINK-BLOCKED · PL-SDK-UNREACHABLE-AFTER — health offline')
     await tick(20)
-    assert.deepEqual([x.r.ws.requests(Op.ROOM_JOIN).length - joins0, FakePC.made.length - pcs0], [0, 0], 'PL-SDK-UNREACHABLE-AFTER — 경로 불가를 드러낸 뒤 재입장 0 · 재구축 0')
+    assert.deepEqual([x.r.ws.requests(Op.ROOM_JOIN).length - joins0, FakePC.made.length - pcs0], [0, 0], 'C-proc-RULE-LINK-RECOVERY-UNIT⑧ · PL-SDK-UNREACHABLE-AFTER — 경로 불가를 드러낸 뒤 재입장 0 · 재구축 0')
     const r0 = restarts(x)
     await until(() => restarts(x) > r0, 3000)
     assert.equal(x.link.state, 'restarting', 'SD-EFFECT-LINK-APP-LINK-BLOCKED · PL-SDK-UNREACHABLE-AFTER — 포기 0(되살리기를 이어 간다)')
@@ -1213,6 +1213,33 @@ test('C-cond-RULE-DOC-COND-INDEX-23① — 두 서버에 방을 둔 채 한 서�
   }
 })
 
+test('C-sym-R-SES-RESUME-SYMPTOMS-3 — 이어받기 뒤 죽은 서버(sfu-a)의 방은 그 서버만 재구축 1 — 살아 있는 서버(sfu-b)의 방 · 연결 변화 0 · 세션 재구축(rebuilt) 0', async () => {
+  const x = await upLink()
+  const sesRebuilt: unknown[] = []
+  x.r.c.on('rebuilt', () => sesRebuilt.push(1))
+  const madeA = FakePC.made.length
+  const p = x.r.c.join('rb'); await tick()
+  x.r.ws.answer(joinFrame(x.r.ws, 'rb'), joinBody(x.r, 'rb', { sc: SB })); await p
+  await stand(FakePC.made.slice(madeA))
+  const pcsB = FakePC.made.slice(madeA)
+  const linkB = x.r.core.links.get('sfu-b')!
+  const joinsOf = (room: string): number => FakeWS.made.reduce((n, w) => n + w.requests(Op.ROOM_JOIN).filter((f) => (f.body as { room_id: string }).room_id === room).length, 0)
+  const restartsB = (): number => FakeWS.made.reduce((n, w) => n + w.requests(Op.ICE_RESTART).filter((f) => (f.body as { sfu_id: string }).sfu_id === 'sfu-b').length, 0)
+  const before = { r1: joinsOf('r1'), rb: joinsOf('rb'), restartsB: restartsB() }
+  x.r.ws.close(); await tick(5)
+  x.pc.sctp!.dtls('closed')
+  const ws = FakeWS.made.at(-1)!
+  ws.open(); await tick()
+  ws.reply(Op.BIND, BIND_OK); await tick(); await tick()
+  const room = (seq: number): unknown => ({ participants: [mem('u1')], me: mem('u1'), tracks: [], version: { epoch: 'e1', seq } })
+  ws.reply(Op.RESUME, { snapshot: { r1: room(9), rb: room(9) }, publications: [], mline_tables: [] })
+  for (let i = 0; i < 15; i++) await tick()
+  assert.equal(x.link.state, 'rebuilding', '판정 불가 — 죽은 sfu-a 가 재구축에 들지 않았다')
+  assert.deepEqual([joinsOf('r1') - before.r1, joinsOf('rb') - before.rb, restartsB() - before.restartsB, linkB.state, pcsB.some((q) => q.closed), sesRebuilt.length], [1, 0, 0, 'up', false, 0],
+    'C-sym-R-SES-RESUME-SYMPTOMS-3 — 죽은 서버의 방 r1 만 ROOM_JOIN 다시 1 · 살아 있는 서버 sfu-b 의 방 rb 입장 0 · ICE_RESTART 0 · 연결 up · PC 닫힘 0 · 세션 재구축 0')
+  await x.r.c.close()
+})
+
 // ══ 누락 시험 웹 SDK 1층 묶음 7 — 신호 op 의 SDK 쪽(ICE_RESTART · LINK_EVENT · MLINE_EVENT · 3010) ══════════════════
 
 test('CP-OP-ICE-RESTART① — 2pc 는 응답의 자격 두 벌(publish · subscribe)을 두 연결에 각각 싣는다', async () => {
@@ -1283,6 +1310,25 @@ test('CP-OP-MLINE-EVENT③ — 구독 SDP 는 배정표만으로: 빈 줄도 다
   const shape = (l: string[]): unknown => [l[0]!.split(' ')[1], l.includes('a=sendonly'), l.includes('a=inactive'), l.some((y) => y.startsWith('a=msid:')), l.some((y) => y.startsWith('a=ssrc:'))]
   assert.deepEqual(shape(empty), shape(full), 'CP-OP-MLINE-EVENT③ — 빈 줄(mid 0)도 채운 줄(mid 1)과 같은 꼴: port · sendonly · inactive 0 · msid · ssrc')
   assert.deepEqual([/a=group:BUNDLE( \S+)* 0( |\r|$)/m.test(sdp), empty.includes('a=rtpmap:98 VP8/90000')], [true, true], 'CP-OP-MLINE-EVENT③ — 빈 줄도 BUNDLE 그대로 · 코덱 줄은 표의 마지막 값(98 VP8)')
+  await x.r.c.close()
+})
+
+test('C-sym-RULE-SUB-RESTING-HAS-PT-1② — 쉬는 트랙으로 줄이 비어도(track_id 없음 · 튜플 · SSRC · stream_id 그대로) 구독 SDP 의 그 m-line 은 직전 확정본과 글자 단위로 같고 inactive 가 아니다', async () => {
+  const x = await upLink({ mlines: [row('0', 't2'), row('1', 't3')], tracks: [tr('t2'), tr('t3')] })
+  await tick(); await tick()
+  const sub = FakePC.made.find((q) => q.remoteDescription?.type === 'offer')!
+  await mline(x, 2, [row('0', 't2'), row('1', 't3')])
+  await tick(); await tick()
+  const sec = (sdp: string, mid: string): string[] => sdp.split('\r\nm=').map((t) => t.split('\r\n')).find((l) => l.includes(`a=mid:${mid}`))!
+  const before = sec(sub.remoteDescription!.sdp!, '0')
+  assert.ok(before.some((y) => y.startsWith('a=ssrc:')), '전제 — 채운 줄에 ssrc 가 있다')
+  const applied0 = sub.remotes.length
+  await mline(x, 3, [{ ...row('0', undefined) }, row('1', 't3')])
+  await tick(20)
+  const after = sec(sub.remoteDescription!.sdp!, '0')
+  assert.equal(sub.remotes.length, applied0, 'C-sym-RULE-SUB-RESTING-HAS-PT-1② — 줄을 비운 표가 와도 구독 SDP 가 직전과 같아 새 원격 SDP 적용(재협상) 0')
+  assert.deepEqual(after.slice(1), before.slice(1), 'C-sym-RULE-SUB-RESTING-HAS-PT-1② — 비운 줄(mid 0)의 m-line 은 직전 확정본과 글자 단위로 같다(m= 첫 줄 제외한 속성 전부 — 튜플 · ssrc · stream_id · 방향)')
+  assert.equal(after.includes('a=inactive'), false, 'C-sym-RULE-SUB-RESTING-HAS-PT-1② — 비운 줄도 inactive 로 쓰지 않는다')
   await x.r.c.close()
 })
 

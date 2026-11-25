@@ -47,7 +47,7 @@ async function sent(p: Participant, trackId: string, gapMs = 2_500): Promise<num
 
 const received = async (p: Participant, pick: (t: TrackStat) => boolean): Promise<number> => (await flowOf(p, pick))?.packets ?? 0
 
-test('DUPLEX-SWITCH-01 전이중 → 반이중이면 누를 때만 흐르고 · 다시 전이중이면 계속 흐른다', { annotation: { type: 'spec', description: 'SD-KNOB-SET-DUPLEX② · S-sym-RULE-FWD-STEPS-1 · C-proc-PUB.C.REGISTERED②' } }, async ({ browser }) => {
+test('DUPLEX-SWITCH-01 전이중 → 반이중이면 누를 때만 흐르고 · 다시 전이중이면 계속 흐른다', { annotation: { type: 'spec', description: 'SD-KNOB-SET-DUPLEX② · S-sym-RULE-FWD-STEPS-1 · C-proc-PUB.C.REGISTERED①②' } }, async ({ browser }) => {
   const ctx = await browser.newContext()
   await ensureRoom(ROOM)
   const a = await S.open(ctx, { userId: S.user('U01') })

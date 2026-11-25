@@ -396,6 +396,25 @@ test('C-sym-R-PUB-PUBLISH-SYMPTOMS-3 — 시뮬캐스트 송신 항목의 ssrc �
   p1.close()
 })
 
+test('CP-OP-PUBLISH-TRACKS② — 발행 신고 항목: video 는 codec 을 싣고 · fmtp 는 kind 무관하게 확정본에 있으면 그대로 싣는다(audio 도)', async () => {
+  FakePC.made.length = 0
+  const p1 = new PeerLink('1pc', null, 'minptime=10;useinbandfec=1', log)
+  await p1.first1pc()
+  assert.equal((await p1.complete1pc({ ...SC, pc_mode: '1pc' })).ok, true)
+  p1.setRows([{ ...ROWS[0]!, mid: '32' }, { ...ROWS[2]!, mid: '33' }])
+  const aud = p1.acquireSlot('audio', false, [], { name: 'opus' }, '')
+  const vid = p1.acquireSlot('video', false, [], { name: 'H264' }, '')
+  assert.equal((await p1.negotiate()).ok, true)
+  const a = p1.sendInfo(aud)
+  const v = p1.sendInfo(vid)
+  assert.ok(a && v, '판정 불가 — 송신 정보를 읽어야 한다')
+  assert.equal(v!.track.codec, 'H264', 'CP-OP-PUBLISH-TRACKS② — video 항목은 codec 을 싣는다')
+  assert.equal(a!.track.codec, 'opus', 'CP-OP-PUBLISH-TRACKS② — audio 항목도 codec 을 싣는다')
+  assert.equal(a!.track.fmtp, 'minptime=10;useinbandfec=1', 'CP-OP-PUBLISH-TRACKS② — fmtp 는 kind 무관 — 확정본에 있으면 audio 항목에도 그대로 실린다')
+  assert.ok(typeof v!.track.fmtp === 'string' && v!.track.fmtp.includes('packetization-mode'), 'CP-OP-PUBLISH-TRACKS② — video 항목에도 확정본 fmtp')
+  p1.close()
+})
+
 test('C-sym-RULE-LINK-SDP-1PC-PROC-2 — 1pc 첫 협상: negotiationneeded 로 시작된 협상 0(듣지 않는다 · 큐 밖 브라우저 offer 0) · 뒤 협상의 발행 절 코덱 = 확정본(answer) 것 — offer 에만 있던 코덱 되살아남 0', async () => {
   FakePC.made.length = 0
   const p1 = new PeerLink('1pc', null, 'minptime=10;useinbandfec=1', log)

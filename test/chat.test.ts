@@ -121,6 +121,7 @@ test('SDK:IMPL-CHAT-API enabled — 처음엔 true · 채팅 op 가 3014 로 오
     r.ws.reply(Op.SPACE_LIST, { code: 3014, name: 'CHAT_DISABLED', permanent: true }, false)
     const e = await p
     assert.ok(e instanceof OxLensError && e.code === 3014, '3014 reject')
+    assert.equal(r.ws.requests(Op.SPACE_LIST).length, 1, 'CP-CODE-CHAT-DISABLED② — 3014 는 재시도 0(요청 하나뿐)')
     assert.equal(r.c.chat.enabled, false, 'SDK:IMPL-CHAT-API — 3014 뒤 enabled false')
     const sent = r.ws.sent.length
     const e2 = await r.c.chat.history('c1').then(() => null, (x: unknown) => x)

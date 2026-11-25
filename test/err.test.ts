@@ -211,6 +211,33 @@ test('SD-CATEGORY-SERVER — 5xxx 는 기본 재시도 3회(300 · 1200 · 2700m
   } finally { mock.timers.reset() }
 })
 
+test('CP-CODE-SFU-UNAVAILABLE② — 5001 은 재시도 3회(300 · 1200 · 2700ms) 뒤에도 안 되면 앱에 server 로 reject(그 사이엔 reject 0)', async () => {
+  const r = await rig()
+  // 재시도 간격은 시계로 잰다 — 실제로 4초를 기다리지 않는다(setTimeout 을 시험이 쥔다 · 1층 시간)
+  const flush = async (): Promise<void> => { for (let k = 0; k < 8; k++) await new Promise<void>((res) => setImmediate(res)) }
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    let settled = false
+    const p = r.c.join('r1').then(() => null, (e: unknown) => e).finally(() => { settled = true })
+    await flush()
+    for (const [i, want] of [300, 1200, 2700].entries()) {
+      const n = r.ws.requests(Op.ROOM_JOIN).length
+      r.ws.answer(joinFrame(r.ws, 'r1'), FAIL(5001, 'SFU_UNAVAILABLE'), false)
+      await flush()
+      mock.timers.tick(want - 1); await flush()
+      assert.equal(r.ws.requests(Op.ROOM_JOIN).length, n, `CP-CODE-SFU-UNAVAILABLE② — ${i + 1} 번째 재시도는 ${want}ms 전에 안 나간다`)
+      mock.timers.tick(1); await flush()
+      assert.equal(r.ws.requests(Op.ROOM_JOIN).length, n + 1, `CP-CODE-SFU-UNAVAILABLE② — ${i + 1} 번째 재시도는 ${want}ms 에 나간다`)
+      assert.equal(settled, false, `CP-CODE-SFU-UNAVAILABLE② — ${i + 1} 번째 실패 뒤엔 reject 0(다시 보낸다)`)
+    }
+    r.ws.answer(joinFrame(r.ws, 'r1'), FAIL(5001, 'SFU_UNAVAILABLE'), false)
+    await flush()
+    const e = await p
+    assert.equal(r.ws.requests(Op.ROOM_JOIN).length, 4, 'CP-CODE-SFU-UNAVAILABLE② — 처음 + 재시도 3')
+    assert.ok(e instanceof OxLensError && e.category === 'server' && e.code === 5001, 'CP-CODE-SFU-UNAVAILABLE② — 3회 다 한 뒤 앱에 server reject(5001)')
+  } finally { mock.timers.reset() }
+})
+
 test('SD-CATEGORY-NEGOTIATION — SDP 적용 실패 · pc_mode 불일치는 NEGOTIATION_<단계>(code 0 · negotiation) · 런타임 폴백 0(모드 그대로 · 다시 붙기 0)', async () => {
   const r = await rig()
   const binds = r.ws.requests(Op.BIND).length

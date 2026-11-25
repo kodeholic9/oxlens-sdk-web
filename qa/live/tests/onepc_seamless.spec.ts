@@ -118,7 +118,7 @@ const grew = (a: TrackStat, b: TrackStat, k: keyof TrackStat): number =>
  * ★이 눈금이 살아 있다는 증거 — 발행자 장치를 죽이면 2초 창에서 은닉이 1,900ms 로 오른다
  * (`resync.spec.ts` 의 `killSource` 와 같은 손잡이). 평시 바닥은 0~6ms 다.
  */
-test('ONEPC-04 재협상 창에 들리는 끊김이 없다 — 폭으로 잰다', { annotation: { type: 'spec', description: 'C-sym-RULE-LINK-SDP-1PC-1② · C-cond-RULE-DOC-COND-INDEX-17' } }, async ({ browser }) => {
+test('ONEPC-04 재협상 창에 들리는 끊김이 없다 — 폭으로 잰다', { annotation: { type: 'spec', description: 'C-sym-RULE-LINK-SDP-1PC-1④ · C-cond-RULE-DOC-COND-INDEX-17' } }, async ({ browser }) => {
   const ctx = await browser.newContext()
   const [ROOM4, ROOM4B] = await pair('width')
   await ensureRoom(ROOM4)

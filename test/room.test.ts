@@ -791,13 +791,13 @@ test('K-sym-RULE-ROOM-PERMISSION-BITS-1①②③ — 비트를 내린 뒤 장치
     t2.roomId = 'r1'; t2.sfuId = 'sfu-a'; t2.st = { ...t2.st, ps: 'SENDING', want: true }
     r.core.media.register(t2)
     dev2.fire('ended'); await tick(5)
-    assert.equal(adds(), base, 'K-sym-RULE-ROOM-PERMISSION-BITS-1① — 장치 복구: 자동 재발행 0')
+    assert.equal(adds(), base, 'K-sym-RULE-ROOM-PERMISSION-BITS-1① · CP-OP-PARTICIPANT-STATE④ — 장치 복구: 자동 재발행 0')
     // 전면 재구축 — 이어받기 실패 뒤 새 세션(pub.reregister_all)
     r.ws.close(); await tick(5)
     const ws2 = FakeWS.made.at(-1)!
     ws2.open(); await tick()
     ws2.reply(Op.BIND, { ...BIND_OK, session_id: 's-2' }); await tick(5)
-    assert.equal(adds(), base, 'K-sym-RULE-ROOM-PERMISSION-BITS-1① — 전면 재구축: 자동 재발행 0(2006 왕복 0)')
+    assert.equal(adds(), base, 'K-sym-RULE-ROOM-PERMISSION-BITS-1① · CP-OP-PARTICIPANT-STATE④ — 전면 재구축: 자동 재발행 0(2006 왕복 0)')
     assert.notEqual(t.state, 'staged', 'K-sym-RULE-ROOM-PERMISSION-BITS-1① — 막힌 비트의 트랙은 다시 싣지 않는다')
     assert.ok(pub.some((x) => x.endsWith('.off|permission')) && !pub.some((x) => x.startsWith('PUB.C.any.reregister|')), `K-sym-RULE-ROOM-PERMISSION-BITS-1① — 재발행 대신 비트가 끈다: ${pub.join(' · ')}`)
     assert.equal(acquired, 0, 'K-sym-RULE-ROOM-PERMISSION-BITS-1① — 장치 복구: 비트가 막는 트랙은 재획득(getUserMedia)도 하지 않는다(SDK:RULE-ROOM-PERMISSION-BITS)')
@@ -918,7 +918,7 @@ test('C-sym-R-ROOM-VERSION-SYMPTOMS-3 — 서버 재기동(epoch 변경) 뒤 통
   const st = JST({ cseq: 50 })
   const nw = ROOM.delta(st, dv(1, 2), false)
   assert.notEqual(nw.label, 'ROOM.C.JOINED.delta_old', '새 epoch 의 seq 1 은 낡은 통지가 아니다')
-  assert.deepEqual([nw.label, nw.seams.map((x) => x.fx)], ['ROOM.C.JOINED.delta_epoch', ['link.epoch_changed']], 'C-sym-R-ROOM-VERSION-SYMPTOMS-3 — 이후 통지 폐기 0 — 그 서버 재구축으로 새 epoch 를 받는다')
+  assert.deepEqual([nw.label, nw.seams.map((x) => x.fx)], ['ROOM.C.JOINED.delta_epoch', ['link.epoch_changed']], 'C-sym-R-ROOM-VERSION-SYMPTOMS-3 S-sym-IMPL-ROOM-VERSION-ISSUE-1③ — 이후 통지 폐기 0 — 그 서버 재구축으로 새 epoch 를 받는다')
 })
 
 test('C-sym-R-ROOM-VERSION-SYMPTOMS-5 — 다시 들어올 때 입장 응답 seq 가 크게 뛰어도 재동기 0 · 카운터는 응답 값으로', () => {
@@ -1044,12 +1044,41 @@ test('C-proc-RULE-TRN-NOTIFY-ACK-STEPS①② — 아는 통지(ROOM_EVENT kick)�
   await r.c.close()
 })
 
+test('C-proc-RULE-TRN-NOTIFY-ACK-STEPS③ — 통지 종류마다 낡은 seq 는 ACK 1 · 반영 0(명단 · 트랙 · 보관 seq 불변) · 새 seq 는 ACK 1 · 반영 1', async () => {
+  const r = await up()
+  const h = await enter(r, 'r1', { seq: 5 })
+  const room = r.core.rooms.get('r1')!
+  await drain(r)
+  const ackOf = async (o: number, body: Record<string, unknown>): Promise<number> => {
+    const n0 = r.ws.sent.length
+    await note(r, o, body)
+    return r.ws.sent.slice(n0).map(decodeFrame).filter((f) => f.kind === 'ok' && f.op === o).length
+  }
+  const state = (): unknown => [h.participants.map((p) => p.userId), [...room.trk.entries.keys()], room.trk.entries.get('t2')?.muted ?? null, room.st.cseq]
+  assert.equal(await ackOf(Op.PARTICIPANT_EVENT, { type: 'joined', room_id: 'r1', user_id: 'u2', select: false, participant_type: 0, version: vers(6) }), 1)
+  assert.equal(await ackOf(Op.TRACK_EVENT, { action: 'add', room_id: 'r1', tracks: [{ type: 'individual', room_id: 'r1', track_id: 't2', kind: 'audio', user_id: 'u2' }], version: vers(7) }), 1)
+  assert.equal(await ackOf(Op.TRACK_STATE, { room_id: 'r1', track_id: 't2', muted: true, version: vers(8) }), 1)
+  const fresh = state()
+  assert.deepEqual(fresh, [['u1', 'u2'], ['t2'], true, 8], '전제 — 새 seq 셋은 반영됐다(명단 · 트랙 · 음소거 · 보관 seq 8)')
+  const stale: [number, Record<string, unknown>][] = [
+    [Op.PARTICIPANT_EVENT, { type: 'joined', room_id: 'r1', user_id: 'u3', select: false, participant_type: 0, version: vers(7) }],
+    [Op.PARTICIPANT_EVENT, { type: 'left', room_id: 'r1', user_id: 'u2', version: vers(3) }],
+    [Op.TRACK_EVENT, { action: 'remove', room_id: 'r1', tracks: [{ type: 'individual', room_id: 'r1', track_id: 't2', kind: 'audio', user_id: 'u2' }], version: vers(8) }],
+    [Op.TRACK_STATE, { room_id: 'r1', track_id: 't2', muted: false, version: vers(5) }],
+  ]
+  for (const [o, body] of stale) {
+    assert.equal(await ackOf(o, body), 1, 'C-proc-RULE-TRN-NOTIFY-ACK-STEPS③ — 낡은 통지도 ACK 는 1(처리 가부와 무관)')
+    assert.deepEqual(state(), fresh, `C-proc-RULE-TRN-NOTIFY-ACK-STEPS③ — 낡은 통지(${o.toString(16)} seq ${(body['version'] as { seq: number }).seq} ≤ 보관 8)는 반영 0`)
+  }
+  await r.c.close()
+})
+
 test('C-sym-R-ROOM-ROOM-EVENT-SYMPTOMS-3 — 한 서버의 방 소속 통지(kick)가 다른 서버 방 목록을 지우지 않는다 · 그 방만 내려간다', async () => {
   const r = await up()
   const h1 = await enter(r, 'r1')
   const hb = await enter(r, 'rb', { sc: SB })
   await note(r, Op.ROOM_EVENT, { type: 'affiliation', room_id: 'r1', affiliation: { sub_rooms: [], pub_room: null }, cause: 'kick' })
-  assert.deepEqual([h1.state, hb.state, [...r.c.rooms.keys()]], ['closed', 'joined', ['rb']], 'C-sym-R-ROOM-ROOM-EVENT-SYMPTOMS-3 — 서버 a 의 방 r1 만 내려가고 서버 b 의 방 rb 는 목록에 남는다(통지의 소속은 그 방의 것)')
+  assert.deepEqual([h1.state, hb.state, [...r.c.rooms.keys()]], ['closed', 'joined', ['rb']], 'C-sym-R-ROOM-ROOM-EVENT-SYMPTOMS-3 · CP-OP-ROOM-EVENT③ — 서버 a 의 방 r1 만 내려가고 서버 b 의 방 rb 는 목록에 남는다(통지의 소속은 그 방의 것)')
   await r.c.close()
 })
 
