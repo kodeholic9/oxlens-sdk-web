@@ -442,6 +442,7 @@ test('SD-ENTRY-LINK-ASSOC-LOST — SCTP closed · DTLS closed/failed 가 각각 
       assert.equal(spy.n('assocLost'), 1, `SD-ENTRY-LINK-ASSOC-LOST — ${hit} 가 ENTRY.assocLost 하나`)
       assert.deepEqual(spy.calls['assocLost']![0], [false])
       assert.equal(x.link.state, 'rebuilding', `C-proc-RULE-LINK-RECOVERY-UNIT③ — 치료 불가 확정(${hit})은 재구축`)
+      assert.equal(x.pc.dcs.length, 1, `C-proc-RULE-FLR-PROC-DC-DOWN④ — SCTP 연관 소멸(${hit})이면 다시 열기를 건너뛰고 재구축(새 DC 0)`)
       await x.r.c.close()
     }
   } finally { spy.restore() }
@@ -493,19 +494,25 @@ test('SD-ENTRY-LINK-REOPENED — 같은 PC 위 새 DC 의 결과가 ENTRY.reopen
   try {
     const x = await upLink()
     spy.reset()
+    const ready0 = readies(x), rs0 = restarts(x)
     x.pc.dcs[0]!.drop(); await tick()
     await until(() => x.pc.dcs.length === 2)
-    x.pc.dcs[1]!.open(); await tick()
+    x.pc.dcs[1]!.open(); await tick(); await tick()
     assert.deepEqual(spy.calls['reopened'], [['ok']], 'SD-ENTRY-LINK-REOPENED — 새 DC open 이면 r = ok')
     assert.equal(x.link.state, 'up')
+    assert.deepEqual([readies(x) - ready0, restarts(x) - rs0], [1, 0], 'C-proc-RULE-FLR-PROC-DC-DOWN③ — 다시 열기 성공 → READY 재동기 하나 · C-proc-RULE-FLR-PROC-DC-DOWN② — ICE 재시작 0')
     await x.r.c.close()
 
     const y = await upLink()
     spy.reset()
+    const joins0 = y.r.ws.requests(Op.ROOM_JOIN).length
     y.pc.dcs[0]!.drop(); await tick()
     await until(() => spy.n('reopened') === 2, 2000)
     assert.deepEqual(spy.calls['reopened'], [['fail'], ['exhausted']], 'SD-ENTRY-LINK-REOPENED — 시한까지 open 이 없으면 fail · tries 번째 실패는 exhausted')
-    assert.equal(y.link.state, 'rebuilding')
+    assert.equal(y.link.state, 'rebuilding', 'C-proc-RULE-FLR-PROC-DC-DOWN④ — 다시 열기 소진 → 그 서버 재구축')
+    await until(() => y.r.ws.requests(Op.ROOM_JOIN).length - joins0 >= 1, 2000)
+    await tick(50)
+    assert.equal(y.r.ws.requests(Op.ROOM_JOIN).length - joins0, 1, 'C-proc-RULE-FLR-PROC-DC-DOWN④ — 재구축은 다시 입장 정확히 1')
     await y.r.c.close()
   } finally { spy.restore() }
 })

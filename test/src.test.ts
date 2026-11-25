@@ -139,6 +139,41 @@ test('SD-KNOB-PUBLISH — sendEncodings 는 addTransceiver 때(낮은 품질부�
   p1.close()
 })
 
+test('C-sym-RULE-LINK-SDP-1PC-1①③⑤ — 1pc 에서 발행 슬롯이 늘면 합성 offer 의 절이 정확히 +1 · 무관한 절은 글자 단위로 그대로 · 슬롯을 비워도 절은 줄지 않고 그 절만 inactive 가 된다', async () => {
+  FakePC.made.length = 0
+  const p1 = new PeerLink('1pc', null, 'minptime=10;useinbandfec=1', log)
+  const pc1 = FakePC.made[0]!
+  const offers: string[] = []
+  const orig = pc1.setRemoteDescription.bind(pc1)
+  pc1.setRemoteDescription = async (d: Desc) => { if (d.type === 'offer') offers.push(d.sdp ?? ''); return orig(d) }
+  await p1.first1pc()
+  assert.equal((await p1.complete1pc({ ...SC, pc_mode: '1pc' })).ok, true)
+  const room = { name: 'H264' }
+  p1.acquireSlot('video', false, [], room, '')
+  assert.equal((await p1.negotiate()).ok, true)
+  const extra = p1.acquireSlot('video', true, LOW_FIRST, room, '')
+  assert.equal((await p1.negotiate()).ok, true)
+  const sections = (sdp: string): string[] => sdp.split(/\r\n(?=m=)/).slice(1).map((x) => x.replace(/\r\n$/, ''))
+  const [a, b] = [sections(offers.at(-2)!), sections(offers.at(-1)!)]
+  assert.ok(a.length >= 2 && offers.length >= 2, '판정 불가 — 슬롯을 늘리기 전 · 후 합성 offer 가 있어야 한다')
+  assert.equal(b.length, a.length + 1, 'C-sym-RULE-LINK-SDP-1PC-1⑤ — 슬롯 증설은 합성 offer 의 발행 절을 정확히 +1')
+  assert.deepEqual(b.slice(0, a.length), a, 'C-sym-RULE-LINK-SDP-1PC-1① — 무관한 절(오디오 · 비디오 · 기존 절)은 직전 확정본과 글자 단위로 같다(mid · PT · extmap · ICE 자격)')
+  assert.match(b[a.length]!, /a=recvonly/, 'C-sym-RULE-LINK-SDP-1PC-1⑤ — 새 절은 발행 절이다(합성 offer 는 서버 쪽 방향 recvonly — 브라우저는 보낸다)')
+  p1.releaseSlot(extra)
+  assert.equal((await p1.negotiate()).ok, true)
+  const c = sections(offers.at(-1)!)
+  assert.equal(c.length, b.length, 'C-sym-RULE-LINK-SDP-1PC-1③ — 슬롯을 비워도(쉬는 자리로 돌림) 절은 줄지 않는다(m-line 제거 0)')
+  assert.deepEqual(c, b, 'C-sym-RULE-LINK-SDP-1PC-1① — 자리만 돌릴 때는 모든 절이 직전 확정본과 글자 단위로 같다')
+  const again = p1.acquireSlot('video', true, LOW_FIRST, room, '')
+  p1.deactivate(again)
+  assert.equal((await p1.negotiate()).ok, true)
+  const d = sections(offers.at(-1)!)
+  assert.equal(d.length, b.length, 'C-sym-RULE-LINK-SDP-1PC-1③ — 서버가 발행을 지워도(deactivate) 절은 줄지 않는다(m-line 제거 0)')
+  assert.deepEqual(d.slice(0, a.length), a, 'C-sym-RULE-LINK-SDP-1PC-1① — 지울 때도 무관한 절은 글자 단위로 같다')
+  assert.match(d[a.length]!, /a=inactive/, 'C-sym-RULE-LINK-SDP-1PC-1③ — 서버가 지운 발행의 절은 inactive 로 비워 둔다')
+  p1.close()
+})
+
 test('SD-KNOB-SET-DUPLEX — setDuplex 의 손잡이는 wire 만(TRACK_SET{duplex} 하나) · 그 호출이 부르는 브라우저 손잡이 0(sender · track 그대로 — 응답 뒤 게이트 · 프로필은 그 표 칸의 몫)', async () => {
   const x = await pubUp()
   const t = await mic(x)

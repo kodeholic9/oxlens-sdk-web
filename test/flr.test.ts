@@ -1457,7 +1457,7 @@ test('C-proc-RULE-FLR-PROC-ANY-STATE — ACK 요구 비트에 ACK · 절차 없�
   // ① A 비트가 선 메시지 — 그 칸이 받는 상태마다 ACK 하나
   for (const [s, m] of [[FLR.initial(), RX.TK('u9')], [preqSt(), RX.G], [preqSt(), RX.D(1)], [queuedSt(), RX.G], [queuedSt(), RX.TK('u9')]] as [FLR.Cl, FLR.Rx][]) {
     const st = FLR.receive(s, m)
-    assert.deepEqual(acksOf(st), [m.t], `C-proc-RULE-FLR-PROC-ANY-STATE① — ${s.cs} 의 ${m.t}(A 비트) → ACK 1${m.t === 'GRANTED' ? ' · CP-MSG-FLOOR-GRANTED② — 클라 ACK(12=1)' : ''}`)
+    assert.deepEqual(acksOf(st), [m.t], `C-proc-RULE-FLR-PROC-ANY-STATE① — ${s.cs} 의 ${m.t}(A 비트) → ACK 1${m.t === 'GRANTED' ? ' · CP-MSG-FLOOR-GRANTED② — 클라 ACK(12=1)' : ''}${m.t === 'TAKEN' ? ' · CP-MSG-FLOOR-TAKEN② — 청취자 ACK(12=2) 하나' : ''}`)
   }
   // ② 절차 없는 칸 — 상태 변화 0
   const perm = FLR.receive(preqSt(), RX.G as FLR.Rx).s

@@ -81,6 +81,26 @@ test('SD-ENTRY-TRK-SNAPSHOT — 입장 · 재동기 응답의 그 방 트랙 전
   } finally { spy.restore(); http.restore() }
 })
 
+test('S-sym-IMPL-ROOM-EMIT-2④ — 갭 없는 TRACK_EVENT · MLINE_EVENT 를 받으면 방 목록을 다시 읽지 않는다(GET /rooms/{id}?tracks=1 0) — 갭이 생겨야 한 번 읽는다', async () => {
+  const http = httpMock(() => ({ status: 200, body: getRoom('r1', 9, [], 'e1', [tr('t2'), tr('t3')]) }))
+  try {
+    const r = await up()
+    await join(r, 'r1', { tracks: [tr('t2')], mlines: [row('0', 't2')], arev: 1 })
+    const h0 = http.calls.length
+    await note(r, Op.TRACK_EVENT, trackEvent('add', [tr('t3')], 2))
+    await note(r, Op.TRACK_EVENT, trackEvent('add', [tr('t3', { active: false })], 3))
+    await note(r, Op.TRACK_EVENT, trackEvent('remove', [tr('t3')], 4))
+    await table(r, 2, [row('0', 't2'), row('1', undefined)])
+    await table(r, 3, [row('0', 't2'), row('1', undefined), row('2', undefined)])
+    await drain(r)
+    assert.equal(http.calls.length - h0, 0, 'S-sym-IMPL-ROOM-EMIT-2④ — 갭 없는 통지(TRACK_EVENT 셋 · MLINE_EVENT 둘) 뒤 방 목록 재읽기 0')
+    await note(r, Op.TRACK_EVENT, trackEvent('add', [tr('t3')], 9))
+    await tick(); await tick()
+    assert.equal(http.calls.length - h0, 1, '양성 대조 — 갭(4 → 9)이 생기면 재읽기가 한 번 난다(위 0 이 공허하지 않다)')
+    await r.c.close()
+  } finally { http.restore() }
+})
+
 test('SD-ENTRY-TRK-TRACK-EVENT — 방 상태기가 받은 트랙 통지의 항목마다 ENTRY.trackEvent 하나 · mine = 내 발행(media 가 그 track_id 를 든다) · 내 것의 remove 는 이음매 pub.revoked', async () => {
   const spy = spyOn(TB.ENTRY)
   try {
