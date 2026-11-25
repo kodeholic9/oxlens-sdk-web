@@ -841,6 +841,21 @@ test('SD-ENTRY-LINK-TABLE-CARRIED — 입장 응답이 실어 온 배정표가 E
   } finally { spy.restore() }
 })
 
+test('C-cond-RULE-DOC-COND-INDEX-20④ — 이미 붙은 서버의 두 번째 입장(1pc)은 새 연결을 버린다 — 연결 수 = 서버 수(후보 연결은 닫히고 기존 연결을 돌려준다)', async () => {
+  const x = await upLink()
+  const { LinkCore: LC } = await import('../src/domain/link/core.js')
+  const have = x.r.core.links.get('sfu-a')!
+  const nLinks = x.r.core.links.size
+  const open0 = FakePC.made.filter((q) => !q.closed).length
+  const fresh = LC.candidate(x.r.core)
+  assert.equal(FakePC.made.filter((q) => !q.closed).length, open0 + 1, '판정 불가 — 후보 연결이 안 생겼다')
+  const sc = { ...(have as unknown as { sc: ServerConfig }).sc, pc_mode: '1pc' } as ServerConfig
+  const got = await LC.adopt(x.r.core, sc, fresh)
+  assert.deepEqual([got === have, x.r.core.links.size, FakePC.made.filter((q) => !q.closed).length], [true, nLinks, open0],
+    'C-cond-RULE-DOC-COND-INDEX-20④ — 이미 붙은 서버면 새(후보) 연결을 닫고 기존 연결을 돌려준다(서버마다 연결 하나)')
+  await x.r.c.close()
+})
+
 // ══ 효과 표 ═════════════════════════════════════════════════════════════
 
 test('SD-EFFECT-LINK-APP-LINK-OK — 위 효과 app.link_ok 는 link{state:up} · 결합 plan() 이 낸다', async () => {

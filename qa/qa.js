@@ -331,6 +331,42 @@ const qa = {
     return out
   },
 
+  /** ★진단용 — 브라우저가 ICE failed 를 알린 것과 같은 입구(link.fact)로 복구 층을 태운다(WS 점검 → ICE_RESTART). 판정하지 않는다. */
+  forceIceFailed() {
+    for (const link of links()) link.fact({ t: 'ice', state: 'failed' })
+    return links().length
+  },
+
+  /**
+   * ★진단용 — 산 연결의 DataChannel 만 닫고(`dc.close()` — 브라우저가 낸 DC 끊김 사실과 같다) `ms` 동안 10ms 마다 발언권 `trusted` 를 훑는다.
+   * 판정하지 않는다 — 관측만 낸다(`sawFalse`: 한 번이라도 false · `final`: 끝의 값 · `ice`: 시작 · 끝의 서버 ufrag 줄).
+   */
+  async dcCutWatch(roomId, ms) {
+    const ufrag = () => (livePc()?.remoteDescription?.sdp ?? '').split('\r\n').find((l) => l.startsWith('a=ice-ufrag:')) ?? ''
+    const u0 = ufrag()
+    for (const link of links()) { try { link.peer?.dc?.close() } catch { /* 닫혔다 */ } }
+    let sawFalse = false
+    const t0 = Date.now()
+    while (Date.now() - t0 < ms) {
+      if (state.client.rooms.get(roomId)?.ptt.state.trusted === false) sawFalse = true
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    return { sawFalse, final: state.client.rooms.get(roomId)?.ptt.state.trusted ?? null, ufragBefore: u0, ufragAfter: ufrag() }
+  },
+
+  /** 연결(전송)마다 ICE · DTLS 상태 — 판정하지 않는다(재료만 낸다). 미디어가 흐르는지는 trackStats 가 말한다. */
+  async transports() {
+    const out = []
+    for (const link of links()) {
+      for (const report of (await link.peer?.stats()) ?? []) {
+        for (const row of report.values()) {
+          if (row.type === 'transport') out.push({ dtlsState: row.dtlsState ?? null, iceState: row.iceState ?? null, selectedCandidatePairId: row.selectedCandidatePairId ?? null })
+        }
+      }
+    }
+    return out
+  },
+
   rooms() {
     return [...state.client.rooms.values()].map((r) => ({
       id: r.id, state: r.state, mode: r.mode, server: r.server,

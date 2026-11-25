@@ -360,12 +360,12 @@ test('SD-ENTRY-SES-DROP — WebSocket close 하나에 ENTRY.drop 하나 · c = �
     ws.close(); await tick(5)
     assert.deepEqual(spy.calls['drop'], [[0, false]], 'SD-ENTRY-SES-DROP — 사유 없음 · 방 없음')
     assert.deepEqual(r.c.session.reason, { code: 0, name: 'TRANSPORT' }, 'SD-ENTRY-SES-DROP — LEAVE 없는 끊김의 사유')
-    assert.equal(r.labels.at(-2), 'SES.C.any.drop')
+    assert.equal(r.labels.at(-2), 'SES.C.any.drop', 'CP-OP-LEAVE⑦ — LEAVE 없는 끊김 + 방 없음 = drop(CONNECTING)')
     ws = await bind({ ...BIND_OK, session_id: 's-2' })
     r.c.join('r1').catch(() => undefined); await real()
     ws.close(); await tick(5)
     assert.deepEqual(spy.calls['drop']![1], [0, true], 'SD-ENTRY-SES-DROP — 들어가는 방이 있으면 carry')
-    assert.equal(r.c.session.state, 'resuming')
+    assert.equal(r.c.session.state, 'resuming', 'CP-OP-LEAVE⑦ — LEAVE 없는 끊김 + 방 있음 = drop_carry(RESUMING)')
     ws = await bind({ ...BIND_OK, session_id: 's-2' })
     ws.reply(Op.RESUME, { snapshot: {}, publications: [], mline_tables: [] }); await real()
     assert.equal(r.c.session.state, 'active')
@@ -1141,6 +1141,28 @@ test('CP-CODE-HEARTBEAT-TIMEOUT — LEAVE{4008} 은 다시 붙을 사유 — 백
   assert.equal((w2.last(Op.BIND).body as Record<string, unknown>)['session_id'], 's-1', '양성 대조 — 같은 세션으로 다시 BIND')
   w2.reply(Op.BIND, BIND_OK); await real()
   assert.deepEqual([requests(w2, Op.RESUME), closes()], [1, 0], 'CP-CODE-HEARTBEAT-TIMEOUT③ — RESUME 로 이어받는다 · 그동안 미디어 닫힘 0')
+  await r.c.close()
+})
+
+test('CP-CODE-FLOW-TIMEOUT② · CP-CODE-FLOW-OVERFLOW② — LEAVE{4006 · 4007} 가 오면 재접속 0(새 소켓 0 · closed{retryable:false} 하나) · 미디어 닫힘', async () => {
+  for (const [code, name] of [[4006, 'FLOW_TIMEOUT'], [4007, 'FLOW_OVERFLOW']] as const) {
+    const { r, ws, closes } = await upHolding()
+    const made = FakeWS.made.length
+    serverLeave(ws, code, name); await tick(5)
+    await tick(160)
+    assert.deepEqual([FakeWS.made.length - made, r.closed, closes()], [0, [{ code, name, retryable: false }], 1],
+      `${code === 4006 ? 'CP-CODE-FLOW-TIMEOUT②' : 'CP-CODE-FLOW-OVERFLOW②'} — LEAVE{${code}} → 재접속 0(새 소켓 0 · closed{retryable:false} 하나) · 미디어 닫힘`)
+    await r.c.close()
+  }
+})
+
+test('CP-CODE-FLOW-OVERFLOW③ — 4007 의 LEAVE 를 못 받고 소켓만 끊기면 사유 없는 끊김 — 같은 세션으로 다시 붙는다(closed 0 · 미디어 유지 · RESUME)', async () => {
+  const { r, ws, closes } = await upHolding()
+  ws.close(); await tick(5)
+  assert.deepEqual([r.closed.length, r.c.session.state, closes()], [0, 'resuming', 0], 'CP-CODE-FLOW-OVERFLOW③ — LEAVE 없는 끊김 → 재접속 갈래(RESUMING · closed 0 · 미디어 유지)')
+  const w2 = (await nextWs(2))!
+  w2.open(); await real()
+  assert.equal((w2.last(Op.BIND).body as Record<string, unknown>)['session_id'], 's-1', 'CP-CODE-FLOW-OVERFLOW③ — 새 소켓이 같은 session_id 로 BIND')
   await r.c.close()
 })
 
