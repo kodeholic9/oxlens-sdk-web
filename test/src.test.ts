@@ -381,6 +381,21 @@ test('C-sym-EX-LINK-SDP-LISTEN-ONLY-3 · C-cond-RULE-DOC-COND-INDEX-17①② —
   p1.close()
 })
 
+test('C-sym-R-PUB-PUBLISH-SYMPTOMS-3 — 시뮬캐스트 송신 항목의 ssrc 는 0(SDP 에 층별 a=ssrc 가 없다 — 채우지 않는다) · 단일 층은 SDP 의 a=ssrc', async () => {
+  FakePC.made.length = 0
+  const p1 = new PeerLink('1pc', null, 'minptime=10;useinbandfec=1', log)
+  await p1.first1pc()
+  assert.equal((await p1.complete1pc({ ...SC, pc_mode: '1pc' })).ok, true)
+  p1.setRows([{ ...ROWS[0]!, mid: '32' }, { ...ROWS[2]!, mid: '33' }])
+  const room = { name: 'H264' }
+  const sim = p1.acquireSlot('video', true, LOW_FIRST, room, '')
+  assert.equal((await p1.negotiate()).ok, true)
+  const one = p1.sendInfo(sim)
+  assert.ok(one, '판정 불가 — 송신 정보를 읽어야 한다')
+  assert.equal(one!.track.ssrc, 0, 'C-sym-R-PUB-PUBLISH-SYMPTOMS-3 — 시뮬캐스트 송신 항목의 ssrc 는 0(시뮬캐스트인데 ssrc≠0 이면 서버 1003)')
+  p1.close()
+})
+
 test('C-sym-RULE-LINK-SDP-1PC-PROC-2 — 1pc 첫 협상: negotiationneeded 로 시작된 협상 0(듣지 않는다 · 큐 밖 브라우저 offer 0) · 뒤 협상의 발행 절 코덱 = 확정본(answer) 것 — offer 에만 있던 코덱 되살아남 0', async () => {
   FakePC.made.length = 0
   const p1 = new PeerLink('1pc', null, 'minptime=10;useinbandfec=1', log)

@@ -1033,7 +1033,7 @@ test('C-proc-SES.C.CONNECTING.bind_ok③ — 이어받을 것(방 · 발행)이 
 })
 
 test('C-proc-SES.C.any.Backoff① — n 회차 대기 = 사다리 칸값(0 · 300 · 1200 · 2700 · 4800 · 7000 …) · 넷째 칸부터 지터 1초 안', async () => {
-  assert.deepEqual(SES.LADDER.waits.slice(0, 6), [0, 300, 1200, 2700, 4800, 7000], 'C-proc-SES.C.any.Backoff① — 표값(위 원장)')
+  assert.deepEqual(SES.LADDER.waits.slice(0, 6), [0, 300, 1200, 2700, 4800, 7000], 'C-proc-SES.C.any.Backoff① · C-cond-RULE-DOC-COND-INDEX-2① — 표값(위 원장 — SDK 기본값 = 연:RULE-SES-BACKOFF-LADDER 표)')
   const r = rig()
   const st = r.core as unknown as { ses: SES.St }
   for (let i = 0; i < SES.LADDER.waits.length + 2; i++) {

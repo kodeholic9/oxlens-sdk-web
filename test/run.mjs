@@ -32,6 +32,8 @@ await build({
   define: {
     __SPEC_VECTORS__: JSON.stringify(vectors),
     __FLOOR_TRACE__: JSON.stringify(resolve(here, 'data', 'floor_trace.json')),
+    __SDK_SRC__: JSON.stringify(resolve(here, '..', 'src')),
+    __LEDGER_IR__: JSON.stringify(process.env.OXLENS_LEDGER_IR ?? resolve(here, '..', '..', '..', 'context', 'spec', 'protocol', 'out', 'ir.json')),
   },
 })
 

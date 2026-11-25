@@ -233,6 +233,34 @@ const qa = {
     return state.client.media.tracks.length
   },
 
+  /** ★진단 — 내 송신 SSRC 들(outbound-rtp · 종류별). 판정하지 않는다. */
+  async localSsrcs() {
+    const out = []
+    for (const t of state.client.media.tracks) {
+      for (const row of (await t.getStats()).values()) {
+        if (row.type === 'outbound-rtp') out.push({ kind: t.kind, ssrc: row.ssrc ?? null, deviceId: t.mediaStreamTrack?.getSettings?.().deviceId ?? null })
+      }
+    }
+    return out
+  },
+
+  /** 앱이 장치를 바꾼다 — SDK 표면 그대로(media.switchDevice). */
+  async switchDevice(kind, deviceId) { await state.client.media.switchDevice(kind, deviceId) },
+
+  /** 앱이 개인 오디오 트랙 볼륨을 바꾼다(RemoteTrack.setVolume) — SDK 표면 그대로. */
+  setRemoteVolume(trackId, v) { state.tracks.get(trackId).track.volume = v },
+
+  /** 내 트랙 인코딩 손잡이(LocalTrack.setEncoding) — SDK 표면 그대로. */
+  async setEncoding(trackId, e) { await state.client.media.tracks.find((x) => x.trackId === trackId).setEncoding(e) },
+
+  /** ★진단 — 내 송신기의 인코딩 파라미터(`getParameters().encodings`). 판정하지 않는다. */
+  senderEncodings(trackId) {
+    const h = state.client.media.tracks.find((x) => x.trackId === trackId)
+    const sender = h?.core?.sender ?? null
+    const p = sender?.getParameters?.()
+    return p ? (p.encodings ?? []).map((x) => ({ rid: x.rid ?? null, maxBitrate: x.maxBitrate ?? null, maxFramerate: x.maxFramerate ?? null, scaleResolutionDownBy: x.scaleResolutionDownBy ?? null, active: x.active ?? null })) : null
+  },
+
   async localTracks() {
     const out = []
     for (const t of state.client.media.tracks) {
@@ -503,9 +531,13 @@ const qa = {
       playing: els.filter((el) => !el.paused && el.srcObject !== null).length,
       muted: els.filter((el) => el.muted).length,
       volumes: els.map((el) => el.volume),
+      sinkIds: els.map((el) => el.sinkId ?? null),
       allowed: state.client ? state.client.media.audio.playbackAllowed : null,
     }
   },
+
+  /** 출력 장치 전환(SDK 표면 그대로 — client.media.audioOutput). */
+  async audioOutput(deviceId) { await state.client.media.audioOutput(deviceId) },
 
   async startAudio() { await state.client.media.startAudio() },
 

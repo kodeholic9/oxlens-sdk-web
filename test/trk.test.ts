@@ -290,6 +290,31 @@ test('SD-ENTRY-TRK-LAYER · SD-ENTRY-TRK-LAYER-RES — setLayer() · attach() �
   } finally { spy.restore(); g.MediaStream = savedMS }
 })
 
+test('C-sym-R-SUB-LAYER-SYMPTOMS-1 · 2 · 3 — SUBSCRIBE_LAYER: paused 는 레이어 값(spatial)에 안 섞인다 · 시뮬캐스트 트랙은 scalability 가 실려 범위 밖 요청 0 · 같은 사람의 다른 트랙이 안 바뀐다(track_id 로 지목)', async () => {
+  const g = globalThis as unknown as { MediaStream?: unknown }
+  const savedMS = g.MediaStream
+  g.MediaStream = class { constructor(readonly tracks: unknown[]) {} }
+  try {
+    const r = await up({ adaptiveStreamSettleMs: 5 })
+    const h = await join(r, 'r1', { tracks: [tr('t2', { scalability: 'L2T1' }), tr('t3', { scalability: 'L2T1' })], mlines: [row('0', 't2'), row('1', 't3')] })
+    const t2 = h.tracks.find((t) => t.id === 't2')!
+    assert.ok(t2 && h.tracks.length === 2, '판정 불가 — 같은 방의 두 트랙')
+    assert.ok((h.tracks[0] as unknown as { scalability?: unknown }) !== undefined)
+    const sent = (): { targets: Record<string, unknown>[] } => r.ws.last(Op.SUBSCRIBE_LAYER).body as { targets: Record<string, unknown>[] }
+    await t2.setLayer({ paused: true })
+    assert.deepEqual(sent().targets, [{ track_id: 't2', paused: true }],
+      'C-sym-R-SUB-LAYER-SYMPTOMS-1 · C-sym-R-SUB-LAYER-SYMPTOMS-3 — 정지는 별도 필드(paused) · spatial 에 섞이지 않는다(최고 화질 폭증 0) · track_id 하나만 지목(같은 사람의 다른 트랙 t3 은 안 실린다)')
+    await t2.setLayer({ spatial: 0 })
+    assert.deepEqual(sent().targets.map((x) => [x['track_id'], x['spatial']]), [['t2', 0]], 'C-sym-R-SUB-LAYER-SYMPTOMS-3 — 레이어 요청도 그 트랙 하나만')
+    const n = r.ws.requests(Op.SUBSCRIBE_LAYER).length
+    await t2.setLayer({ spatial: 9 }).catch(() => undefined)
+    const after = r.ws.requests(Op.SUBSCRIBE_LAYER)
+    const over = after.slice(n).map((f) => (f.body as { targets: Record<string, unknown>[] }).targets[0]!['spatial'] as number)
+    assert.ok(over.every((v) => v <= 1), `C-sym-R-SUB-LAYER-SYMPTOMS-2 — scalability(L2) 범위 밖 spatial 은 보내지 않는다(받은 값 ${JSON.stringify(over)})`)
+    await r.c.close()
+  } finally { g.MediaStream = savedMS }
+})
+
 test('SD-ENTRY-TRK-DROP-ROOM — 방을 떠나면(위 이음매 sub.drop) ENTRY.dropRoom 하나 · 통지 · 앱 조작은 넣지 않는다', async () => {
   const spy = spyOn(UB.ENTRY)
   try {

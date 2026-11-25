@@ -322,6 +322,25 @@ test('SD-ENTRY-ROOM-SNAPSHOT — 재동기 응답 하나에 ENTRY.snapshot 하�
   } finally { spy.restore(); http.restore() }
 })
 
+test('C-sym-R-ROOM-DETAIL-SYMPTOMS-1 · C-sym-R-ROOM-DETAIL-SYMPTOMS-2 — HTTP 재동기 응답은 목록만 고친다 — 응답으로 m-line 을 짓지 않는다(배정표는 입장 응답 · MLINE_EVENT · RESUME 으로만) · mid 없는 트랙 항목도 m-line 0(대기)', async () => {
+  const track = (id: string, withMid: boolean) => ({ type: 'individual', room_id: 'r1', track_id: id, kind: 'audio', user_id: 'u7', ...(withMid ? { mid: '5' } : {}) }) as unknown as import('../src/internal/wire/ws.js').TrackEntry
+  const http = httpMock(() => ({ status: 200, body: getRoom('r1', 4, [mem('u7')], 'e1', [track('t-nomid', false), track('t-mid', true)]) }))
+  try {
+    const r = await up()
+    const h = await enter(r, 'r1', { seq: 1 })
+    await drain(r)
+    const link = r.core.links.get('sfu-a')!
+    const tab0 = [link.table.arev, link.table.mlines.length, link.table.mlines.map((m) => m.track_id).join(',')]
+    await note(r, Op.ROOM_EVENT, { type: 'sync_required', room_id: 'r1', reason: 'x' })
+    await tick(); await tick(); await drain(r)
+    assert.deepEqual(h.participants.map((p) => p.userId), ['u1', 'u7'], '판정 불가 — 재동기 응답이 명단으로 반영됐다')
+    assert.deepEqual([link.table.arev, link.table.mlines.length, link.table.mlines.map((m) => m.track_id).join(',')], tab0,
+      'C-sym-R-ROOM-DETAIL-SYMPTOMS-1 — 재동기 응답이 트랙을 실어 와도 배정표를 안 만든다(차례 · 줄 수 · 줄의 트랙 그대로 — m-line 생성 0)')
+    assert.ok(!link.table.mlines.some((m) => m.track_id === 't-nomid' || m.track_id === 't-mid'), 'C-sym-R-ROOM-DETAIL-SYMPTOMS-2 — 응답의 트랙(mid 없는 것 포함)이 줄이 되지 않는다(대기)')
+    await r.c.close()
+  } finally { http.restore() }
+})
+
 test('SD-ENTRY-ROOM-SUB-ROOMS — 같은 서버 방의 입장 응답이 오면 이 방에 ENTRY.subRooms 하나 · listed = 그 응답의 sub_rooms 에 있다 · 빠졌으면 다시 들어간다', async () => {
   const spy = spyEntry()
   try {

@@ -64,7 +64,7 @@ test('AUDIO-OUT-02 영상만 오는 방에는 오디오 요소를 만들지 않�
   expect(out.count, '★영상에 오디오 요소를 만들면 그것이 곧 유령이다').toBe(await audioTracks(listener))
 })
 
-test('AUDIO-OUT-03 방 볼륨·뮤트가 재생에 실제로 걸린다', { annotation: { type: 'spec', description: 'SDK:IMPL-TRK-RECEIVE' } }, async ({ browser }) => {
+test('AUDIO-OUT-03 방 볼륨·뮤트가 재생에 실제로 걸린다', { annotation: { type: 'spec', description: 'SDK:IMPL-TRK-RECEIVE · SD-API-ROOM-AUDIO' } }, async ({ browser }) => {
   const ctx = await browser.newContext()
   const ROOM = S.room('mix')
   await ensureRoom(ROOM)
@@ -109,4 +109,23 @@ test('AUDIO-OUT-04 트랙이 사라지면 요소도 놓는다', { annotation: { 
     () => listener.call<AudioOut>('audioOut').then((a) => a.count),
     { message: '★요소가 쌓이면 탭이 무거워지고 소리가 겹친다', timeout: 15_000 },
   ).toBeLessThan(before)
+})
+
+test('AUDIO-OUT-05 출력 장치를 id 로 바꾸면 모든 재생 요소가 그 장치로 가고 · null 이면 기본으로 돌아온다', { annotation: { type: 'spec', description: 'SD-API-MEDIA-AUDIO-OUTPUT' } }, async ({ browser }) => {
+  const ctx = await browser.newContext()
+  const ROOM = S.room('sink')
+  await ensureRoom(ROOM)
+  const listener = await S.open(ctx, { userId: S.user('U09') })
+  await listener.call('join', ROOM, 'talk')
+  const talker = await S.open(ctx, { userId: S.user('U10') })
+  await talker.call('join', ROOM, 'talk')
+  await talker.call('enableMic')
+  await expect.poll(() => listener.call<AudioOut>('audioOut').then((a) => a.count), { message: '재생 요소가 있다' }).toBeGreaterThan(0)
+
+  const outs = (await listener.call<{ deviceId: string; kind: string }[]>('devices', 'audiooutput')).filter((d) => d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications')
+  expect(outs.length, '판정 불가 — 바꿀 출력 장치가 있어야 한다').toBeGreaterThan(0)
+  await listener.call('audioOutput', outs[0]!.deviceId)
+  await expect.poll(() => listener.call<{ sinkIds: (string | null)[] }>('audioOut').then((a) => a.sinkIds.every((x) => x === outs[0]!.deviceId)), { message: 'SD-API-MEDIA-AUDIO-OUTPUT — id 로 바꾸면 모든 재생 요소(sinkId)가 그 장치다' }).toBe(true)
+  await listener.call('audioOutput', null)
+  await expect.poll(() => listener.call<{ sinkIds: (string | null)[] }>('audioOut').then((a) => a.sinkIds.every((x) => x === '' || x === null)), { message: 'SD-API-MEDIA-AUDIO-OUTPUT — null 이면 기본 장치로(sinkId 비움)' }).toBe(true)
 })
