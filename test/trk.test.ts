@@ -473,6 +473,49 @@ test('SD-API-REMOTE-TRACK — type 은 트랙 층 type 그대로(파싱 0 · use
   await r.c.close()
 })
 
+test('SD-API-REMOTE-TRACK-ATTACH — audio 장착은 bug · video 만 장착(adaptiveStream 이 보이면 200 · 안 보이면 정지) · 복귀로 mediaStreamTrack 이 바뀌면 장착한 요소에 새 트랙 한 번(옛 트랙 방치 0)', async () => {
+  const o = observers()
+  try {
+    const r = await up({ adaptiveStreamSettleMs: 5 })
+    const h = await join(r, 'r1', { tracks: [tr('t2', { scalability: 'L2T1' }), tr('t3', { kind: 'audio' })], mlines: [row('0', 't2'), row('1', 't3', 'audio')] })
+    const v = h.tracks.find((t) => t.id === 't2')!
+    const au = h.tracks.find((t) => t.id === 't3')!
+    const log: unknown[] = []
+    let cur: unknown = null
+    const el = { autoplay: false, playsInline: false, muted: false, clientWidth: 960, clientHeight: 540, play: async () => undefined } as unknown as HTMLVideoElement
+    Object.defineProperty(el, 'srcObject', { get: () => cur, set: (x: unknown) => { cur = x; log.push(x) } })
+    const aEl = { srcObject: null, play: async () => undefined } as unknown as HTMLAudioElement
+    assert.throws(() => au.attach(aEl), (e: unknown) => e instanceof OxLensError && e.category === 'bug', 'SD-API-REMOTE-TRACK-ATTACH — audio 트랙 attach() 는 bug(SDK 가 재생한다)')
+    assert.equal(aEl.srcObject, null, 'SD-API-REMOTE-TRACK-ATTACH — audio 는 요소에 아무것도 얹지 않는다')
+
+    v.attach(el)
+    await tick(20)
+    const first = (cur as { tracks: unknown[] }).tracks[0]
+    assert.ok(first === v.mediaStreamTrack && log.length === 1, 'SD-API-REMOTE-TRACK-ATTACH — video 장착은 요소에 그 트랙을 한 번 얹는다')
+    const last = (): { paused?: boolean; priority?: number; spatial?: number } => ((r.ws.last(Op.SUBSCRIBE_LAYER).body as { targets: { paused?: boolean; priority?: number; spatial?: number }[] }).targets[0]!)
+    assert.deepEqual([last().paused, last().priority, last().spatial], [false, 200, 1], 'SD-API-REMOTE-TRACK-ATTACH — adaptiveStream: 보이는 큰 타일은 정지 해제 · priority 200 · 가장 높은 공간 단')
+    o.visible(el, false)
+    await tick(20)
+    assert.deepEqual([last().paused, last().priority], [true, 1], 'SD-API-REMOTE-TRACK-ATTACH — adaptiveStream: 안 보이면 정지 · priority 1')
+    o.visible(el, true)
+    await tick(20)
+
+    const n0 = log.length
+    await note(r, Op.TRACK_EVENT, trackEvent('add', [tr('t2', { scalability: 'L2T1', active: false })], 2))
+    await table(r, 2, [row('0', undefined), row('1', 't3', 'audio')])
+    await drain(r)
+    const fresh = rx(r, '3')
+    await note(r, Op.TRACK_EVENT, trackEvent('add', [tr('t2', { scalability: 'L2T1' })], 3))
+    await table(r, 3, [row('0', undefined), row('1', 't3', 'audio'), row('3', 't2')])
+    await drain(r)
+    assert.ok(v.mediaStreamTrack === (fresh as unknown as MediaStreamTrack) && v.mediaStreamTrack !== first, '판정 불가 — 복귀로 트랜시버가 바뀌어 새 트랙이 되어야 한다')
+    assert.equal(log.length - n0, 1, 'SD-API-REMOTE-TRACK-ATTACH — 복귀로 mediaStreamTrack 이 바뀌면 장착한 요소의 srcObject 를 정확히 한 번 다시 얹는다')
+    assert.ok((cur as { tracks: unknown[] }).tracks[0] === (fresh as unknown as MediaStreamTrack), 'SD-API-REMOTE-TRACK-ATTACH — 요소가 가리키는 것은 새 트랙(옛 트랙 방치 0 · 화면 검음 0)')
+    v.detach(el)
+    await r.c.close()
+  } finally { o.restore() }
+})
+
 test('SD-API-REMOTE-TRACK-ON-ENDED①②③④ — remove 는 ended · 항목 교체는 같은 핸들 active(새 핸들 0 · mid 가 바뀌면 트랙 교체) · TRACK_STATE 는 muted · receiving 은 로컬 첫 프레임에서만', async () => {
   const r = await up()
   const h = await join(r, 'r1', { tracks: [tr('t2'), tr('t3', { kind: 'audio' })], mlines: [row('0', 't2'), row('1', 't3', 'audio')] })

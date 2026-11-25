@@ -7,6 +7,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import * as ROOM from '../src/domain/gen/room_client.js'
+import * as LINK from '../src/domain/gen/link_client.js'
 
 declare const __SDK_SRC__: string
 declare const __LEDGER_IR__: string
@@ -65,4 +66,75 @@ test('C-cond-COND-ROOM-BUDGET-1② — SDK 가 가진 m-line 예산 상수(생�
   assert.ok(mine.length >= 9, 'C-cond-COND-ROOM-BUDGET-1② — 판정 불가 · COUNTS 가 비었다')
   for (const [k, v] of mine) assert.equal(String(v), cnt[`ROOM.${k}`], `C-cond-COND-ROOM-BUDGET-1② — SDK ROOM.${k} = 원장 값`)
   for (const k of Object.keys(cnt).filter((x) => x.startsWith('ROOM.'))) assert.ok(k.slice(5) in ROOM.COUNTS, `C-cond-COND-ROOM-BUDGET-1② — 원장 ${k} 가 SDK 상수에 있다`)
+})
+
+type IrAct = { k: 'set'; set: { f: string; v: string }[] } | { k: 'fx'; fx: string; to?: { k: string } } | { k: 'out'; ws: { op: string; part: string } } | { k: 'noop' }
+interface IrCase { when?: string; label: string; act: IrAct[] }
+interface IrProc { name: string; side: string; params: string[]; enabled?: string; cases: IrCase[] }
+
+test('C-proc-RULE-LINK-RECOVERY-UNIT⑨ — 전이표 전 칸 순회: 원천(IR) 의 LINK 클라 상태기를 그대로 해석한 기대(칸마다 다음 상태 · 보낼 것 · 효과 · 이음매 · 라벨 · 표 밖은 null)와 생성 상태기가 모든 칸에서 같다', () => {
+  const ir = JSON.parse(readFileSync(__LEDGER_IR__, 'utf8')) as { axes: { LINK: { proc: IrProc[] } } }
+  const procs = ir.axes.LINK.proc.filter((p) => p.side === 'client')
+  assert.ok(procs.length >= 23, `C-proc-RULE-LINK-RECOVERY-UNIT⑨ — 판정 불가 · 원천의 LINK 클라 절차가 ${procs.length} 개뿐이다`)
+  const ev = (expr: string, scope: Record<string, unknown>): unknown => new Function(...Object.keys(scope), `return (${expr})`)(...Object.values(scope))
+  const other = { A: 7, B: 8, Sa: 9, Sb: 10 }
+  const states: LINK.St[] = []
+  for (const ls of ['OK', 'WAIT', 'CHECK', 'RESTART', 'APPLY', 'REOPEN', 'REBUILD', 'NONE'] as const)
+    for (const ice of ['OK', 'DISC', 'FAILED'] as const)
+      for (const assoc of [true, false]) for (const dc of [true, false]) for (const nego of [true, false]) for (const dirty of [true, false]) for (const everUp of [true, false])
+        for (const req of [0, 5]) for (const arev of [0, 3])
+          states.push({ ...LINK.initial(), ls, ice, assoc, dc, nego, dirty, everUp, req, arev, pgen: req === 0 ? 0 : 2, gen: 1, rows: 2 })
+  const grid = (name: string, s: LINK.St): Record<string, unknown>[] => {
+    const bools = [false, true]
+    switch (name) {
+      case 'CIceDisc': case 'CAssocLost': case 'CDcClosed': return bools.map((leaving) => ({ leaving }))
+      case 'CWaitOver': return bools.flatMap((failed) => bools.map((leaving) => ({ failed, leaving })))
+      case 'CLinkEvent': return [{ m: { ufrag: s.gen } }, { m: { ufrag: s.gen + 7 } }]
+      case 'CHbRes': return [{ m: {} }]
+      case 'CRestartRes': return [0, 3010, 5002].flatMap((code) => ['res', 'fail'].flatMap((part) => [s.req, s.req + 1].map((pid) => ({ m: { code, part, pid, publish: { ufrag: 9 } } }))))
+      case 'CReopened': return ['ok', 'fail', 'exhausted'].map((r) => ({ r }))
+      case 'CRebuilt': return bools.map((stood) => ({ g: 4, stood }))
+      case 'CServerIce': return bools.map((fresh) => ({ fresh, g: 4 }))
+      case 'CRoomLeft': return bools.map((last) => ({ last }))
+      case 'CNegoRes': return bools.map((ok) => ({ ok }))
+      case 'CMlineEvent': return [s.arev, s.arev + 1].flatMap((arev) => [s.mid, other].flatMap((mid) => [s.rows, s.rows + 1].map((rows) => ({ m: { table: { arev, mid, rows } } }))))
+      case 'CTableCarried': return [s.arev, s.arev + 1].flatMap((tArev) => [s.mid, other].flatMap((tMid) => [s.rows, s.rows + 1].map((tRows) => ({ tArev, tMid, tRows }))))
+      default: return [{}]
+    }
+  }
+  const labels = new Set(procs.flatMap((p) => p.cases.map((c) => c.label)))
+  const hit = new Set<string>()
+  let cells = 0, nullCells = 0
+  const bad: string[] = []
+  for (const p of procs) {
+    const fn = (LINK as unknown as Record<string, (s: LINK.St, ...a: unknown[]) => LINK.Step | null>)[p.name.slice(1, 2).toLowerCase() + p.name.slice(2)]
+    assert.equal(typeof fn, 'function', `C-proc-RULE-LINK-RECOVERY-UNIT⑨ — 생성 상태기에 ${p.name} 의 함수가 있다`)
+    const names = p.params.filter((x) => x !== 'k')
+    for (const s of states) for (const args of grid(p.name, s)) {
+      const scope = { ...s, ...args } as Record<string, unknown>
+      const got = fn!(s, ...names.map((n) => args[n]))
+      cells++
+      if (p.enabled && !ev(p.enabled, scope)) {
+        nullCells++
+        if (got !== null) bad.push(`${p.name} ${s.ls}/${s.ice}: 표 밖인데 칸이 있다(${got.label})`)
+        continue
+      }
+      const c = p.cases.find((x) => x.when === undefined || ev(x.when, scope))!
+      hit.add(c.label)
+      const next: Record<string, unknown> = { ...s }
+      const out: unknown[] = [], fx: string[] = [], seams: { fx: string; at: string }[] = []
+      for (const a of c.act) {
+        if (a.k === 'set') for (const e of a.set) next[e.f] = ev(e.v, scope)
+        else if (a.k === 'out') out.push({ ws: a.ws.op, part: a.ws.part })
+        else if (a.k === 'fx') { if (a.to) seams.push({ fx: a.fx, at: a.to.k }); else fx.push(a.fx) }
+      }
+      const want = JSON.stringify({ s: next, label: c.label, out, fx, seams })
+      const have = got === null ? 'null' : JSON.stringify({ s: got.s, label: got.label, out: got.out, fx: got.fx, seams: got.seams.map((x) => ({ fx: x.fx, at: x.at })) })
+      if (want !== have) bad.push(`${p.name} ${s.ls}/${s.ice} ${JSON.stringify(args).slice(0, 60)}: 기대 ${c.label} ≠ ${got?.label ?? 'null'}`)
+      if (got && got.start.length) bad.push(`${p.name}: 타이머 시작이 있다 ${got.start.join(',')}`)
+    }
+  }
+  assert.deepEqual(bad.slice(0, 5), [], `C-proc-RULE-LINK-RECOVERY-UNIT⑨ — 어긋난 칸 ${bad.length} 개(앞 5)`)
+  assert.deepEqual([...labels].filter((l) => !hit.has(l)), [], 'C-proc-RULE-LINK-RECOVERY-UNIT⑨ — 원천의 모든 칸(라벨)이 격자에서 한 번 이상 밟혔다(순회 빠짐 0)')
+  assert.ok(cells > 10000 && nullCells > 0, `C-proc-RULE-LINK-RECOVERY-UNIT⑨ — 격자가 비지 않았다(칸 ${cells} · 표 밖 ${nullCells})`)
 })

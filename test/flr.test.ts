@@ -885,6 +885,25 @@ test("SD-ENTRY-FLR-DOWN · SD-SIGNAL-SESSION-RECOVERING — 서버 재구축이�
   await r.c.close()
 }))
 
+test("C-proc-RULE-SES-REBUILD③ — 세션 전면 재구축(다른 session_id)이면 발언권을 쥔 방은 no_permission · lastEnd:'rebuilt'(방마다 입구 down 하나씩) — 서버 재구축 없이", () => spying(async (spy) => {
+  const r = await up()
+  const h1 = await enter(r, 'r1', { mode: 'talk', pub: 'r1' })
+  await enter(r, 'r3', { sc: SB })
+  wire(r); linkUp(r); linkUp(r, SB); halfReady(r)
+  await pressRoom(r, 'r1')
+  dcIn(r, C.buildGranted({ priority: 0, duration: 30, room: 'r1' }))
+  assert.deepEqual([h1.ptt.state.phase, spy.n('down')], ['has_permission', 0], '판정 불가 — 발언권을 쥔 채 재구축 전이어야 한다')
+  r.ws.close()
+  for (let i = 0; i < 300 && FakeWS.made.length < 2; i++) await tick(10)
+  const ws2 = FakeWS.made.at(-1)!
+  ws2.open(); await tick()
+  ws2.reply(Op.BIND, { ...BIND_OK, session_id: 's-2' })
+  await tick()
+  assert.equal(spy.n('down'), 2, 'C-proc-RULE-SES-REBUILD③ — 세션 재구축이면 방 전부에 입구 down 하나씩(다른 서버 방 r3 포함)')
+  assert.deepEqual([h1.ptt.state.phase, h1.ptt.state.lastEnd], ['no_permission', 'rebuilt'], "C-proc-RULE-SES-REBUILD③ — 쥐고 있던 발언권은 no_permission · lastEnd:'rebuilt'")
+  await r.c.close()
+}))
+
 // ── 받침 ②-발행 — 진짜 반이중 마이크(발행 상태기 · 게이트) ─────────────────────────────────
 
 /** 마지막 PUBLISH_TRACKS add 에 응답한다 — 그 mid 에 track_id */

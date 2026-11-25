@@ -402,7 +402,7 @@ test('SD-ENTRY-LINK-APPLY-TIMEOUT — 새 자격 적용 뒤 iceRestartTimeoutMs 
     assert.equal(spy.n('applyTimeout'), 0, 'SD-ENTRY-LINK-APPLY-TIMEOUT — 시한 전 0')
     await until(() => spy.n('applyTimeout') === 1)
     assert.equal(spy.steps['applyTimeout']![0] !== null, true, 'SD-ENTRY-LINK-APPLY-TIMEOUT — 시한 만료가 ENTRY.applyTimeout 하나(위가 받았다) · PL-SDK-ICE-RESTART-TIMEOUT-MS')
-    assert.equal(x.link.state, 'restarting', 'PL-SDK-ICE-RESTART-TIMEOUT-MS — 같은 칸 재시도 · rebuilding 0')
+    assert.equal(x.link.state, 'restarting', 'C-proc-RULE-LINK-RECOVERY-UNIT③ · PL-SDK-ICE-RESTART-TIMEOUT-MS — 적용 뒤 미연결은 같은 칸 재시도 · rebuilding 0')
     await until(() => heartbeats(x) > hb0)
     await x.r.c.close()
   } finally { spy.restore() }
@@ -441,10 +441,36 @@ test('SD-ENTRY-LINK-ASSOC-LOST — SCTP closed · DTLS closed/failed 가 각각 
       await tick()
       assert.equal(spy.n('assocLost'), 1, `SD-ENTRY-LINK-ASSOC-LOST — ${hit} 가 ENTRY.assocLost 하나`)
       assert.deepEqual(spy.calls['assocLost']![0], [false])
-      assert.equal(x.link.state, 'rebuilding')
+      assert.equal(x.link.state, 'rebuilding', `C-proc-RULE-LINK-RECOVERY-UNIT③ — 치료 불가 확정(${hit})은 재구축`)
       await x.r.c.close()
     }
   } finally { spy.restore() }
+})
+
+test('C-proc-RULE-LINK-RECOVERY-UNIT⑥ 의 클라 쪽 — 재구축 없이 되살아나면 그 서버의 방마다 READY 정확히 1(다른 방 몫 0 · 되풀이 0) · 새 PeerConnection 0', async () => {
+  const x = await upLink()
+  const p = x.r.c.join('r2'); await tick()
+  x.r.ws.answer(joinFrame(x.r.ws, 'r2'), joinBody(x.r, 'r2')); await p
+  await tick(); await tick()
+  assert.deepEqual([...x.r.core.roomsOn('sfu-a')].map((r) => r.id).sort(), ['r1', 'r2'], '판정 불가 — 같은 서버에 방 둘이 있어야 「방마다」 를 말할 수 있다')
+  const byRoom = (from: number): Record<string, number> => {
+    const o: Record<string, number> = {}
+    for (const f of x.r.ws.requests(Op.READY).slice(from)) { const id = (f.body as { room_id: string }).room_id; o[id] = (o[id] ?? 0) + 1 }
+    return o
+  }
+  const pcs0 = FakePC.made.length
+  await toRestart(x)
+  await answerRestart(x)
+  const ready0 = readies(x)
+  x.pc.ice('connected'); await tick(); await tick()
+  assert.equal(x.link.state, 'up', '판정 불가 — 되살아나야 한다')
+  assert.deepEqual(byRoom(ready0), { r1: 1, r2: 1 }, 'C-proc-RULE-LINK-RECOVERY-UNIT⑥ — 되살아난 서버의 방마다 READY 하나(다른 방 몫 0)')
+  const readyKeys = x.r.ws.requests(Op.READY).flatMap((f) => Object.keys(f.body as object))
+  assert.ok(readyKeys.length >= 4, '판정 불가 — READY 요청이 방마다 있어야 한다')
+  assert.deepEqual(readyKeys.filter((k) => !['room_id', 'join_id', 'arev'].includes(k)), [], 'C-cond-RULE-DOC-COND-INDEX-20③ — READY 본문은 room_id · join_id · arev 뿐: transport 칸 0')
+  await tick(OPTS.iceRestartTimeoutMs + 100)
+  assert.deepEqual([byRoom(ready0), FakePC.made.length - pcs0], [{ r1: 1, r2: 1 }, 0], 'C-proc-RULE-LINK-RECOVERY-UNIT⑥ — 기다려도 READY 되풀이(재전송) 0 · 재구축 0(새 PeerConnection 0)')
+  await x.r.c.close()
 })
 
 test('SD-ENTRY-LINK-DC-CLOSED — DC closed · SCTP connected 면 ENTRY.dcClosed 하나 · iceDisc 0', async () => {
@@ -741,7 +767,7 @@ test('SD-ENTRY-LINK-PUB-LOST — 이어받기 응답에 내 발행이 없으면(
     t.sfuId = 'sfu-a'
     t.resumeCheck(false, false)
     assert.equal(spy.n('pubLost'), 1, 'SD-ENTRY-LINK-PUB-LOST — 발행 상태기의 resume_unlisted 이음매가 그 서버 ENTRY.pubLost 하나')
-    assert.equal(x.link.state, 'rebuilding')
+    assert.equal(x.link.state, 'rebuilding', 'C-proc-RULE-LINK-RECOVERY-UNIT③ — RESUME 가 내 발행을 모르면(치료 불가 확정) 재구축')
     await x.r.c.close()
   } finally { spy.restore() }
 })
@@ -998,7 +1024,7 @@ test('PL-SDK-DC-REOPEN — 기본 3회 · 1,000ms · DC 가 끊기면 곧바로 
   assert.equal(y.room.ptt.state.trusted, false, 'PL-SDK-DC-REOPEN — DC 가 끊긴 순간 trusted=false')
   await until(() => y.link.state === 'rebuilding', 2000)
   const took = performance.now() - t0
-  assert.deepEqual([y.pc.dcs.length - 1, took >= tries * intervalMs - 2], [tries, true], `PL-SDK-DC-REOPEN — 다시 열기 tries 번 다 실패한 뒤(${took.toFixed(0)}ms ≥ ${tries} × ${intervalMs}) 그 서버 rebuilding`)
+  assert.deepEqual([y.pc.dcs.length - 1, took >= tries * intervalMs - 2], [tries, true], `C-proc-RULE-LINK-RECOVERY-UNIT③ · PL-SDK-DC-REOPEN — 다시 열기 tries(소진) 번 다 실패한 뒤(${took.toFixed(0)}ms ≥ ${tries} × ${intervalMs}) 그 서버 rebuilding`)
   await y.r.c.close()
 })
 
@@ -1293,7 +1319,7 @@ test('CP-CODE-PEER-NOT-FOUND② — ICE_RESTART 가 3010 이면 그 서버만 �
   await answerRestart(x, { code: 3010, name: 'PEER_NOT_FOUND', permanent: false }, false)
   for (let i = 0; i < 300 && joins('r1') < 2; i++) await tick(5)
   await tick(30)
-  assert.deepEqual([x.link.state, joins('r1')], ['rebuilding', 2], 'CP-CODE-PEER-NOT-FOUND② — 3010 → 그 서버(sfu-a) 재구축 1(r1 다시 입장)')
+  assert.deepEqual([x.link.state, joins('r1')], ['rebuilding', 2], 'C-proc-RULE-LINK-RECOVERY-UNIT③ · CP-CODE-PEER-NOT-FOUND② — 3010(3xxx 치료 불가) → 그 서버(sfu-a) 재구축 1(r1 다시 입장)')
   assert.deepEqual([[linkB.state, rb.state, joins('rb')], pcsB.some((q) => q.closed)], [before, false], 'CP-CODE-PEER-NOT-FOUND② — 다른 서버(sfu-b) 연결 up · 방 joined · 다시 입장 0 · PC 닫힘 0')
   await x.r.c.close()
 })
@@ -1384,7 +1410,7 @@ test('PL-SDK-ICE-RESTART-BACKOFF-MS — 기본은 세션 사다리 칸값(10 칸
   const gaps = await failGaps(x, 7)
   const tail = gaps.slice(-4)
   assert.ok(tail.every((ms) => ms >= 120 && ms < 120 + 90), `PL-SDK-ICE-RESTART-BACKOFF-MS — 칸을 다 쓴 뒤 간격은 끝 칸(120)을 되풀이: ${JSON.stringify(gaps)}`)
-  assert.deepEqual([x.link.state, x.r.ws.requests(Op.ROOM_JOIN).length], ['restarting', 1], 'PL-SDK-ICE-RESTART-BACKOFF-MS — 재시작 8 번 실패에도 재구축 승격 0(다시 입장 0)')
+  assert.deepEqual([x.link.state, x.r.ws.requests(Op.ROOM_JOIN).length], ['restarting', 1], 'C-proc-RULE-LINK-RECOVERY-UNIT③ · PL-SDK-ICE-RESTART-BACKOFF-MS — 재시작 8 번 실패에도 재구축 승격 0(시한 · 횟수로 올라가지 않는다 · 다시 입장 0)')
   await x.r.c.close()
 })
 
@@ -1431,6 +1457,26 @@ test('PL-SDK-WS-PROBE-TIMEOUT-MS — 기본 2,000 · 점검 시한 안 무수신
     assert.deepEqual([restarts(x) - rs0, x.r.ws.readyState], [1, 1], 'PL-SDK-WS-PROBE-TIMEOUT-MS — 산 WS: 응답으로 곧바로 ICE_RESTART(시한까지 안 기다림 · 소켓 닫음 0)')
     await x.r.c.close()
   }
+})
+
+test('C-proc-RULE-LINK-RECOVERY-UNIT 의 WS 점검 앞 반쪽 — ICE failed 에 WS 가 무응답이면 점검 HEARTBEAT 1 · 소켓을 LEAVE 없이 닫고 세션 층으로(재시작 0 · 재구축 0) · 뒤따르는 RESUME 이 성공해 세션이 돌아온다', async () => {
+  const x = await upLink({ wsProbeTimeoutMs: 200 })
+  FakeWS.auto.delete(Op.HEARTBEAT)
+  try {
+    const ws1 = x.r.ws
+    const hb0 = heartbeats(x), rs0 = restarts(x), joins0 = ws1.requests(Op.ROOM_JOIN).length, pcs0 = FakePC.made.length
+    x.pc.ice('failed')
+    await until(() => ws1.readyState === 3 && FakeWS.made.length === 2 && FakeWS.made[1]!.readyState === 0)
+    assert.deepEqual([heartbeats(x) - hb0, ws1.requests(Op.LEAVE).length, restarts(x) - rs0], [1, 0, 0], 'C-proc-RULE-LINK-RECOVERY-UNIT WS 점검 — 점검 HEARTBEAT 정확히 1 · 닫을 때 LEAVE 0(세션을 폐기하지 않는다) · ICE_RESTART 0')
+    const ws2 = FakeWS.made[1]!
+    ws2.open(); await tick()
+    ws2.reply(Op.BIND, BIND_OK); await tick(); await tick()
+    assert.equal(ws2.requests(Op.RESUME).length, 1, 'C-proc-RULE-LINK-RECOVERY-UNIT WS 점검 — 세션 층이 새 소켓에서 RESUME 하나를 보낸다(새 세션 0)')
+    ws2.reply(Op.RESUME, { snapshot: { r1: { participants: [mem('u1')], me: mem('u1'), tracks: [], version: { epoch: 'e1', seq: 1 } } }, publications: [], mline_tables: [] })
+    for (let i = 0; i < 10; i++) await tick()
+    assert.deepEqual([x.r.c.session.state, ws2.requests(Op.ROOM_JOIN).length + ws1.requests(Op.ROOM_JOIN).length - joins0, FakePC.made.length - pcs0], ['active', 0, 0], 'C-proc-RULE-LINK-RECOVERY-UNIT WS 점검 — RESUME 성공으로 세션이 돌아온다(active) · 다시 입장 0 · 새 PeerConnection 0(재구축 0)')
+  } finally { FakeWS.auto.set(Op.HEARTBEAT, {}) }
+  await x.r.c.close()
 })
 
 test('PL-SDK-PLAYOUT-DELAY-MS — 기본은 설정하지 않음(null) · 수신 트랙 jitterBufferTarget 을 건드리지 않는다 · setReceive 때만 건다', async () => {

@@ -1318,6 +1318,9 @@ test('C-cond-RULE-DOC-COND-INDEX-15①②③ — 창 밖 재접속은 토큰 갈
     r.c.setToken('tok-2')
     const w3 = await bind({ ...BIND_OK, session_id: 's-2' })
     assert.deepEqual([(w3.last(Op.BIND).body as Record<string, unknown>)['token'], r.c.session.state], ['tok-2', 'active'], 'C-cond-RULE-DOC-COND-INDEX-15② — 새 토큰을 주면 붙는다')
+    const binds = FakeWS.made.flatMap((w) => w.frames().filter((f) => f.op === Op.BIND && f.kind === 'request').map((f) => Object.keys(f.body as object)))
+    assert.ok(binds.length >= 3, '판정 불가 — 첫 접속 · 창 밖 재접속 · 새 토큰 재접속 BIND 셋이 있어야 한다')
+    assert.deepEqual(binds.flat().filter((k) => !['token', 'session_id', 'client_ver', 'pc_mode', 'source_tag'].includes(k)), [], 'C-cond-RULE-DOC-COND-INDEX-15④ — 재접속 자격은 token · session_id 둘뿐: BIND 본문에 장수명 재접속 자격 같은 제3의 칸 0')
     await r.c.close()
   }
   {
