@@ -65,6 +65,12 @@ test('CP-MSG-FLOOR-QUEUE-POS-REQUEST① — 클라의 순번 질의는 종류 8 
   assert.deepEqual([m.type, m.ack, m.fields.map((f) => f.id), new TextDecoder().decode(m.fields[0]!.value)], [C.Type.QPOS_REQ, false, [0x1d], 'ch-3'], 'CP-MSG-FLOOR-QUEUE-POS-REQUEST① — QPOS_REQ · TLV [0x1D] · 방 ch-3')
 })
 
+test('CP-MSG-FLOOR-RELEASE① — 클라의 반환은 종류 RELEASE · TLV 는 방 키(0x1D) 하나뿐 · A 비트는 선다(우리 이탈 DEV-FLR-RELEASE-ACK)', () => {
+  const m = C.decode(Mbcp.unwrap(Mbcp.release('ch-3'))!)!
+  assert.deepEqual([m.type, m.fields.map((f) => f.id), new TextDecoder().decode(m.fields[0]!.value)], [C.Type.RELEASE, [0x1d], 'ch-3'], 'CP-MSG-FLOOR-RELEASE① — RELEASE · TLV [0x1D] · 방 ch-3')
+  assert.equal(m.ack, true, 'CP-MSG-FLOOR-RELEASE② — 클라 RELEASE 는 A 비트를 세운다')
+})
+
 test('CP-MSG-FLOOR-ACK① — 클라 ACK 은 TLV 12(받은 종류) · 0x1D(받은 방) 둘 — 대상 것을 그대로 되돌린다', () => {
   for (const [of, type] of [['TAKEN', C.Type.TAKEN], ['GRANTED', C.Type.GRANTED], ['DENY', C.Type.DENY]] as const) {
     const m = C.decode(Mbcp.unwrap(Mbcp.ack('ch-3', of))!)!

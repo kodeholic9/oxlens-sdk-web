@@ -1326,12 +1326,12 @@ test('C-proc-RULE-FLR-PROC-PERM-RELEASE③ · C-proc-RULE-FLR-PROC-REVOKE③ —
     }
     const a = await enterPrel()
     a.rx(taken('u9'))
-    assert.deepEqual([a.f.st.cs, a.f.snapshot().phase, FLR.armed(a.f.st)], ['NOPERM', 'no_permission', []], `C-proc-RULE-FLR-PROC-PERM-RELEASE③ · C-proc-RULE-FLR-PROC-REVOKE③ — ${how}: 다음 화자 TAKEN 이 확인 → no_permission · T100 정지`)
+    assert.deepEqual([a.f.st.cs, a.f.snapshot().phase, FLR.armed(a.f.st)], ['NOPERM', 'no_permission', []], `C-proc-RULE-FLR-PROC-PERM-RELEASE③ · C-proc-RULE-FLR-PROC-REVOKE③ · CP-MSG-FLOOR-RELEASE③ — ${how}: 다음 화자 TAKEN 이 확인 → no_permission · T100 정지`)
     a.f.dispose()
     const b = await enterPrel()
     const n = b.sent.length
     await tick(FLR.TIMER_MS.T100 + 40)
-    assert.deepEqual([b.f.st.cs, msgs(b.sent.slice(n))], ['PREL', [C.Type.RELEASE]], `C-proc-RULE-FLR-PROC-PERM-RELEASE③ — ${how}: 확인이 없으면 T100 만료에 RELEASE 다시`)
+    assert.deepEqual([b.f.st.cs, msgs(b.sent.slice(n))], ['PREL', [C.Type.RELEASE]], `C-proc-RULE-FLR-PROC-PERM-RELEASE③ · CP-MSG-FLOOR-RELEASE③ — ${how}: 확인이 없으면 T100 만료에 RELEASE 다시`)
     b.rx(idle())
     assert.deepEqual([b.f.st.cs, b.f.snapshot().phase, FLR.armed(b.f.st)], ['NOPERM', 'no_permission', []], `C-proc-RULE-FLR-PROC-PERM-RELEASE③ · C-proc-RULE-FLR-PROC-REVOKE③ — ${how}: unicast IDLE 이 확인 → no_permission`)
     b.f.dispose()
@@ -1362,11 +1362,11 @@ test('FLR.C.PREL.rx_ACK_release — RELEASE 는 A 비트를 세운다 · ACK(of 
   assert.equal(u.f.st.cs, 'PERM')
   await u.f.release()
   const rel = u.sent.at(-1)!
-  assert.deepEqual([rel.type, rel.ack, u.f.st.cs], [C.Type.RELEASE, true, 'PREL'], 'RELEASE 에 A 비트 · pending Release')
+  assert.deepEqual([rel.type, rel.ack, u.f.st.cs], [C.Type.RELEASE, true, 'PREL'], 'CP-MSG-FLOOR-RELEASE② — 클라 RELEASE 에 A 비트 · pending Release')
   u.rx(C.buildAck({ of: C.Type.GRANTED, room: R }))
   assert.equal(u.f.st.cs, 'PREL', '다른 종류의 ACK 은 놓음 끝이 아니다(FLR.C.PREL.rx_ACK_other)')
   u.rx(C.buildAck({ of: C.Type.RELEASE, room: R }))
-  assert.deepEqual([u.f.st.cs, u.f.snapshot().phase], ['NOPERM', 'no_permission'], 'ACK(of RELEASE) 에 놓음 끝 — IDLE 을 기다리지 않는다')
+  assert.deepEqual([u.f.st.cs, u.f.snapshot().phase], ['NOPERM', 'no_permission'], 'CP-MSG-FLOOR-RELEASE③ — ACK(of RELEASE) 에 재전송 정지 · 놓음 끝 — IDLE 을 기다리지 않는다')
   const n = u.sent.length
   await pressed(u)
   assert.deepEqual(msgs(u.sent.slice(n)), [C.Type.REQUEST], '놓은 뒤 곧바로 다시 누름이 버려지지 않는다')
@@ -1415,7 +1415,7 @@ test('CP-TIMER-T101 · CP-TIMER-T100 · CP-TIMER-T104 · CP-TIMER-T132 — 클�
   assert.deepEqual([FLR.TIMER_MS.T100, FLR.COUNTS.C100], [500, 3], 'CP-TIMER-T100① — 0.5초 · 3회(원장)')
   const prel = FLR.release(preq)!.s
   assert.equal(on(prel, 'T100'), true, 'CP-TIMER-T100① — RELEASE 송신과 함께 시작')
-  for (const m of [I, TK] as FLR.Rx[]) assert.equal(on(FLR.receive(prel, m).s, 'T100'), false, `CP-TIMER-T100② — 그 방 ${m.t} 에 정지`)
+  for (const m of [I, TK] as FLR.Rx[]) assert.equal(on(FLR.receive(prel, m).s, 'T100'), false, `CP-MSG-FLOOR-RELEASE③ · CP-TIMER-T100② — 그 방 ${m.t} 에 정지(확인 TAKEN · IDLE 수신)`)
   s = prel
   for (let i = 0; i < 2; i++) s = FLR.expire(s, 'T100')!.s
   assert.equal(FLR.expire(s, 'T100')!.s.cs, 'NOPERM', 'CP-TIMER-T100③ — RELEASE 3회(처음 포함) 뒤 no_permission')
@@ -1457,7 +1457,7 @@ test('C-proc-RULE-FLR-PROC-ANY-STATE — ACK 요구 비트에 ACK · 절차 없�
   // ① A 비트가 선 메시지 — 그 칸이 받는 상태마다 ACK 하나
   for (const [s, m] of [[FLR.initial(), RX.TK('u9')], [preqSt(), RX.G], [preqSt(), RX.D(1)], [queuedSt(), RX.G], [queuedSt(), RX.TK('u9')]] as [FLR.Cl, FLR.Rx][]) {
     const st = FLR.receive(s, m)
-    assert.deepEqual(acksOf(st), [m.t], `C-proc-RULE-FLR-PROC-ANY-STATE① — ${s.cs} 의 ${m.t}(A 비트) → ACK 1`)
+    assert.deepEqual(acksOf(st), [m.t], `C-proc-RULE-FLR-PROC-ANY-STATE① — ${s.cs} 의 ${m.t}(A 비트) → ACK 1${m.t === 'GRANTED' ? ' · CP-MSG-FLOOR-GRANTED② — 클라 ACK(12=1)' : ''}`)
   }
   // ② 절차 없는 칸 — 상태 변화 0
   const perm = FLR.receive(preqSt(), RX.G as FLR.Rx).s
