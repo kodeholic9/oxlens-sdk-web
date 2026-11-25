@@ -1421,8 +1421,22 @@ test('PL-SDK-ICE-RESTART-BACKOFF-MS — 기본은 세션 사다리 칸값(10 칸
   await x.r.c.close()
 })
 
-test('PL-SDK-RECOVERY-STABLE-MS — up 뒤 안정 유예 안에 다시 실패하면 시도 계수 유지(첫 칸 대기) · 유예가 지나면 계수 0(곧바로 점검)', async () => {
-  const L = [150, 300]
+test('PL-SDK-ICE-RESTART-BACKOFF-MS — 시도 번호 = 칸 번호: 첫 점검 칸[0] · n 번째 다시 하기 칸[n] · 0ms 재시도는 첫 점검 하나뿐', async () => {
+  const L = [0, 60, 120, 180]
+  const x = await upLink({ iceRestartBackoffMs: L })
+  const s0 = Date.now()
+  await toRestart(x)
+  const first = Date.now() - s0
+  const gaps = await failGaps(x, 4)
+  const want = [L[1]!, L[2]!, L[3]!, L[3]!]
+  assert.ok(first < L[1]!, `PL-SDK-ICE-RESTART-BACKOFF-MS — 첫 점검은 칸[0](0ms): ${first}ms`)
+  assert.ok(gaps.every((ms, i) => ms >= want[i]! && ms < want[i]! + 90), `PL-SDK-ICE-RESTART-BACKOFF-MS — n 번째 다시 하기의 간격은 칸[n](60 · 120 · 180 · 끝 칸 되풀이 — 점검 수신 확인 50ms 더해짐): ${JSON.stringify(gaps)}`)
+  assert.equal(gaps.filter((ms) => ms < L[1]!).length, 0, 'PL-SDK-ICE-RESTART-BACKOFF-MS — 0ms 다시 하기 0(곧바로 다시 하는 것은 첫 점검뿐)')
+  await x.r.c.close()
+})
+
+test('PL-SDK-RECOVERY-STABLE-MS — up 뒤 안정 유예 안에 다시 실패하면 시도 계수 유지(다음 칸 대기 — 0ms 재시도 0) · 유예가 지나면 계수 0(칸[0] = 곧바로 점검)', async () => {
+  const L = [0, 300]
   const x = await upLink({ iceRestartBackoffMs: L, recoveryStableMs: 300 })
   await toRestart(x)
   await answerRestart(x)
@@ -1439,7 +1453,7 @@ test('PL-SDK-RECOVERY-STABLE-MS — up 뒤 안정 유예 안에 다시 실패하
   x.pc.ice('failed')
   for (let j = 0; j < 400 && restarts(x) === k2; j++) await tick(5)
   const reset = Date.now() - s2
-  assert.ok(kept >= L[0]! && reset < L[0]!, `PL-SDK-RECOVERY-STABLE-MS — 유예 안 재실패는 계수 유지(첫 칸 ${L[0]}ms 대기 — ${kept}ms) · 유예 뒤 재실패는 계수 0(대기 0 — ${reset}ms)`)
+  assert.ok(kept >= L[1]! && reset < L[1]!, `PL-SDK-RECOVERY-STABLE-MS — 유예 안 재실패는 계수 유지(칸[1] ${L[1]}ms 대기 — ${kept}ms) · 유예 뒤 재실패는 계수 0(칸[0] 대기 0 — ${reset}ms)`)
   await x.r.c.close()
 })
 

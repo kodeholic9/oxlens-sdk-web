@@ -1,6 +1,6 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.2 @d626fda · SDK:IMPL-MOD-TABLE internal/signaling(SES 의 연결 — internal/ses) · SDK:IMPL-SES-CLOCK · 연:TRN.frame.WS · 연:RULE-TRN-FLOW-CONTROL · 연:RULE-TRN-NOTIFY-ACK-STEPS · 연:RULE-TRN-REQ-LIFE · 연:RULE-LINK-RECOVERY-WS-FIRST · model: claude-opus-5-5
-import { Op, Lane, type OpName, type LeaveBody } from '../wire/ws.js'
+import { Op, Lane, Code, type OpName, type LeaveBody } from '../wire/ws.js'
 import { openSocket, wsUrl } from '../../platform/net.js'
 import { closedFault, Fault } from '../../platform/fault.js'
 import { Queue } from '../../platform/queue.js'
@@ -8,6 +8,8 @@ import { now, sleep, Every } from '../../platform/clock.js'
 import type { Logger } from '../../platform/log.js'
 
 const NAME_OF = new Map<number, OpName>(Object.entries(Op).map(([k, v]) => [v, k as OpName]))
+/** 모르는 통지 op 에 돌려주는 실패 body — op 번호를 모를 때뿐(아는 op 의 body 를 못 읽은 것은 ACK) · 연:RULE-TRN-NOTIFY-ACK */
+const UNKNOWN_OP_FAILURE = { code: Code.UNKNOWN_OP.code, name: 'UNKNOWN_OP', permanent: Code.UNKNOWN_OP.permanent }
 
 export type Inbound =
   | { readonly t: 'open'; readonly gen: number }
@@ -103,7 +105,7 @@ function frame(flags: number, op: number, pid: number, body: unknown): Uint8Arra
 
 /**
  * WS 소켓 · pid 카운터 · 윈도우 · 대기표 · ACK 응답(SDK:IMPL-MOD-TABLE · SDK:IMPL-SES-CLOCK).
- * 받은 통지는 ACK 을 먼저 보내고 통(inbox)에 넣는다 — 처리 결과를 따로 보내지 않는다.
+ * 받은 통지는 ACK 을 먼저 보내고 통(inbox)에 넣는다 — 처리 결과를 따로 보내지 않는다. 모르는 op 의 통지만 `1001` 실패로 답하고 WARN 한 줄 뒤 버린다.
  * ★대기표는 소켓이 아니라 세션에 묶인다 — 끊겨도 기한 전이면 들고 있다가 같은 세션이 이어지면(sessionUp(true)) 처음 차례 · 처음 pid 로 다시 보내고, 새 세션이면 버린다(연:RULE-TRN-REQ-LIFE).
  */
 export class Signaling {
@@ -287,7 +289,11 @@ export class Signaling {
     const body = f.body
     const op = NAME_OF.get(opNum)
     if (flags === 0) {
-      if (!op) { this.sendRaw(1, opNum, pid, undefined); return }
+      if (!op) {
+        this.log.warn(`모르는 통지 op 0x${opNum.toString(16).padStart(4, '0')} — 1001 UNKNOWN_OP 로 답하고 버린다`, { op: opNum, pid })
+        this.sendRaw(2, opNum, pid, UNKNOWN_OP_FAILURE)
+        return
+      }
       this.log.debug(`← ${op}`, { pid, body })
       if (op === 'LEAVE') { this.leave = body as LeaveBody; return }
       this.sendRaw(1, opNum, pid, undefined)

@@ -424,16 +424,16 @@ export class LinkCore {
     }
   }
 
-  /** WS 점검 — 같은 치료를 다시 할 때의 간격은 사다리 칸값(정책:sdk.iceRestartBackoffMs) · 끝 칸 되풀이 · 상한 없음.
-   *  간격 뒤 보내는 순간에 세션이 ACTIVE 인지 다시 본다 — 아니면 보내지 않고 세션 층 복구 뒤로 미룬다(연:RULE-SES-BIND-PROC · 연:RULE-TRN-FLOW-CONTROL) */
+  /** WS 점검 — 같은 치료를 다시 할 때의 간격은 사다리 칸값(정책:sdk.iceRestartBackoffMs) · ★시도 번호 = 칸 번호(첫 점검 칸[0] · n 번째 다시 하기 칸[n] — 연:RULE-LINK-RECOVERY-UNIT) · 끝 칸 되풀이 · 상한 없음.
+   *  `rung` = 이번 점검이 쓴 칸 · `attempt` = 점검 수. 간격 뒤 보내는 순간에 세션이 ACTIVE 인지 다시 본다 — 아니면 보내지 않고 세션 층 복구 뒤로 미룬다(연:RULE-SES-BIND-PROC · 연:RULE-TRN-FLOW-CONTROL) */
   private wsCheck(): void {
     if (this.closedForApp) return
     if (this.core.ses.cs !== 'ACTIVE') { this.pendingCheck = true; return }
     const ladder = this.core.cfg.iceRestartBackoffMs
     const before = { attempt: this.attempt, rung: this.rung }
-    const wait = this.attempt === 0 ? 0 : ladder[Math.min(this.rung, ladder.length - 1)] ?? 7000
+    this.rung = Math.min(this.attempt, ladder.length - 1)
+    const wait = ladder[this.rung] ?? 7000
     this.attempt++
-    if (this.attempt > 1) this.rung = Math.min(this.rung + 1, ladder.length - 1)
     this.checkTimer.start(wait, () => {
       if (this.st.ls !== 'CHECK' || this.closedForApp) return
       if (this.core.ses.cs !== 'ACTIVE') {

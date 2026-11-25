@@ -1434,18 +1434,35 @@ test('PL-SDK-WAKE-DETECT-MS — 기본 2,000 · 문턱보다 덜 늦은 만료�
   await r.c.close()
 })
 
-test('C-proc-RULE-TRN-NOTIFY-ACK-STEPS①② — 모르는 통지 op 에도 ACK 1 이 먼저(op · pid 그대로 · 8바이트) · 처리 0 · 소켓 · 세션 그대로', async () => {
+test('C-proc-RULE-TRN-NOTIFY-ACK-STEPS①② — 모르는 통지 op 는 실패 응답 1(flags 10 · op · pid 그대로 · 1001 UNKNOWN_OP) · WARN 1 · 처리 0 · 소켓 · 세션 그대로', async () => {
   const r = rig()
   const ws = await up(r)
   const trace: string[] = []
+  const warns: string[] = []
   r.c.diagnostics.on('transition', (t) => trace.push(t.label))
+  r.c.diagnostics.on('log', (e) => { if (e.level === 'warn') warns.push(e.msg) })
   const sent0 = ws.sent.length
   ws.deliver(encodeFrame('request', 0x7f7f, 88, { x: 1 }))
   await real()
   const out = ws.sent.slice(sent0)
   const f = out.map(decodeFrame)
-  assert.deepEqual([out.length, f[0]?.kind, f[0]?.op, f[0]?.pid, out[0]?.length], [1, 'ok', 0x7f7f, 88, 8], 'C-proc-RULE-TRN-NOTIFY-ACK-STEPS① — 모르는 op 의 통지에도 ACK 하나(op · pid 받은 그대로 · flags 01 · body 0바이트)')
+  const body = (f[0]?.body ?? {}) as { code?: number; name?: string; permanent?: boolean }
+  assert.deepEqual([out.length, f[0]?.kind, f[0]?.op, f[0]?.pid, body.code, body.name, body.permanent], [1, 'fail', 0x7f7f, 88, 1001, 'UNKNOWN_OP', true], 'C-proc-RULE-TRN-NOTIFY-ACK-STEPS① — 모르는 op 의 통지에는 실패 응답 하나(op · pid 받은 그대로 · flags 10 · Failure 1001 UNKNOWN_OP)')
+  assert.equal(warns.filter((m) => m.includes('0x7f7f')).length, 1, 'C-proc-RULE-TRN-NOTIFY-ACK-STEPS① — 버린 op 를 WARN 진단 줄 하나로 남긴다')
   assert.deepEqual([trace.length, ws.readyState, r.c.session.state], [0, 1, 'active'], 'C-proc-RULE-TRN-NOTIFY-ACK-STEPS② — 처리 0(전이 0 · 다른 송신 0) · 소켓 · 세션 그대로')
+  await r.c.close()
+})
+
+test('C-proc-RULE-TRN-NOTIFY-ACK-STEPS① — 아는 op 의 통지는 body 가 형에 안 맞아도 ACK(flags 01 · 8바이트) — 실패로 답하는 것은 op 번호를 모를 때뿐', async () => {
+  const r = rig()
+  const ws = await up(r)
+  const sent0 = ws.sent.length
+  ws.deliver(encodeFrame('request', Op.TRACK_STATE, 89, { room_id: 7, nonsense: [1, 2] }))
+  await real()
+  const out = ws.sent.slice(sent0).filter((b) => decodeFrame(b).pid === 89)
+  const f = out.map(decodeFrame)
+  assert.deepEqual([out.length, f[0]?.kind, f[0]?.op, out[0]?.length], [1, 'ok', Op.TRACK_STATE, 8], 'C-proc-RULE-TRN-NOTIFY-ACK-STEPS① — 아는 op 는 body 를 못 읽어도 ACK 하나(ACK 은 처리 결과가 아니다)')
+  assert.equal(ws.readyState, 1, '소켓 그대로')
   await r.c.close()
 })
 
