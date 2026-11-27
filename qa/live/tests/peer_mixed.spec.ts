@@ -30,8 +30,8 @@ test('PEER-MIX-01 브라우저 발행을 oxpeer 녹화기가 받아 쓴 파일�
   const rec = runPeer('oxrec', ['--room', ROOM, '--out', out, '--secs', '6', '--user', S.user('REC'), '--video'])
   await rec.joined
   const summary = await rec.done
-  // ★모드를 골랐으면(OXE2E_PEER_PC_MODE) 녹화기 요약의 BIND 확정 모드가 같아야 한다(oxrec `--pc-mode` · 요약 session_pc_mode — oxlens-sdk-peer 1e1db90) — 인자 안 먹은 「1pc 초록」 봉쇄
-  if (process.env.OXE2E_PEER_PC_MODE) expect(summary.session_pc_mode, '녹화기 요약의 BIND 확정 모드가 고른 모드와 같다').toBe(process.env.OXE2E_PEER_PC_MODE)
+  // ★oxpeer 는 1pc 고정이다(2pc 폐지 · context 42f385e8) — 요약 session_pc_mode(서버가 BIND 에서 확정한 값)가 1pc 여야 한다. 요약이 이 값을 안 싣게 되면 빨강(공허한 초록 봉쇄)
+  expect(summary.session_pc_mode, '녹화기 요약의 BIND 확정 모드가 1pc').toBe('1pc')
   const files = (summary.files as FileRow[] | undefined) ?? []
   const mine = files.filter((f) => f.who === S.user('U01'))
   // ★사람마다 영상 · 음성 한 파일(SDK:RULE-PLAT-REC-MKV · context 202611/20261110e) — 파일 하나 · 트랙 둘
@@ -71,7 +71,6 @@ test('PEER-MIX-02 oxpeer 에이전트의 진짜 코덱 발행을 브라우저가
   expect(got, '디코드한 오디오 샘플 차분(48kHz · 2.5초 ≈ 120000)').toBeGreaterThan(90_000)
   expect(hid, '은닉 샘플이 받은 것의 10% 를 넘지 않는다 — 송신 시계가 고르게 낸다').toBeLessThan(got / 10)
   const sum = await ag.done
-  // ★모드를 골랐으면(OXE2E_PEER_PC_MODE) 건넨 값이 서버가 확정한 값이어야 한다 — 인자가 안 먹은 「1pc 초록」 봉쇄(2층 peer_pc_mode_as_declared 와 같은 뜻 · 202611/20261128a)
-  const asked = process.env.OXE2E_PEER_PC_MODE
-  if (asked) expect(sum.session_pc_mode, '에이전트 요약의 BIND 확정 모드가 고른 모드와 같다').toBe(asked)
+  // ★oxpeer 는 1pc 고정이다 — 요약 session_pc_mode 가 1pc(2층 peer_onepc 와 같은 뜻 · context 42f385e8)
+  expect(sum.session_pc_mode, '에이전트 요약의 BIND 확정 모드가 1pc').toBe('1pc')
 })
