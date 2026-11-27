@@ -38,7 +38,7 @@ export function makeSamples(secs = 3): { dir: string; opus: string; h264: string
  *  안 주면 인자를 싣지 않는다(실행 파일 기본). 3층은 크로뮴만이라 모드는 이 한 갈래뿐이다.
  *  ★실행 파일마다 인자 이름을 따로 센다 — 에이전트 `agent_echo` 는 `--pc-mode` 가 열렸고 · 녹음기 `oxrec` 는 아직이다(S2 가 여는 중 — 열리면 이 한 줄을 `'--pc-mode'` 로).
  *  null 인 실행 파일에 모드를 고르면 ★조용히 무시하지 않고 거절한다(oxrec 는 모르는 인자를 경고만 내고 돈다 — 그대로면 `1pc` 를 골라도 2pc 로 도는 거짓 초록). 브리지 `oxbridge-ai` 는 대상 밖(모드를 안 싣는다). */
-export const PEER_PC_MODE_FLAG: Record<'agent_echo' | 'oxrec' | 'oxbridge-ai', string | null | undefined> = { agent_echo: '--pc-mode', oxrec: null, 'oxbridge-ai': undefined }
+export const PEER_PC_MODE_FLAG: Record<'agent_echo' | 'oxrec' | 'oxbridge-ai', string | null | undefined> = { agent_echo: '--pc-mode', oxrec: '--pc-mode', 'oxbridge-ai': undefined }
 export function peerPcModeArgs(name: 'agent_echo' | 'oxrec' | 'oxbridge-ai'): string[] {
   const m = process.env.OXE2E_PEER_PC_MODE
   if (!m || PEER_PC_MODE_FLAG[name] === undefined) return []
