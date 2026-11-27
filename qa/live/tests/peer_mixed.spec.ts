@@ -68,5 +68,8 @@ test('PEER-MIX-02 oxpeer 에이전트의 진짜 코덱 발행을 브라우저가
   const hid = (s1!.concealed ?? 0) - (s0!.concealed ?? 0)
   expect(got, '디코드한 오디오 샘플 차분(48kHz · 2.5초 ≈ 120000)').toBeGreaterThan(90_000)
   expect(hid, '은닉 샘플이 받은 것의 10% 를 넘지 않는다 — 송신 시계가 고르게 낸다').toBeLessThan(got / 10)
-  await ag.done
+  const sum = await ag.done
+  // ★모드를 골랐으면(OXE2E_PEER_PC_MODE) 건넨 값이 서버가 확정한 값이어야 한다 — 인자가 안 먹은 「1pc 초록」 봉쇄(2층 peer_pc_mode_as_declared 와 같은 뜻 · 202611/20261128a)
+  const asked = process.env.OXE2E_PEER_PC_MODE
+  if (asked) expect(sum.session_pc_mode, '에이전트 요약의 BIND 확정 모드가 고른 모드와 같다').toBe(asked)
 })

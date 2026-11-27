@@ -35,14 +35,17 @@ export function makeSamples(secs = 3): { dir: string; opus: string; h264: string
 }
 
 /** ★oxpeer BIND `pc_mode`(context 202611/20261128a — oxpeer 1pc S3) — 환경 변수 `OXE2E_PEER_PC_MODE=1pc|2pc` 가 오면 실행 파일 모드 인자로 싣는다(2층 labs `--peer-pc-mode` 와 같은 이름 · 같은 뜻).
- *  안 주면 인자를 싣지 않는다(실행 파일 기본). ★모드 인자 이름이 아직 없으면(S2 대기 — 실행 파일이 여는 이름) 조용히 무시하지 않고 거절한다. 3층은 **크로뮴만**이라 모드는 이 한 갈래뿐이다. */
-export const PEER_PC_MODE_FLAG: string | null = null
-export function peerPcModeArgs(): string[] {
+ *  안 주면 인자를 싣지 않는다(실행 파일 기본). 3층은 크로뮴만이라 모드는 이 한 갈래뿐이다.
+ *  ★실행 파일마다 인자 이름을 따로 센다 — 에이전트 `agent_echo` 는 `--pc-mode` 가 열렸고 · 녹음기 `oxrec` 는 아직이다(S2 가 여는 중 — 열리면 이 한 줄을 `'--pc-mode'` 로).
+ *  null 인 실행 파일에 모드를 고르면 ★조용히 무시하지 않고 거절한다(oxrec 는 모르는 인자를 경고만 내고 돈다 — 그대로면 `1pc` 를 골라도 2pc 로 도는 거짓 초록). 브리지 `oxbridge-ai` 는 대상 밖(모드를 안 싣는다). */
+export const PEER_PC_MODE_FLAG: Record<'agent_echo' | 'oxrec' | 'oxbridge-ai', string | null | undefined> = { agent_echo: '--pc-mode', oxrec: null, 'oxbridge-ai': undefined }
+export function peerPcModeArgs(name: 'agent_echo' | 'oxrec' | 'oxbridge-ai'): string[] {
   const m = process.env.OXE2E_PEER_PC_MODE
-  if (!m) return []
+  if (!m || PEER_PC_MODE_FLAG[name] === undefined) return []
   if (m !== '1pc' && m !== '2pc') throw new Error(`OXE2E_PEER_PC_MODE 는 1pc|2pc 다 (받은 값: ${m})`)
-  if (PEER_PC_MODE_FLAG === null) throw new Error(`oxpeer pc_mode=${m} 를 골랐는데 실행 파일의 모드 인자 이름이 아직 없다 — S2 대기(fixtures/oxpeer.ts PEER_PC_MODE_FLAG)`)
-  return [PEER_PC_MODE_FLAG, m]
+  const flag = PEER_PC_MODE_FLAG[name]
+  if (flag === null) throw new Error(`${name} 에 pc_mode=${m} 를 골랐는데 그 실행 파일은 아직 모드 인자가 없다 — 열린 뒤에 돌린다(fixtures/oxpeer.ts PEER_PC_MODE_FLAG)`)
+  return [flag as string, m]
 }
 
 export interface PeerRun {
@@ -55,7 +58,7 @@ export interface PeerRun {
 /** 실행 파일 · 예제 하나를 띄운다 — `[agent_echo]`/`[oxrec]`/`[oxbridge-ai]` 의 「들어왔다」 줄을 기다리고 · 끝나면 요약 JSON */
 export function runPeer(name: 'agent_echo' | 'oxrec' | 'oxbridge-ai', args: string[]): PeerRun {
   const bin = name === 'agent_echo' ? EXAMPLE(name) : join(PEER_REPO, 'target', 'debug', name)
-  const p = spawn(bin, ['--base', BASE, ...args, ...peerPcModeArgs()], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const p = spawn(bin, ['--base', BASE, ...args, ...peerPcModeArgs(name)], { stdio: ['ignore', 'pipe', 'pipe'] })
   let out = ''
   let err = ''
   let joinedResolve: () => void = () => {}
