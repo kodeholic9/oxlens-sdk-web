@@ -11,11 +11,14 @@ import { BASE } from './env.js'
 
 /** `oxlens/oxlens-sdk-peer` — 이 저장소(`oxlens/oxlens-sdk-web`) 옆 */
 export const PEER_REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', 'oxlens-sdk-peer')
-const EXAMPLE = (name: string): string => join(PEER_REPO, 'target', 'debug', 'examples', name)
+/** oxpeer 라이브러리 · 예제는 공개 서버 저장소 `oxlens/oxlens-sfu/crates/oxpeer`(20261127 옮김) — 예제 실행 파일은 그 워크스페이스 target */
+export const SFU_REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', 'oxlens-sfu')
+export const OXPEER_DIR = join(SFU_REPO, 'crates', 'oxpeer')
+const EXAMPLE = (name: string): string => join(SFU_REPO, 'target', 'debug', 'examples', name)
 
 /** 실행 파일 · 예제를 짓는다 — 옛 바이너리로 넘어가지 않는다. ★rawtool 은 기능 `record` 가 있어야 지어진다(oxpeer Cargo `required-features` — 202611/20261110b) */
 export function buildPeer(): void {
-  execFileSync('cargo', ['build', '--offline', '-p', 'oxpeer', '--features', 'record', '--example', 'agent_echo', '--example', 'rawtool'], { cwd: PEER_REPO, stdio: 'pipe' })
+  execFileSync('cargo', ['build', '--offline', '-p', 'oxpeer', '--features', 'record', '--example', 'agent_echo', '--example', 'rawtool'], { cwd: SFU_REPO, stdio: 'pipe' })
   // 녹음 · 녹화(oxrec) · AI 에이전트 브리지(oxbridge-ai — SDK:RULE-PLAT-AGENT · context 202611/20261112a) — 워크스페이스 멤버 실행 파일
   execFileSync('cargo', ['build', '--offline', '-p', 'oxrec', '-p', 'oxbridge-ai'], { cwd: PEER_REPO, stdio: 'pipe' })
 }

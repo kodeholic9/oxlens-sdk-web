@@ -6,7 +6,7 @@
 //   와이어 · 조각 구조 · 디코드 시각은 2층(peer_hls_streams)이 본다 — 여기는 재생기가 판정을 바꾸는 것만.
 import { test, type Page } from '@playwright/test'
 import { Scope, ensureRoom, expect } from '../fixtures/scope.js'
-import { PEER_REPO, buildPeer, runPeer } from '../fixtures/oxpeer.js'
+import { OXPEER_DIR, buildPeer, runPeer } from '../fixtures/oxpeer.js'
 import { cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join, relative, resolve } from 'node:path'
@@ -104,10 +104,10 @@ test('PEER-MIX-03 브라우저 발행을 oxpeer 녹화기가 HLS 로 쓰고 기�
 
 test('PEER-MIX-04 해상도가 바뀐 HLS(끊김 · init 교체)를 기본 재생기가 건너 재생한다', { annotation: { type: 'spec', description: 'SDK:RULE-PLAT-REC-HLS' } }, async ({ browser }) => {
   test.setTimeout(240_000)
-  execFileSync('bash', ['scripts/media_check.sh'], { cwd: PEER_REPO, stdio: 'pipe' })
+  execFileSync('bash', ['scripts/media_check.sh'], { cwd: OXPEER_DIR, stdio: 'pipe' })
   const out = join(OUT, 'mix04')
   rmSync(out, { recursive: true, force: true })
-  cpSync(join(PEER_REPO, 'target', 'media-check', 'hls', 'mkvcheck-u'), out, { recursive: true })
+  cpSync(join(OXPEER_DIR, 'target', 'media-check', 'hls', 'mkvcheck-u'), out, { recursive: true })
   const p = await (await browser.newContext()).newPage()
   const r = await play(p, join(out, 'event.m3u8'), 30_000)
   console.log('[PEER-MIX-04]', JSON.stringify(r))
