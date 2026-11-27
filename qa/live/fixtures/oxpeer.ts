@@ -34,6 +34,17 @@ export function makeSamples(secs = 3): { dir: string; opus: string; h264: string
   return { dir, opus: join(dir, 'a.ogg'), h264: join(dir, 'v.h264'), vp8: join(dir, 'v.ivf') }
 }
 
+/** ★oxpeer BIND `pc_mode`(context 202611/20261128a — oxpeer 1pc S3) — 환경 변수 `OXE2E_PEER_PC_MODE=1pc|2pc` 가 오면 실행 파일 모드 인자로 싣는다(2층 labs `--peer-pc-mode` 와 같은 이름 · 같은 뜻).
+ *  안 주면 인자를 싣지 않는다(실행 파일 기본). ★모드 인자 이름이 아직 없으면(S2 대기 — 실행 파일이 여는 이름) 조용히 무시하지 않고 거절한다. 3층은 **크로뮴만**이라 모드는 이 한 갈래뿐이다. */
+export const PEER_PC_MODE_FLAG: string | null = null
+export function peerPcModeArgs(): string[] {
+  const m = process.env.OXE2E_PEER_PC_MODE
+  if (!m) return []
+  if (m !== '1pc' && m !== '2pc') throw new Error(`OXE2E_PEER_PC_MODE 는 1pc|2pc 다 (받은 값: ${m})`)
+  if (PEER_PC_MODE_FLAG === null) throw new Error(`oxpeer pc_mode=${m} 를 골랐는데 실행 파일의 모드 인자 이름이 아직 없다 — S2 대기(fixtures/oxpeer.ts PEER_PC_MODE_FLAG)`)
+  return [PEER_PC_MODE_FLAG, m]
+}
+
 export interface PeerRun {
   /** 입장 줄이 나오면 풀린다 */
   readonly joined: Promise<void>
@@ -44,7 +55,7 @@ export interface PeerRun {
 /** 실행 파일 · 예제 하나를 띄운다 — `[agent_echo]`/`[oxrec]`/`[oxbridge-ai]` 의 「들어왔다」 줄을 기다리고 · 끝나면 요약 JSON */
 export function runPeer(name: 'agent_echo' | 'oxrec' | 'oxbridge-ai', args: string[]): PeerRun {
   const bin = name === 'agent_echo' ? EXAMPLE(name) : join(PEER_REPO, 'target', 'debug', name)
-  const p = spawn(bin, ['--base', BASE, ...args], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const p = spawn(bin, ['--base', BASE, ...args, ...peerPcModeArgs()], { stdio: ['ignore', 'pipe', 'pipe'] })
   let out = ''
   let err = ''
   let joinedResolve: () => void = () => {}
