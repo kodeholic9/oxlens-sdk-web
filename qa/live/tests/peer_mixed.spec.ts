@@ -30,6 +30,8 @@ test('PEER-MIX-01 브라우저 발행을 oxpeer 녹화기가 받아 쓴 파일�
   const rec = runPeer('oxrec', ['--room', ROOM, '--out', out, '--secs', '6', '--user', S.user('REC'), '--video'])
   await rec.joined
   const summary = await rec.done
+  // ★모드를 골랐으면(OXE2E_PEER_PC_MODE) 녹화기 요약의 BIND 확정 모드가 같아야 한다(oxrec `--pc-mode` · 요약 session_pc_mode — oxlens-sdk-peer 1e1db90) — 인자 안 먹은 「1pc 초록」 봉쇄
+  if (process.env.OXE2E_PEER_PC_MODE) expect(summary.session_pc_mode, '녹화기 요약의 BIND 확정 모드가 고른 모드와 같다').toBe(process.env.OXE2E_PEER_PC_MODE)
   const files = (summary.files as FileRow[] | undefined) ?? []
   const mine = files.filter((f) => f.who === S.user('U01'))
   // ★사람마다 영상 · 음성 한 파일(SDK:RULE-PLAT-REC-MKV · context 202611/20261110e) — 파일 하나 · 트랙 둘
