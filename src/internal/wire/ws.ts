@@ -292,7 +292,7 @@ export interface RoomSummary {
   readonly user_count: number
   readonly created_at: number
   readonly rec: boolean
-  readonly record: boolean
+  readonly record: string[]
 }
 
 /** ROOM.type.MemberInfo — `MemberInfo` (§[ROOM.type.MemberInfo]) */
@@ -386,7 +386,7 @@ export interface CreateRoomReq {
   readonly unused_ttl_secs?: number
   readonly departure_ttl_secs?: number
   readonly media_codecs?: MediaCodecs
-  readonly record?: boolean
+  readonly record?: string[]
 }
 
 /** ROOM.http.CREATE_ROOM.res — POST /rooms 방 생성 */
@@ -395,7 +395,7 @@ export interface CreateRoomRes {
   readonly name: string
   readonly capacity: number
   readonly created_at: number
-  readonly record: boolean
+  readonly record: string[]
   readonly media_codecs: MediaCodecs
 }
 
@@ -418,7 +418,7 @@ export interface GetRoomRes {
   readonly participants: MemberInfo[]
   readonly me?: MemberInfo
   readonly created_at: number
-  readonly record: boolean
+  readonly record: string[]
   readonly media_codecs: MediaCodecs
   readonly version: Version
   readonly tracks?: TrackEntry[]

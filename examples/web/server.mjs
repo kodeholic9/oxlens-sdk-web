@@ -20,7 +20,7 @@ const BASE = process.env.OXLENS_BASE ?? 'http://127.0.0.1:1974/media'     // hub
 const API_KEY = process.env.OXLENS_API_KEY ?? 'ox_k_demo'                 // 서버 system.toml 의 시연 계정
 const API_SECRET = process.env.OXLENS_API_SECRET ?? 'ox_s_demo'
 const HTTPS = process.argv.includes('--https')
-const RECORD = process.env.OXLENS_RECORD === '1'                          // 방을 녹음하는 방으로 만든다(record — 연:ROOM.http.CREATE_ROOM)
+const RECORD = process.env.OXLENS_RECORD === '1'                          // 방을 발언 파일을 녹음하는 방으로 만든다(record ['talk'] — 연:ROOM.http.CREATE_ROOM)
 // 개발 형상만 — 채팅 공간은 아직 관리 입구가 없어(연:CAND-CHAT-SPACE-ADMIN) 서버의 시험 도구 chat_seed 로 방 id 의 공간을 만들고 들어온 사람을 멤버로 넣는다.
 // 무전 방은 room_id 가 곧 space_id 다(연:RULE-CHAT-SPACE). 둘 다 없으면 공간을 만들지 않는다(채팅 패널은 「공간 없음」을 보인다).
 const CHAT_SEED = process.env.OXLENS_CHAT_SEED                           // 예: ../oxlens-sfu/target/debug/chat_seed
@@ -42,7 +42,7 @@ async function tokenFor(userId) {
 async function createRoom(roomId, token) {
   const r = await fetch(`${BASE}/rooms`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ room_id: roomId, name: roomId, ...(RECORD ? { record: true } : {}) }),
+    body: JSON.stringify({ room_id: roomId, name: roomId, ...(RECORD ? { record: ['talk'] } : {}) }),
   })
   if (!r.ok && r.status !== 409) throw new Error(`rooms ${r.status}`)   // 409 = 이미 있다
 }
