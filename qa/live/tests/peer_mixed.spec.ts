@@ -1,48 +1,16 @@
 // author: kodeholic (powered by Claude)
 // ★3층의 몫 — 서버사이드 SDK(oxpeer)와 브라우저가 한 방에서 ★실 코덱으로 주고받는다(context 202611/20261108d R9).
-//   ① 브라우저(크로뮴 가짜 장치 — 실 인코더)가 발행하고 oxpeer 녹화기가 받아 쓴 파일이 끝까지 디코드된다(오류 0 · 프레임 있음).
-//   ② oxpeer 에이전트가 ffmpeg 가 지은 진짜 Opus · H264 를 발행하고 브라우저가 실제로 디코드한다(프레임 · 샘플 차분 · 폭).
-//   와이어(패킷 · seq · 신원)는 2층 labs 가 본다 — 여기는 디코더가 판정을 바꾸는 것만.
+//   oxpeer 에이전트가 ffmpeg 가 지은 진짜 Opus · H264 를 발행하고 브라우저가 실제로 디코드한다(프레임 · 샘플 차분 · 폭).
+//   와이어(패킷 · seq · 신원)는 2층 labs 가 본다 — 여기는 디코더가 판정을 바꾸는 것만. 녹음 · 녹화 결과물은 녹음 유닛 oxtapd 몫이다(context 202611/20261128b).
 import { test } from '@playwright/test'
 import { Scope, ensureRoom, expect } from '../fixtures/scope.js'
 import { flowOf, TrackStat } from '../fixtures/delta.js'
-import { buildPeer, decode, decodeStream, makeSamples, runPeer } from '../fixtures/oxpeer.js'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { buildPeer, makeSamples, runPeer } from '../fixtures/oxpeer.js'
 
 const S = new Scope('peer_mixed')
 
 test.beforeAll(() => { buildPeer() })
 test.afterEach(async () => { await S.teardown() })
-
-interface FileRow { file: string; who?: string; tracks: Array<{ kind: string; frames: number }> }
-
-test('PEER-MIX-01 브라우저 발행을 oxpeer 녹화기가 받아 쓴 파일이 디코드된다', { annotation: { type: 'spec', description: 'SDK:RULE-PLAT-SERVER' } }, async ({ browser }) => {
-  const ROOM = S.room('rec')
-  await ensureRoom(ROOM)
-  const ctx = await browser.newContext()
-  const a = await S.open(ctx, { userId: S.user('U01') })
-  await a.call('join', ROOM, 'talk')
-  await a.call('enableMic')
-  await a.call('enableCamera')
-  const out = mkdtempSync(join(tmpdir(), 'oxpeer-rec-'))
-  const rec = runPeer('oxrec', ['--room', ROOM, '--out', out, '--secs', '6', '--user', S.user('REC'), '--video'])
-  await rec.joined
-  const summary = await rec.done
-  // ★oxpeer 는 1pc 고정이다(2pc 폐지 · context 42f385e8) — 요약 session_pc_mode(서버가 BIND 에서 확정한 값)가 1pc 여야 한다. 요약이 이 값을 안 싣게 되면 빨강(공허한 초록 봉쇄)
-  expect(summary.session_pc_mode, '녹화기 요약의 BIND 확정 모드가 1pc').toBe('1pc')
-  const files = (summary.files as FileRow[] | undefined) ?? []
-  const mine = files.filter((f) => f.who === S.user('U01'))
-  // ★사람마다 영상 · 음성 한 파일(SDK:RULE-PLAT-REC-MKV · context 202611/20261110e) — 파일 하나 · 트랙 둘
-  expect(mine.length, '브라우저 사람의 파일이 하나 — 없으면 받지도 못했다').toBe(1)
-  expect(mine[0].tracks.map((t) => t.kind).sort(), '한 파일에 오디오 · 영상').toEqual(['audio', 'video'])
-  const d = decode(mine[0].file)
-  expect(d.errors, '파일 디코드 오류 — 정리층 조립 · MKV 가 실 인코더 프레임을 깨뜨렸다').toBe('')
-  expect(d.frames, '영상 스트림에 프레임이 있다(6초 녹화)').toBeGreaterThan(60)
-  const audio = decodeStream(mine[0].file, 'a')
-  expect(audio, '음성 스트림에 프레임이 있다(6초 녹화 · Opus 20ms)').toBeGreaterThan(150)
-})
 
 test('PEER-MIX-02 oxpeer 에이전트의 진짜 코덱 발행을 브라우저가 디코드한다', { annotation: { type: 'spec', description: 'SDK:RULE-PLAT-SERVER · SDK:IMPL-PUB-API' } }, async ({ browser }) => {
   const ROOM = S.room('agent')
