@@ -134,8 +134,11 @@ test('PEER-MIX-05 해상도 고정 발행 — 요청한 키프레임이 와서 �
   expect(durs.length - Math.max(discs, 1), 'T 로 잘린 경계(DISCONTINUITY 없는 경계) 수 — 조각 수 − 끊김 수').toBeGreaterThanOrEqual(2)
   for (const d of durs.slice(0, -1)) {
     expect(d, '조각 길이 ≈ T(4 s) + 키프레임 도착 여유').toBeGreaterThanOrEqual(3.9)
-    // ★요청한 키프레임이 서버 PLI 간격(1 s)에 걸려 버려지면 녹화기가 간격마다 다시 요청한다(2e) — 그 조각은 T + 1 s 언저리(5.2 s)에서 잘린다. 목표 길이 T(4 s)에 간격 1 s + 도착 여유 0.5 s.
-    //   TARGETDURATION(6)을 넘으면(over_target) 요청이 회복되지 못한 것이다 — 아래에서 따로 0 을 요구한다.
+    // ★상한 5.5 s 의 근거 — SDK:RULE-PLAT-REC-HLS 「자르기」: 목표 T(기본 4 s) 지난 뒤 영상 첫 키프레임에서 자르고, T − 1 s 에 키프레임을 요청한다
+    //   (키 요청은 「원함 상태」 — 정리층이 T 이상 키가 올 때까지 간격마다 다시 요청한다 · 2e). 서버는 같은 발행자의 PLI 를 간격 1 s(정책 `pli_throttle_high_ms` = 1000 · 경계 ≥ 1000)로 거른다.
+    //   그래서 요청 하나가 서버 간격에 걸려 버려져도(`pli_throttled`) 1 s 뒤 다시 나가 키가 온다 → 그 조각은 T + 1 s + 왕복 · 인코더 도착 여유 ≈ 5.15~5.3 s 에서 잘린다.
+    //   계산: 4.0(T) + 1.0(서버 간격) + 0.5(왕복 · 인코딩 여유) = 5.5. 규격 TARGETDURATION(6 = ⌈1.5T⌉) 안이다 — 넘으면(`over_target`) 요청이 회복되지 못한 것이라 아래에서 따로 0 을 요구한다.
+    //   (옛 상한 4.6 s 는 이 재요청을 몰라 걸린 회차 9/12 를 빨갛게 했다 — 2e 시험 기록 context 202611/20261128a)
     expect(d, '조각 길이 ≈ T + 0.1~0.3 s(걸리면 T + 1 s) — 그보다 길면 요청한 키프레임이 안 온 것').toBeLessThanOrEqual(5.5)
   }
   expect(mine!.over_target, 'TARGETDURATION 안에 잘렸다').toBe(0)
