@@ -6,7 +6,7 @@
 //   판정이 아니라 수치다 — 정규 게이트 밖(chromium-probe). 결과는 `test-results/probe/m4_paramsets.json`.
 import { test } from '@playwright/test'
 import { Scope, ensureRoom, expect } from '../../fixtures/scope.js'
-import { buildPeer, makeSamples, rawtool, runPeer } from '../../fixtures/oxpeer.js'
+import { buildPeer, makeSamples, rawStem, rawtool, runPeer } from '../../fixtures/oxpeer.js'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -41,7 +41,7 @@ async function recordH264(room: string, label: string, publish: () => Promise<un
   await rec.joined
   await publish()
   await rec.done
-  const r = rawtool(['nals', join(out, 'raw'), user])
+  const r = rawtool(['nals', join(out, 'raw'), rawStem(join(out, 'raw'), user)])
   return tally((r.frames as Nal[]) ?? [])
 }
 

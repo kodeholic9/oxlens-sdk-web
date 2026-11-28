@@ -5,7 +5,7 @@
 //   판정이 아니라 수치다 — 정규 게이트 밖(chromium-probe). 결과는 `test-results/probe/m7_raw_size.json`.
 import { test } from '@playwright/test'
 import { Scope, ensureRoom, expect } from '../../fixtures/scope.js'
-import { buildPeer, rawtool, runPeer } from '../../fixtures/oxpeer.js'
+import { buildPeer, rawStem, rawtool, runPeer } from '../../fixtures/oxpeer.js'
 import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -41,7 +41,7 @@ test('M7 실 인코더 영상 한 사람 — 시간당 원시 파트 크기', { 
 
   const parts = readdirSync(raw).filter((f) => f.endsWith('.mcap'))
   const rawBytes = parts.reduce((s, f) => s + statSync(join(raw, f)).size, 0)
-  const frames = (rawtool(['frames', raw, user]).frames as Frame[]) ?? []
+  const frames = (rawtool(['frames', raw, rawStem(raw, user)]).frames as Frame[]) ?? []
   const video = frames.filter((f) => f[7] === 'v')
   const audio = frames.filter((f) => f[7] === 'a')
   const span = video.length > 1 ? ((video[video.length - 1][1] - video[0][1]) >>> 0) / 90_000 : 0

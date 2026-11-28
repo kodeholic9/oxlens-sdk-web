@@ -3,7 +3,7 @@
 // ★3층의 몫만 본다 — 실 인코더(크로뮴 가짜 장치)의 프레임을 oxpeer 가 받아 파일로 쓰면 그 파일이 디코드되나 · oxpeer 가 낸 진짜 코덱 표본(ffmpeg)을 브라우저가 디코드하나.
 // oxpeer 실행 파일 · 예제(녹화기 oxrec · 에이전트 예제 agent_echo · AI 브리지 oxbridge-ai — 워크스페이스 crates/ 꼴 context 202611/20261112g)는 하네스가 짓고 띄워 ★결과물만 읽는다(2층 labs 와 같은 출처 분리). cargo · ffmpeg 가 없으면 건너뛰지 않고 실패한다(값이 0 ≠ 못 쟀다).
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -86,6 +86,19 @@ export function decodeStream(file: string, kind: 'v' | 'a'): number {
 }
 
 export const readJson = (f: string): unknown => JSON.parse(readFileSync(f, 'utf8'))
+
+/** 원시 파트 이름 `<recording_id>-<run>-NNNN.mcap`(run = 기록기를 지은 때 UTC ms · SDK:RULE-PLAT-REC-PART)에서 기록기 stem(`<recording_id>-<run>`)을 읽는다 —
+ *  `rawtool` 은 stem 으로 그 사슬을 연다. 기록기가 하나가 아니거나(되살림) 옛 꼴 이름이면 던진다(조용히 0 파트를 읽지 않는다). */
+export function rawStem(rawDir: string, user: string): string {
+  const stems = new Set<string>()
+  for (const f of readdirSync(rawDir).filter((x) => x.startsWith(`${user}-`) && x.endsWith('.mcap'))) {
+    const m = /^(.*-\d+)-\d{4}\.mcap$/.exec(f)
+    if (!m || m[1] === user) throw new Error(`원시 파트 이름이 \`${user}-<run>-NNNN.mcap\` 꼴이 아니다: ${f}`)
+    stems.add(m[1])
+  }
+  if (stems.size !== 1) throw new Error(`기록기(run)가 하나여야 한다 — ${[...stems].join(', ') || '파트 없음'}`)
+  return [...stems][0]
+}
 
 /** rawtool 하위 명령 하나 — 표준 출력 JSON(원시 파트 읽기 · SDK:RULE-PLAT-REC-RAW) */
 export function rawtool(args: string[]): Record<string, unknown> {
