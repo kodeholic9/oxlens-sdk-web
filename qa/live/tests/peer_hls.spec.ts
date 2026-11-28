@@ -102,6 +102,49 @@ test('PEER-MIX-03 브라우저 발행을 oxpeer 녹화기가 HLS 로 쓰고 기�
   expect(r.audioBytes, 'Opus 음성을 디코드했다').toBeGreaterThan(0)
 })
 
+test('PEER-MIX-05 해상도 고정 발행 — 요청한 키프레임이 와서 목표 길이 T 마다 자른다(끊김 없는 경계 · 조각 길이 ≈ T)', { annotation: { type: 'spec', description: 'SDK:RULE-PLAT-REC-HLS · SDK:RULE-PLAT-SERVER' } }, async ({ browser }) => {
+  // ★PEER-MIX-03 은 브라우저 인코더가 올라가는 해상도(대역 추정이 오르는 동안 크기가 바뀐다) 위에서 잰다 — 조각이 크기 바뀜(끊김)에서도 잘린다.
+  //   이 판은 ★해상도를 처음부터 고정해(단일 층 · 캡처 320×180 — 인코더가 올라갈 위가 없다 · maintain-resolution) 「T 로 자르는 길」만 남긴다 — 요청한 키프레임이 돌아오지 않으면(PLI 길 결함) 조각이 T 로 안 잘려 빨강이다.
+  test.setTimeout(120_000)
+  const ROOM = S.room('rec5')
+  await ensureRoom(ROOM)
+  const ctx = await browser.newContext()
+  const a = await S.open(ctx, { userId: S.user('U05') })
+  await a.call('join', ROOM, 'talk')
+  await a.call('enableMic')
+  await a.call('enableCamera', { simulcast: false, width: 320, height: 180, frameRate: 15, encoding: { degradationPreference: 'maintain-resolution', maxBitrate: 500_000 } })
+  const out = join(OUT, 'mix05')
+  rmSync(out, { recursive: true, force: true })
+  mkdirSync(out, { recursive: true })
+  const rec = runPeer('oxrec', ['--room', ROOM, '--out', out, '--secs', '14', '--user', S.user('REC5'), '--hls'])
+  await rec.joined
+  const summary = await rec.done
+  const streams = (summary.hls as Array<{ owner?: string; refused?: string | null; event: string; segments: unknown[]; keyframe_requests: number; over_target: number }>) ?? []
+  const mine = streams.find((s) => s.owner === S.user('U05'))
+  expect(mine, '브라우저 사람의 HLS 묶음이 있다').toBeTruthy()
+  const pl = readFileSync(mine!.event, 'utf8')
+  await test.info().attach('event.m3u8', { path: mine!.event, contentType: 'application/vnd.apple.mpegurl' })
+  const durs = [...pl.matchAll(/^#EXTINF:([0-9.]+)/gm)].map((m) => Number(m[1]))
+  const discs = (pl.match(/^#EXT-X-DISCONTINUITY$/gm) ?? []).length
+  const maps = (pl.match(/^#EXT-X-MAP:/gm) ?? []).length
+  console.log('[PEER-MIX-05]', JSON.stringify({ segments: mine!.segments.length, durs, discs, maps, keyframe_requests: mine!.keyframe_requests, over_target: mine!.over_target }))
+  expect(mine!.segments.length, '14초 녹화 · 목표 4초 — 조각 셋 이상').toBeGreaterThanOrEqual(3)
+  expect(maps, '해상도가 고정이라 init 은 하나다 — 크기가 바뀌었다면 이 판의 전제가 깨졌다').toBe(1)
+  expect(discs, '처음 init 말고는 끊김이 없다(크기가 안 바뀐다)').toBeLessThanOrEqual(1)
+  expect(durs.length - Math.max(discs, 1), 'T 로 잘린 경계(DISCONTINUITY 없는 경계) 수 — 조각 수 − 끊김 수').toBeGreaterThanOrEqual(2)
+  for (const d of durs.slice(0, -1)) {
+    expect(d, '조각 길이 ≈ T(4 s) + 키프레임 도착 여유').toBeGreaterThanOrEqual(3.9)
+    expect(d, '조각 길이 ≈ T + 0.1~0.3 s — 크게 넘으면 요청한 키프레임이 안 온 것').toBeLessThanOrEqual(4.6)
+  }
+  expect(mine!.over_target, 'TARGETDURATION 안에 잘렸다').toBe(0)
+  expect(mine!.keyframe_requests, '조각 경계마다 키프레임을 요청했다').toBeGreaterThanOrEqual(mine!.segments.length - 1)
+  const p = await (await browser.newContext()).newPage()
+  const r = await play(p, mine!.event, 30_000)
+  expect(r.widths.length, '재생 중 본 화면 크기가 하나(해상도 고정)').toBe(1)
+  expect(r.error, '재생기 오류').toBeNull()
+  expect(r.ended, 'ENDLIST 까지 재생했다').toBe(true)
+})
+
 test('PEER-MIX-04 해상도가 바뀐 HLS(끊김 · init 교체)를 기본 재생기가 건너 재생한다', { annotation: { type: 'spec', description: 'SDK:RULE-PLAT-REC-HLS' } }, async ({ browser }) => {
   test.setTimeout(240_000)
   execFileSync('bash', ['scripts/media_check.sh'], { cwd: OXPEER_DIR, stdio: 'pipe' })
