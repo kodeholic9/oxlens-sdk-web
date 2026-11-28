@@ -134,7 +134,9 @@ test('PEER-MIX-05 해상도 고정 발행 — 요청한 키프레임이 와서 �
   expect(durs.length - Math.max(discs, 1), 'T 로 잘린 경계(DISCONTINUITY 없는 경계) 수 — 조각 수 − 끊김 수').toBeGreaterThanOrEqual(2)
   for (const d of durs.slice(0, -1)) {
     expect(d, '조각 길이 ≈ T(4 s) + 키프레임 도착 여유').toBeGreaterThanOrEqual(3.9)
-    expect(d, '조각 길이 ≈ T + 0.1~0.3 s — 크게 넘으면 요청한 키프레임이 안 온 것').toBeLessThanOrEqual(4.6)
+    // ★요청한 키프레임이 서버 PLI 간격(1 s)에 걸려 버려지면 녹화기가 간격마다 다시 요청한다(2e) — 그 조각은 T + 1 s 언저리(5.2 s)에서 잘린다. 목표 길이 T(4 s)에 간격 1 s + 도착 여유 0.5 s.
+    //   TARGETDURATION(6)을 넘으면(over_target) 요청이 회복되지 못한 것이다 — 아래에서 따로 0 을 요구한다.
+    expect(d, '조각 길이 ≈ T + 0.1~0.3 s(걸리면 T + 1 s) — 그보다 길면 요청한 키프레임이 안 온 것').toBeLessThanOrEqual(5.5)
   }
   expect(mine!.over_target, 'TARGETDURATION 안에 잘렸다').toBe(0)
   expect(mine!.keyframe_requests, '조각 경계마다 키프레임을 요청했다').toBeGreaterThanOrEqual(mine!.segments.length - 1)
