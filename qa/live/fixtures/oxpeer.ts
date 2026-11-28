@@ -3,7 +3,7 @@
 // ★3층의 몫만 본다 — 실 인코더(크로뮴 가짜 장치)의 프레임을 oxpeer 가 받아 파일로 쓰면 그 파일이 디코드되나 · oxpeer 가 낸 진짜 코덱 표본(ffmpeg)을 브라우저가 디코드하나.
 // oxpeer 실행 파일 · 예제(녹화기 oxrec · 에이전트 예제 agent_echo · AI 브리지 oxbridge-ai — 워크스페이스 crates/ 꼴 context 202611/20261112g)는 하네스가 짓고 띄워 ★결과물만 읽는다(2층 labs 와 같은 출처 분리). cargo · ffmpeg 가 없으면 건너뛰지 않고 실패한다(값이 0 ≠ 못 쟀다).
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -59,6 +59,8 @@ export function runPeer(name: 'agent_echo' | 'oxrec' | 'oxbridge-ai', args: stri
   })
   const done = new Promise<Record<string, unknown>>((res, rej) => {
     p.on('close', (code) => {
+      // 진단용(선택) — `QA_PEER_LOG_DIR` 가 있으면 실행 파일의 표준 오류(운영 로그 · 진단 줄)를 파일로 남긴다(실패 때만 꼬리 600자를 보이던 것을 되돌려 볼 수 있게)
+      if (process.env.QA_PEER_LOG_DIR) { try { mkdirSync(process.env.QA_PEER_LOG_DIR, { recursive: true }); writeFileSync(`${process.env.QA_PEER_LOG_DIR}/${name}-${Date.now()}.log`, err) } catch { /* 진단이 시험을 깨지 않는다 */ } }
       const line = out.split('\n').filter((x) => x.startsWith('{')).pop()
       if (code !== 0 || !line) rej(new Error(`${name} 실패(rc=${code}) — ${err.slice(-600)}`))
       else res(JSON.parse(line) as Record<string, unknown>)
