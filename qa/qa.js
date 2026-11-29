@@ -193,6 +193,16 @@ const qa = {
     await t.setMuted(m)
     return { id: t.trackId, muted: t.muted }
   },
+  /** 내 트랙을 끈다(LocalTrack.stop) — SDK 표면 그대로 · 발행을 내리고 Source 를 멈춘다 */
+  async stopLocal(trackId) {
+    const t = state.client.media.tracks.find((x) => x.trackId === trackId)
+    await t.stop()
+    return { id: trackId, state: t.state }
+  },
+  /** ★진단 — 내 트랙의 캡처 트랙(readyState · enabled)과 소유 · 음소거. 판정하지 않는다 */
+  localCapture() {
+    return state.client.media.tracks.map((t) => ({ id: t.trackId, kind: t.kind, source: t.source, owner: t.owner, muted: t.muted, readyState: t.mediaStreamTrack?.readyState ?? null, enabled: t.mediaStreamTrack?.enabled ?? null, deviceId: t.mediaStreamTrack?.getSettings?.().deviceId ?? null }))
+  },
   async setLocalDuplex(trackId, d) {
     const t = state.client.media.tracks.find((x) => x.trackId === trackId)
     await t.setDuplex(d)

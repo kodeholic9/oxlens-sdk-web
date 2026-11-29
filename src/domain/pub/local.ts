@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-PUB-API · SDK:RULE-PUB-DUPLEX-SWITCH · SDK:RULE-PUB-DENIED · SDK:RULE-PUB-FMTP · SDK:RULE-SRC-PROFILE · SDK:IMPL-SRC-BLOCKS Source · Encoder · SDK:RULE-FLR-MIC-POWER · SDK:RULE-MOD-TEARDOWN · SDK:RULE-MOD-AREA-MIRROR domain/pub · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-PUB-API · SDK:RULE-PUB-DUPLEX-SWITCH · SDK:RULE-PUB-DENIED · SDK:RULE-PUB-FMTP · SDK:RULE-SRC-PROFILE · SDK:IMPL-SRC-BLOCKS Source · Encoder · SDK:RULE-FLR-MIC-POWER · SDK:RULE-SRC-CAMERA-MUTE · SDK:RULE-MOD-TEARDOWN · SDK:RULE-MOD-AREA-MIRROR domain/pub · model: claude-opus-5-5
 import * as PUB from '../gen/publish_client.js'
 import * as PBn from '../gen/pub_binding.js'
 import type { PublishTrack, TrackSetRes } from '../../internal/wire/ws.js'
@@ -119,6 +119,9 @@ export class LocalCore {
   opts: TrackOptions
   /** 외부 소스가 걸린 동안 보관하는 자기 장치 트랙(replaceSource — cold 미적용) */
   private deviceTrack: MediaStreamTrack | null = null
+  /** 음소거가 카메라 캡처를 멈췄다(SDK:RULE-SRC-CAMERA-MUTE) · 풀 때 먼저 잡을 장치 */
+  private released = false
+  private resumeDevice: string | undefined
   /** Encoder 게이트 — 열렸을 때만 sender 에 source 를 얹는다(SDK:IMPL-SRC-BLOCKS 셋째 축) */
   private gate = false
   private chain: Promise<unknown> = Promise.resolve()
@@ -188,7 +191,7 @@ export class LocalCore {
   }
 
   private watchTrack(t: MediaStreamTrack): void {
-    t.addEventListener('ended', () => { if (t === this.track && this.owner === 'sdk' && !this.ended && !this.cold) void this.media.deviceLost(this) })
+    t.addEventListener('ended', () => { if (t === this.track && this.owner === 'sdk' && !this.ended && !this.cold && !this.released) void this.media.deviceLost(this) })
   }
 
   // ── 입구 표 — 위 결합 ENTRY 를 지나 한 걸음 ─────────────────────────────
@@ -306,6 +309,8 @@ export class LocalCore {
   private duplexApplied(): void {
     this.muted = false
     this.track.enabled = true
+    // 전환이 음소거를 풀었다 — 음소거로 멈춘 카메라는 다시 잡는다(SDK:RULE-SRC-CAMERA-MUTE · 실패하면 캡처 없이 남는다)
+    if (this.released && this.owner === 'sdk') void this.recapture().then((t) => this.adopt(t), (e) => this.media.log.warn('카메라 다시 잡기 실패', { err: String(e) }))
     if (this.st.half) this.armCold()
     else this.coldTimer.stop()
     const sender = this.sender
@@ -630,18 +635,51 @@ export class LocalCore {
 
   // ── 트랙 설정(연:PUB.op.TRACK_SET) — 끝난 트랙(닫힌 핸들)의 조작은 closed · CLOSED(SDK:IMPL-ERR-TYPE) ──
 
-  /** mute — 손잡이는 track.enabled(인코더는 돈다) · 반이중은 mute 가 없다(wire 전에 거절) · 발행 전이면 로컬만 */
+  /**
+   * mute — 손잡이는 track.enabled · 반이중은 mute 가 없다(wire 전에 거절) · 발행 전이면 로컬만.
+   * SDK 가 연 카메라는 음소거에 캡처를 멈추고(장치를 놓는다) 풀 때 같은 장치를 다시 잡아 같은 송신기에 얹는다(SDK:RULE-SRC-CAMERA-MUTE) —
+   * 다시 잡기가 실패하면 요청 없이 음소거로 남고 · 요청이 실패하면 잡은 트랙을 멈춘다.
+   */
   setMuted(m: boolean): Promise<void> {
     return this.locked(async () => {
       if (this.ended) throw closedFault()
       if (this.duplex === 'half') throw stateFault('STATE_HALF_DUPLEX_NO_MUTE')
+      const fresh = !m && this.released && this.owner === 'sdk' ? await this.recapture() : null
       const link = this.link
-      if (!this.trackId || !this.roomId || !link) { this.muted = m; this.track.enabled = !m; return }
-      const r = await link.request('TRACK_SET', { room_id: this.roomId, ...this.media.joinIdIn(this.roomId), track_id: this.trackId, muted: m })
-      if (!r.ok) throw fromFailure(r.body)
+      if (this.trackId && this.roomId && link) {
+        const r = await link.request('TRACK_SET', { room_id: this.roomId, ...this.media.joinIdIn(this.roomId), track_id: this.trackId, muted: m })
+        if (!r.ok) { fresh?.stop(); throw fromFailure(r.body) }
+      }
       this.muted = m
+      if (fresh) await this.adopt(fresh)
       this.track.enabled = !m
+      if (m && this.releasesOnMute && !this.released) this.release()
     })
+  }
+
+  /** 음소거가 캡처를 멈추는 트랙 — SDK 가 연 카메라만(앱이 준 트랙 · 마이크 · 화면은 enabled 만 — SDK:RULE-SRC-CAMERA-MUTE 대상 밖) */
+  private get releasesOnMute(): boolean { return this.kind === 'video' && this.source === 'camera' && this.owner === 'sdk' }
+
+  /** 캡처 정지 — 풀 때 명시 선택이 없으면 지금 장치를 먼저 잡는다 */
+  private release(): void {
+    this.resumeDevice = this.track.getSettings?.().deviceId
+    this.released = true
+    this.track.stop()
+    this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.camera_off', 'mute')
+  }
+
+  /** 다시 잡기 — 명시 선택 · 멈추기 전 장치 · 자동 순(저장 제약 그대로) */
+  private recapture(): Promise<MediaStreamTrack> { return this.acquireAgain(this.opts.deviceId ?? this.resumeDevice) }
+
+  /** 다시 잡은 트랙을 source 로 — 게이트가 열려 있을 때만 sender 에 얹는다(같은 송신기 · 같은 SSRC) */
+  private async adopt(t: MediaStreamTrack): Promise<void> {
+    this.track = t
+    this.released = false
+    this.resumeDevice = undefined
+    this.watchTrack(t)
+    this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.camera_on', 'mute')
+    const sender = this.sender
+    if (sender && this.gate) await sender.replaceTrack(t)
   }
 
   /** duplex 전환 — 입구 setDuplex(TRACK_SET{duplex}) · 응답 뒤에만 바꾼다 · 재발행 · 재협상 없음(SDK:RULE-PUB-DUPLEX-SWITCH · 위 PUB.C.any.set_duplex) */
@@ -683,19 +721,22 @@ export class LocalCore {
         this.track = this.deviceTrack
         this.deviceTrack = null
         this.owner = 'sdk'
+        // 음소거로 멈춘 카메라인데 그 사이 음소거가 풀렸다 — 같은 장치를 다시 잡는다(SDK:RULE-SRC-CAMERA-MUTE)
+        if (this.released && !this.muted) { await this.adopt(await this.recapture()); return }
       }
       const sender = this.sender
       if (sender && this.gate) await sender.replaceTrack(this.track)
     })
   }
 
-  /** 장치 전환 — sdk 소유만 · replaceTrack 이라 SSRC 보존 · null 이면 OS 기본(자동) · cold 면 저장 제약만 바꾼다 */
+  /** 장치 전환 — sdk 소유만 · replaceTrack 이라 SSRC 보존 · null 이면 OS 기본(자동) · cold · 음소거로 캡처를 멈춘 카메라면 저장 제약만 바꾼다(다음 데우기 · 풀기가 잡는다) */
   switchTo(deviceId: string | null): Promise<void> {
     return this.locked(async () => {
       if (this.owner !== 'sdk' || this.ended) return
       const { deviceId: _was, ...rest } = this.opts
       this.opts = deviceId ? { ...rest, deviceId } : rest
-      if (this.cold) return
+      if (this.released) this.resumeDevice = undefined
+      if (this.cold || this.released) return
       const next = await this.acquireAgain(deviceId ?? undefined)
       const old = this.track
       this.track = next

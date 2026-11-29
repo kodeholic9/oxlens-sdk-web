@@ -631,6 +631,69 @@ test('SD-API-MEDIA-SWITCH-DEVICE — id 면 명시 고정(새 장치를 따라�
   assert.equal(devOf(nav.gum.at(-1)!), 'mic-3', '다음 데우기가 바뀐 제약으로 잡는다')
 })
 
+/** 그 요청이 나갈 때까지 틱을 돈다(다시 잡기 · 요청이 비동기 사슬이라) */
+async function untilReq(x: X, op: number, n: number): Promise<void> {
+  for (let i = 0; i < 50 && x.r.ws.requests(op).length < n; i++) await tick()
+}
+
+test('K-sym-RULE-SRC-CAMERA-MUTE-1 · K-sym-RULE-SRC-CAMERA-MUTE-2 — SDK 가 연 카메라의 음소거는 장치 트랙을 멈추고 풀면 같은 장치를 다시 잡아 같은 sender 에 얹는다(재협상 · 재발행 0) · 앱이 준 트랙 · 마이크는 enabled 만', async () => {
+  const x = await pubUp()
+  const p = x.r.c.media.enableCamera()
+  await settlePublish(x, 't-cam')
+  const cam = await p
+  const g0 = nav.gum.filter((g) => g.kind === 'video')
+  const first = g0.at(-1)!.track
+  const sender = x.peer.slots.find((s) => s.kind === 'video')!.transceiver.sender
+  const rep0 = sender.replaced.length
+  const [nego0, adds0] = [x.peer.assembled, pubReqs(x, 'add').length]
+  const sets = x.r.ws.requests(Op.TRACK_SET).length
+
+  const m = cam.setMuted(true); await untilReq(x, Op.TRACK_SET, sets + 1)
+  assert.equal(first.stops, 0, '요청이 성공하기 전에는 장치를 멈추지 않는다')
+  answerLast(x, Op.TRACK_SET); await m
+  assert.deepEqual([cam.muted, first.stops, first.readyState, cam.owner], [true, 1, 'ended', 'sdk'], 'K-sym-RULE-SRC-CAMERA-MUTE-1① — 음소거하면 SDK 가 연 카메라의 장치 트랙을 멈춘다 · 소유는 sdk 그대로')
+  assert.equal(sender.replaced.length, rep0, 'K-sym-RULE-SRC-CAMERA-MUTE-1① — 게이트 축이 아니다(replaceTrack(null) 0)')
+
+  // 다시 잡기 실패 — 요청 0 · 음소거 그대로
+  const md = (globalThis.navigator as unknown as { mediaDevices: { getUserMedia: (c: MediaStreamConstraints) => Promise<unknown> } }).mediaDevices
+  const real = md.getUserMedia
+  md.getUserMedia = async (c) => { if (c.video) throw Object.assign(new Error('busy'), { name: 'NotReadableError' }); return real(c) }
+  const sets1 = x.r.ws.requests(Op.TRACK_SET).length
+  const e = await cam.setMuted(false).catch((err: unknown) => err)
+  md.getUserMedia = real
+  assert.ok(e instanceof OxLensError && e.category === 'device', '다시 잡기 실패는 device 로 reject')
+  assert.deepEqual([x.r.ws.requests(Op.TRACK_SET).length, cam.muted], [sets1, true], 'K-sym-RULE-SRC-CAMERA-MUTE-1④ — 다시 잡기가 실패하면 트랙 설정 요청 0 · 음소거 그대로')
+
+  const u = cam.setMuted(false); await untilReq(x, Op.TRACK_SET, sets1 + 1)
+  const again = nav.gum.at(-1)!
+  assert.deepEqual([again.kind, devOf(again)], ['video', 'cam-1'], 'K-sym-RULE-SRC-CAMERA-MUTE-1② — 명시 선택이 없으면 멈추기 전에 쓰던 장치를 다시 잡는다')
+  answerLast(x, Op.TRACK_SET); await u
+  assert.deepEqual([cam.muted, cam.mediaStreamTrack === (again.track as unknown as MediaStreamTrack), cam.mediaStreamTrack.enabled, cam.owner], [false, true, true, 'sdk'], 'K-sym-RULE-SRC-CAMERA-MUTE-1② — 새 트랙이 source · enabled · 소유 sdk')
+  assert.deepEqual([sender.replaced.length, sender.replaced.at(-1)], [rep0 + 1, again.track.id], 'K-sym-RULE-SRC-CAMERA-MUTE-1② — 같은 송신기에 replaceTrack(new) 한 번')
+  assert.deepEqual([x.peer.assembled, pubReqs(x, 'add').length], [nego0, adds0], 'K-sym-RULE-SRC-CAMERA-MUTE-2① — 풀기에 재협상 0 · 발행 요청 0')
+
+  // 음소거 중 switchDevice — 즉시 잡지 않고 저장만 · 다음 풀기가 그 장치를 잡는다
+  const m2 = cam.setMuted(true); await untilReq(x, Op.TRACK_SET, x.r.ws.requests(Op.TRACK_SET).length + 1); answerLast(x, Op.TRACK_SET); await m2
+  nav.devices = [...nav.devices, dev('videoinput', 'cam-2')]
+  const n1 = nav.gum.length
+  await x.r.c.media.switchDevice('videoinput', 'cam-2')
+  assert.equal(nav.gum.length, n1, 'K-sym-RULE-SRC-CAMERA-MUTE-1④ — 음소거 중 switchDevice 는 획득 0(저장만)')
+  const u2 = cam.setMuted(false); await untilReq(x, Op.TRACK_SET, x.r.ws.requests(Op.TRACK_SET).length + 1); answerLast(x, Op.TRACK_SET); await u2
+  assert.deepEqual([nav.gum.length, devOf(nav.gum.at(-1)!), cam.mediaStreamTrack.readyState], [n1 + 1, 'cam-2', 'live'], 'K-sym-RULE-SRC-CAMERA-MUTE-1④ — 풀면 저장한 장치를 잡는다')
+
+  // 대조군 — 마이크(SDK) · 앱이 준 카메라 트랙은 enabled 만
+  const t = await mic(x)
+  const micTrack = nav.gum.filter((g) => g.kind === 'audio').at(-1)!.track
+  const mm = t.setMuted(true); await tick(); answerLast(x, Op.TRACK_SET); await mm
+  assert.deepEqual([micTrack.stops, micTrack.enabled], [0, false], 'K-sym-RULE-SRC-CAMERA-MUTE-1③ — 마이크는 enabled 만(stop 0)')
+  const own = ft('video', 'canvas')
+  const ep = x.r.c.media.publish(own as unknown as MediaStreamTrack, { source: 'camera' })
+  await settlePublish(x, 't-own')
+  const ext = await ep
+  const em = ext.setMuted(true); await tick(); answerLast(x, Op.TRACK_SET); await em
+  assert.deepEqual([ext.owner, own.stops, own.enabled], ['external', 0, false], 'K-sym-RULE-SRC-CAMERA-MUTE-1③ — 앱이 준 카메라 트랙은 enabled 만(stop 0)')
+})
+
 /** src 의 코드(주석 뺀)에서 그 무늬가 나오는 파일 */
 function codeHits(re: RegExp): string[] {
   const root = join(process.cwd(), 'src')
