@@ -3,6 +3,9 @@
 // ★API 비밀은 브라우저에 두지 않는다(연:RULE-TRN-HTTP-AUTH-TWO) — 페이지는 이 서버의 POST /token 만 부른다.
 // --https: 다른 기기(폰)에서 붙는 판 — 브라우저는 https 에서만 마이크 · 카메라를 연다. 이 서버가 LAN IP 인증서(mkcert)로 https 를 열고
 //          hub 접속점(HTTP · WebSocket)을 같은 주소 아래로 중계한다 — 페이지가 wss 로 붙고 인증서 허용은 한 번이면 된다. 미디어(RTP)는 sfud 로 곧장 간다.
+//          ★중계는 클라 접두(`/media`) 하나를 통째 넘긴다(운영:RULE-AUTH-THREE — 운영 경로 `/admin` · `/healthz` 는 hub 루트에만 있어 접두 밑에 없다).
+//          hub 는 loopback 요청을 토큰 없이 통과시키고 중계된 요청은 전부 loopback 이라, 접두가 없는 접속점(루트)은 중계하지 않는다 — 운영 API 가 망에 열린다.
+//          접두 밑인지는 정규화한 경로로 가리고 hub 에도 그 경로를 보낸다(`..` · `%2e` 로 접두 밖을 가리키는 요청은 접두 밖이다).
 import { execFileSync } from 'node:child_process'
 import dgram from 'node:dgram'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
@@ -26,6 +29,7 @@ const RECORD = process.env.OXLENS_RECORD === '1'                          // 방
 const CHAT_SEED = process.env.OXLENS_CHAT_SEED                           // 예: ../oxlens-sfu/target/debug/chat_seed
 const CHAT_DB = process.env.OXLENS_CHAT_DB                               // 서버 시스템 파일 [chat] db 와 같은 값(예: sqlite:/tmp/oxlens/chat.db)
 const HUB = new URL(BASE)
+const HUB_PATH = HUB.pathname.replace(/\/+$/, '')                         // 클라 접두 — 루트면 ''
 const CERTS = join(HERE, '.certs')
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.map': 'application/json' }
@@ -102,8 +106,14 @@ function tlsFor(ip) {
   return { cert: readFileSync(cert), key: readFileSync(key), ca: existsSync(ca) ? readFileSync(ca) : null }
 }
 
-function proxyHttp(req, res) {
-  const up = request({ host: HUB.hostname, port: Number(HUB.port || 80), method: req.method, path: req.url, headers: req.headers }, (r) => {
+// 중계할 경로 — 정규화한 경로가 클라 접두 밑이면 그 경로(+ 질의) · 아니면 null
+function relayPath(rawUrl) {
+  const u = new URL(rawUrl ?? '/', 'http://localhost')
+  return u.pathname === HUB_PATH || u.pathname.startsWith(`${HUB_PATH}/`) ? u.pathname + u.search : null
+}
+
+function proxyHttp(req, res, path) {
+  const up = request({ host: HUB.hostname, port: Number(HUB.port || 80), method: req.method, path, headers: req.headers }, (r) => {
     res.writeHead(r.statusCode ?? 502, r.headers)
     r.pipe(res)
   })
@@ -112,9 +122,10 @@ function proxyHttp(req, res) {
 }
 
 function proxyUpgrade(req, socket, head) {
-  if (!req.url?.startsWith(HUB.pathname)) return socket.destroy()
+  const path = relayPath(req.url)
+  if (!path) return socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
   const up = connect(Number(HUB.port || 80), HUB.hostname, () => {
-    const lines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`]
+    const lines = [`${req.method} ${path} HTTP/${req.httpVersion}`]
     for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`)
     up.write(lines.join('\r\n') + '\r\n\r\n')
     if (head?.length) up.write(head)
@@ -130,7 +141,8 @@ let caCert = null
 
 async function handle(req, res) {
   const url = new URL(req.url ?? '/', `http://${req.headers.host}`)
-  if (HTTPS && url.pathname.startsWith(HUB.pathname)) return proxyHttp(req, res)
+  const relay = HTTPS ? relayPath(req.url) : null
+  if (relay) return proxyHttp(req, res, relay)
   if (HTTPS && url.pathname === '/ca.crt' && caCert) {
     res.writeHead(200, { 'Content-Type': 'application/x-x509-ca-cert', 'Content-Disposition': 'attachment; filename="oxlens-dev-ca.crt"' })
     return res.end(caCert)
@@ -157,6 +169,7 @@ async function handle(req, res) {
 }
 
 if (HTTPS) {
+  if (!HUB_PATH) throw new Error(`--https 중계는 클라 접두가 있는 접속점만 — ${BASE} 는 루트라 운영 경로(/admin)와 가를 수 없다(예: OXLENS_BASE=http://127.0.0.1:1974/media)`)
   const ip = await lanIp()
   const { cert, key, ca } = tlsFor(ip)
   caCert = ca
