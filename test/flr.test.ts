@@ -63,7 +63,7 @@ interface U {
   rx(m: C.Message): void
 }
 
-function unit(o: { half?: boolean } = {}): U {
+function unit(o: { half?: boolean; tailMs?: number } = {}): U {
   const sent: C.Message[] = []
   const labels: string[] = []
   const impossible: string[] = []
@@ -92,7 +92,7 @@ function unit(o: { half?: boolean } = {}): U {
     speakingRoom: 'ch-3' as string | null, selects: [] as string[],
     setSpeakingRoom: async (id: string) => { aff.selects.push(id); aff.speakingRoom = id },
   }
-  const f = new FloorCore(room as never, media as never, aff as never, { wakeDetectMs: 1000 }, LOG)
+  const f = new FloorCore(room as never, media as never, aff as never, { wakeDetectMs: 1000, pttTailMs: o.tailMs ?? 0 }, LOG)
   const states: PttState[] = []
   const ev: Record<Extra | 'speaker', unknown[]> = { granted: [], denied: [], revoked: [], queued: [], released: [], speaker: [] }
   f.events.on('state', (s) => states.push(s))
@@ -1678,4 +1678,101 @@ test('C-cond-RULE-FLR-TRANSPORT-DC-1 — DC 가 끊긴 뒤에는 발언권 절�
   await u.f.release()
   await tick(120)
   u.f.dispose()
+})
+
+// ══ 말끝 — 손을 떼면 말끝을 보내고 놓는다(SDK:RULE-FLR-TALK-TAIL) ═══════════════════════════════
+
+const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+const TAIL = 40
+
+test('K-sym-RULE-FLR-TALK-TAIL-1 — 쥔 채 뗌: 말끝 동안 has_permission · 게이트 열림 · RELEASE 0 → 말끝 뒤 게이트 닫기 · RELEASE 하나 · 길이 0 이면 곧바로', async () => {
+  const u = unit({ tailMs: TAIL })
+  await pressed(u)
+  u.rx(granted())
+  const n = u.sent.length
+  let resolved = false
+  const done = u.f.release().then(() => { resolved = true })
+  await tick()
+  assert.deepEqual([u.f.st.cs, u.f.snapshot().phase, u.media.closed, msgs(u.sent.slice(n)), resolved], ['PERM', 'has_permission', 0, [], false], 'K-sym-RULE-FLR-TALK-TAIL-1① — 말끝 동안 발언권 · 송출 그대로 · 놓기 메시지 0 · release() 는 아직')
+  assert.ok(u.labels.includes('SDK.tail'), 'K-sym-RULE-FLR-TALK-TAIL-1① — 진단 전이 기록 SDK.tail')
+  await done
+  await Promise.resolve()
+  assert.deepEqual([u.f.st.cs, u.media.closed, msgs(u.sent.slice(n)), u.ev.released.length], ['PREL', 1, [C.Type.RELEASE], 0], 'K-sym-RULE-FLR-TALK-TAIL-1② — 말끝 뒤 위 입구 release — 게이트 닫기 1 · RELEASE 1(확인 전이라 released 사건은 아직)')
+  u.f.dispose()
+
+  const z = unit({ tailMs: 0 })
+  await pressed(z)
+  z.rx(granted())
+  const m = z.sent.length
+  await z.f.release()
+  await Promise.resolve()
+  assert.deepEqual([z.f.st.cs, z.media.closed, msgs(z.sent.slice(m))], ['PREL', 1, [C.Type.RELEASE]], 'K-sym-RULE-FLR-TALK-TAIL-1③ — pttTailMs 0 = 곧바로 놓는다(옛 동작)')
+  assert.ok(!z.labels.includes('SDK.tail'), 'K-sym-RULE-FLR-TALK-TAIL-1③ — 길이 0 이면 말끝 기록 0')
+  z.f.dispose()
+
+  const q = unit({ tailMs: TAIL })
+  await pressed(q)
+  const k = q.sent.length
+  await q.f.release()
+  assert.deepEqual([q.f.st.cs, msgs(q.sent.slice(k)), q.labels.includes('SDK.tail')], ['PREL', [C.Type.RELEASE], false], 'K-sym-RULE-FLR-TALK-TAIL-1④ — has_permission 밖(pending_request) 뗌은 말끝 없이 곧바로 위 입구(원문 6.2.4.4.3 → pending Release)')
+  q.f.dispose()
+})
+
+test('K-sym-RULE-FLR-TALK-TAIL-2 — 말끝은 pending_release 밖이다: 말끝 동안 T100 이 안 돈다 · 놓기 메시지는 말끝 뒤 한 번 · 다시 뗌은 새로 늘이지 않는다', async () => {
+  const u = unit({ tailMs: TAIL })
+  await pressed(u)
+  u.rx(granted())
+  const n = u.sent.length
+  const first = u.f.release()
+  await wait(TAIL / 2)
+  assert.deepEqual(FLR.armed(u.f.st).includes('T100'), false, 'K-sym-RULE-FLR-TALK-TAIL-2① — 말끝 동안 T100 0(위 입구를 아직 넣지 않았다)')
+  const second = u.f.release()
+  await Promise.all([first, second])
+  await Promise.resolve()
+  assert.deepEqual([msgs(u.sent.slice(n)), FLR.armed(u.f.st)], [[C.Type.RELEASE], ['T100']], 'K-sym-RULE-FLR-TALK-TAIL-2② — 두 번 떼도 RELEASE 하나 · T100 은 그 뒤에 선다')
+  assert.equal(u.labels.filter((l) => l === 'SDK.tail').length, 1, 'K-sym-RULE-FLR-TALK-TAIL-2② — 다시 뗌은 말끝을 새로 걸지 않는다')
+  u.f.dispose()
+})
+
+test('K-sym-RULE-FLR-TALK-TAIL-3 — 말끝 중 다시 누름: 말끝을 거두고 말을 잇는다(위 입구 0 · REQUEST 0 · 게이트 그대로 · 뒤에 놓기 0)', () => spying(async (spy) => {
+  const u = unit({ tailMs: TAIL })
+  await pressed(u)
+  u.rx(granted())
+  const n = u.sent.length
+  const pressN = spy.n('press')
+  let resolved = false
+  const done = u.f.release().then(() => { resolved = true })
+  await tick()
+  await u.f.press()
+  await done
+  assert.deepEqual([resolved, u.f.st.cs, u.media.closed, msgs(u.sent.slice(n)), spy.n('press') - pressN], [true, 'PERM', 0, [], 0], 'K-sym-RULE-FLR-TALK-TAIL-3① — release() 가 풀리고 has_permission 그대로 · 게이트 닫기 0 · 송신 0 · 위 입구 press 0')
+  assert.ok(u.labels.includes('SDK.tail_drop'), 'K-sym-RULE-FLR-TALK-TAIL-3① — 거둔 기록 SDK.tail_drop')
+  await wait(TAIL * 2)
+  assert.deepEqual([u.f.st.cs, u.media.closed, msgs(u.sent.slice(n))], ['PERM', 0, []], 'K-sym-RULE-FLR-TALK-TAIL-3② — 거둔 말끝은 뒤에 놓지 않는다')
+  await u.f.release()
+  await Promise.resolve()
+  assert.deepEqual([u.f.st.cs, msgs(u.sent.slice(n))], ['PREL', [C.Type.RELEASE]], 'K-sym-RULE-FLR-TALK-TAIL-3③ — 다시 떼면 새 말끝 뒤에 놓는다')
+  u.f.dispose()
+}))
+
+test('K-sym-RULE-FLR-TALK-TAIL-4 — 말끝 중 회수 · 퇴장: 말끝을 거두고 그 걸음의 mic.close 가 곧바로 닫는다(회수는 버퍼째 버림 · 놓기 메시지는 그 걸음 것 하나)', async () => {
+  for (const how of ['revoke', 'leave'] as const) {
+    const u = unit({ tailMs: TAIL })
+    await pressed(u)
+    u.rx(granted())
+    const n = u.sent.length
+    let resolved = false
+    const done = u.f.release().then(() => { resolved = true })
+    await tick()
+    if (how === 'revoke') u.rx(revoke(2))
+    else u.f.leave()
+    await done
+    await Promise.resolve()
+    const want = how === 'revoke' ? [C.Type.RELEASE] : []
+    assert.deepEqual([resolved, u.media.closed, msgs(u.sent.slice(n))], [true, 1, want], `K-sym-RULE-FLR-TALK-TAIL-4① — ${how}: release() 가 풀리고 게이트 닫기 1(곧바로) · 놓기 메시지 ${want.length}`)
+    assert.ok(u.labels.includes('SDK.tail_drop'), `K-sym-RULE-FLR-TALK-TAIL-4① — ${how}: 거둔 기록`)
+    await wait(TAIL * 2)
+    assert.deepEqual([u.media.closed, msgs(u.sent.slice(n))], [1, want], `K-sym-RULE-FLR-TALK-TAIL-4② — ${how}: 거둔 말끝은 뒤에 위 입구를 넣지 않는다(놓기 메시지 · 게이트 닫기 더 0)`)
+    u.f.dispose()
+  }
 })

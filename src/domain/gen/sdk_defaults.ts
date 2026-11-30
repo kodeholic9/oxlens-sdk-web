@@ -2,6 +2,7 @@
 // ★생성 파일 — context/spec/policy/keys.ts SDK_DEFAULTS 가 정본(gen/policy.mts). 값이 연 원장 · SDK 정의서에 있는 것(canon)은 여기 없다. 앱이 안 준 칸(undefined · null)은 이 값으로 채운다.
 export const DEFAULTS = {
   micColdAfterMs: 30000,   // 무발화 뒤 `cold` 진입
+  pttTailMs: 300,   // 손 뗀 뒤 말끝을 보내는 길이(`has_permission` 에서 송출을 연 채 두고 그 뒤에 놓는다)
   deviceAcquireTimeoutMs: 30000,   // `getUserMedia` 대기 상한(프롬프트 방치 포함)
   opusFmtpDefault: {"usedtx":1,"useinbandfec":1,"stereo":0},   // `1pc` 에서 `PeerLink` 단위로 굳는 opus `fmtp` 선호
   simulcastLayers: [{"rid":"l","scaleResolutionDownBy":4,"maxBitrate":160000,"maxFramerate":20,"scalabilityMode":"L1T3"},{"rid":"m","scaleResolutionDownBy":2,"maxBitrate":450000,"maxFramerate":20,"scalabilityMode":"L1T3"},{"rid":"h","scaleResolutionDownBy":1,"maxBitrate":1650000,"maxFramerate":30,"scalabilityMode":"L1T3"}],   // 카메라 시뮬캐스트 세 단 — `sendEncodings`(낮은 품질부터 `l` → `m` → `h` · 층마다 시간 층 셋)

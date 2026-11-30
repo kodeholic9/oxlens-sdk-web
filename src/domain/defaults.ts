@@ -56,6 +56,8 @@ export interface ClientOptions {
   readonly captureDefaults?: { readonly camera?: CameraDefaults | null } | null
   readonly silenceWindowMs?: number | null
   readonly adaptiveStreamSettleMs?: number | null
+  /** 손 뗀 뒤 말끝을 보내는 길이(ms · 0 = 곧바로 놓는다 — SDK:RULE-FLR-TALK-TAIL) */
+  readonly pttTailMs?: number | null
 }
 
 export interface Settings {
@@ -83,6 +85,7 @@ export interface Settings {
   readonly silenceWindowMs: number
   readonly adaptiveStreamSettleMs: number
   readonly micColdAfterMs: number
+  readonly pttTailMs: number
   readonly playoutDelayMs: number | null
   readonly quality: typeof DEFAULTS.quality
 }
@@ -118,6 +121,7 @@ export function settle(o: ClientOptions): Settings {
     silenceWindowMs: pick(o.silenceWindowMs, DEFAULTS.silenceWindowMs),
     adaptiveStreamSettleMs: pick(o.adaptiveStreamSettleMs, DEFAULTS.adaptiveStreamSettleMs),
     micColdAfterMs: DEFAULTS.micColdAfterMs,
+    pttTailMs: Math.max(0, pick(o.pttTailMs, DEFAULTS.pttTailMs)),
     playoutDelayMs: DEFAULTS.playoutDelayMs,
     quality: DEFAULTS.quality,
   }

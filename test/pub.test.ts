@@ -223,7 +223,7 @@ test('SD-ENTRY-PUB-FLOOR-OPEN · SD-ENTRY-PUB-FLOOR-CLOSE — 발언권 허가 �
     assert.deepEqual([PB.effect('mic.open'), PB.effect('mic.close')], [{ seam: 'PUB' }, { seam: 'PUB' }], 'SD-ENTRY-PUB-FLOOR-OPEN — 발언권 결합은 mic.* 를 발행 이음매로만 넘긴다(동작 행 아님)')
     const FLR_FX = ['mic.close', 'mic.open', 'media.render', 'app.speaker_none', 'app.floor_unreliable', 'app.floor_reliable', 'app.speaker', 'app.granted', 'app.denied', 'app.queued', 'app.revoked', 'app.granted_queued', 'app.request_timeout', 'app.queue_timeout', 'app.grant_expired'] as const
     assert.deepEqual(FLR_FX.map((f) => (PB.effect(f) as { action?: string }).action).filter((a) => a && a.startsWith('gate')), [], 'SD-ENTRY-PUB-FLOOR-OPEN — 발언권 효과 표에 게이트 행 0(게이트는 발행 효과 track.attach · track.detach 의 몫)')
-    const x = await pubUp()
+    const x = await pubUp({ pttTailMs: 0 })
     const h = await halfMic(x)
     assert.deepEqual([spy.n('floorOpen'), spy.n('floorClose')], [0, 0], '발행 · 등록만으로는 0')
     grant(x)
@@ -366,7 +366,7 @@ test('SD-EFFECT-PUB-APP-REVOKED · SD-EFFECT-PUB-TRANSCEIVER-INACTIVE — 서버
 test('SD-EFFECT-PUB-TRACK-ATTACH · SD-EFFECT-PUB-TRACK-DETACH — 위 효과 track.attach → gate.open(허가 전 송출 0) · track.detach → gate.close(곧바로) · 결합 plan() 이 낸다', async () => {
   const spy = spyOn()
   try {
-    const x = await pubUp()
+    const x = await pubUp({ pttTailMs: 0 })
     const h = await halfMic(x)
     const s = x.peer.slots[0]!.transceiver.sender
     assert.deepEqual(s.replaced, [], 'SD-EFFECT-PUB-TRACK-ATTACH — 허가 전 sender 에 얹은 것 0(송출 0)')

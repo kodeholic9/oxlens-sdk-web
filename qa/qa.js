@@ -185,6 +185,35 @@ const qa = {
 
   async pttEnable(roomId) { await state.client.rooms.get(roomId).ptt.enable() },
 
+  /** 시험 신호 — 앱이 만든 소리 트랙(WebAudio 사인파 · 처음엔 소리 0)으로 반이중 마이크를 켠다(ptt.enable({ track }) 표면 그대로) */
+  async pttEnableTone(roomId, { freq = 440, level = 0.3 } = {}) {
+    const ctx = new AudioContext()
+    await ctx.resume()
+    const osc = ctx.createOscillator()
+    osc.frequency.value = freq
+    const gain = ctx.createGain()
+    gain.gain.value = 0
+    const dst = ctx.createMediaStreamDestination()
+    osc.connect(gain).connect(dst)
+    osc.start()
+    state.tone = { ctx, gain, level }
+    await state.client.rooms.get(roomId).ptt.enable({ track: dst.stream.getAudioTracks()[0] })
+  },
+  /** 소리를 켠다 — 켠 벽시계 시각(ms) */
+  toneOn() {
+    const t = state.tone
+    t.gain.gain.setValueAtTime(t.level, t.ctx.currentTime)
+    return Date.now()
+  },
+  /** ★소리를 끄는 같은 걸음에 손을 뗀다(마지막 음절 끝에서 버튼을 놓는 꼴) — 뗀 벽시계 시각(ms) · release 가 끝난 시각 */
+  async toneOffRelease(roomId) {
+    const t = state.tone
+    t.gain.gain.setValueAtTime(0, t.ctx.currentTime)
+    const at = Date.now()
+    await state.client.rooms.get(roomId).ptt.release()
+    return { at, resolvedAt: Date.now() }
+  },
+
   keepWarm(roomId, ms) { state.client.rooms.get(roomId).ptt.keepWarm(ms) },
 
   /** 학습 탐침 — 내 트랙의 속성을 산 채로 바꾼다 · 음소거(연:PUB.op.TRACK_SET muted) · 회의↔무전(연:PUB.op.TRACK_SET duplex) */

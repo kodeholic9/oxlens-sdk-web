@@ -589,6 +589,7 @@ test('SD-API-CREATE-CLIENT — 안 준 칸은 정책서 §4-1 기본값(연결 �
   assert.deepEqual(s, settle({ base: 'https://hub.example', token: 't' }))
   const o = settle({ base: 'b', token: 't', wobblyGraceMs: 7, massJitterMs: 0, unreachableAfter: null })
   assert.deepEqual([o.wobblyGraceMs, o.massJitterMs, o.unreachableAfter], [7, 0, DEFAULTS.unreachableAfter], 'SD-API-CREATE-CLIENT — 준 칸이 이긴다 · null 은 기본값')
+  assert.deepEqual([DEFAULTS.pttTailMs, s.pttTailMs, settle({ base: 'b', token: 't', pttTailMs: 0 }).pttTailMs, settle({ base: 'b', token: 't', pttTailMs: 120 }).pttTailMs], [300, 300, 0, 120], 'PL-SDK-PTT-TAIL-MS — 기본 300 · 준 값이 이긴다 · 0 = 곧바로 놓는다')
 })
 
 /** 끝날 때까지 — 새 소켓마다 open(답 있음/없음) · 망 실패(open 전 close) · 시계를 민다 */
