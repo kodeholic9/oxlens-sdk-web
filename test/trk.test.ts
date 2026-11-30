@@ -782,3 +782,84 @@ test('SD-API-LOCAL-TRACK-GET-STATS · SD-KNOB-GET-STATS(수신) — RemoteTrack.
   assert.deepEqual([a, b], [['mid0'], ['mid1']], 'SD-KNOB-GET-STATS — 수신 = 그 트랙 줄의 receiver.getStats · 다른 트랙 줄 0')
   await r.c.close()
 })
+
+// ══ 받기 멈춤 — 내 구독의 멈춤은 핸들 · 보기 관찰을 끝내지 않는다(SDK:RULE-TRK-RECV-PAUSE) ══════════════════
+
+test('K-sym-RULE-TRK-RECV-PAUSE-1①②③ · K-sym-RULE-TRK-RECV-PAUSE-2 — 보기가 숨어 adaptiveStream 이 멈추게 한 트랙은 줄이 빠져도 핸들 · 관찰이 남고(ended 0 · trackUnreachable 0 · 보기 srcObject 비움) 다시 보이면 멈춤을 풀어 같은 핸들로 영상이 돌아온다 · 대조군 멈추지 않은 트랙의 줄 잃음은 핸들 끝', async () => {
+  const o = observers()
+  try {
+    const r = await up({ adaptiveStreamSettleMs: 5 })
+    const h = await join(r, 'r1', { tracks: [tr('t2'), tr('t3')], mlines: [row('0', 't2'), row('1', 't3')] })
+    const v = h.tracks.find((t) => t.id === 't2')!
+    const other = h.tracks.find((t) => t.id === 't3')!
+    const handles: string[] = []
+    const unreachable: string[] = []
+    h.on('track', (t) => handles.push(t.id))
+    h.on('trackUnreachable', (i) => unreachable.push(i.id))
+    let ended = 0
+    const act: (MediaStreamTrack | null)[] = []
+    v.on('ended', () => { ended += 1 })
+    v.on('active', (x) => act.push(x.mediaStreamTrack))
+    let cur: unknown = null
+    const el = { autoplay: false, playsInline: false, muted: false, clientWidth: 960, clientHeight: 540, play: async () => undefined } as unknown as HTMLVideoElement
+    Object.defineProperty(el, 'srcObject', { get: () => cur, set: (x: unknown) => { cur = x } })
+    v.attach(el)
+    await tick(20)
+    const first = v.mediaStreamTrack
+    const paused = (): boolean | undefined => ((r.ws.last(Op.SUBSCRIBE_LAYER).body as { targets: { track_id: string; paused?: boolean }[] }).targets.find((x) => x.track_id === 't2')?.paused)
+
+    // ① 숨김 → 멈춤 요청 → 서버가 줄을 놓는다(상한 안에서도 — 연:RULE-SUB-FILL) · 그 줄은 다른 트랙(t9)이 다시 쓴다
+    o.visible(el, false)
+    await tick(20)
+    assert.equal(paused(), true, '판정 불가 — 숨긴 보기는 멈춤 요청(paused:true)을 낸다')
+    const reused = rx(r, '0')
+    await table(r, 2, [row('0', 't9'), row('1', 't3')])
+    await note(r, Op.TRACK_EVENT, trackEvent('add', [tr('t9')], 2))
+    await drain(r)
+    assert.deepEqual([ended, unreachable, v.mediaStreamTrack], [0, [], null], 'K-sym-RULE-TRK-RECV-PAUSE-1① — 내가 멈춘 트랙의 줄 잃음은 밀림이 아니다(ended 0 · trackUnreachable 0 · mediaStreamTrack null)')
+    assert.ok(h.tracks.includes(v), 'K-sym-RULE-TRK-RECV-PAUSE-1① — 핸들은 room.tracks 에 남는다')
+    assert.equal(cur, null, 'K-sym-RULE-TRK-RECV-PAUSE-2 — 멈춘 동안 보기 srcObject 를 비운다(그 줄을 다시 쓴 t9 영상이 이 타일에 비치지 않는다)')
+    assert.ok(h.tracks.find((t) => t.id === 't9')!.mediaStreamTrack === (reused as unknown as MediaStreamTrack), '판정 불가 — 줄 0 은 t9 가 다시 썼다')
+    assert.deepEqual(act, [null], 'K-sym-RULE-TRK-RECV-PAUSE-1① — 직접 붙인 앱이 떼도록 active{ mediaStreamTrack: null } 한 번')
+
+    // ② 다시 보임 → 멈춤을 푼다 → 서버가 새 줄을 준다 → 같은 핸들에 새 트랙 · 보기에 다시 얹는다
+    o.visible(el, true)
+    await tick(20)
+    assert.equal(paused(), false, 'K-sym-RULE-TRK-RECV-PAUSE-1② — 관찰이 살아 있어 다시 보이면 멈춤을 푼다(paused:false)')
+    const fresh = rx(r, '2')
+    await table(r, 3, [row('0', 't9'), row('1', 't3'), row('2', 't2')])
+    await drain(r)
+    assert.ok(v.mediaStreamTrack === (fresh as unknown as MediaStreamTrack) && v.mediaStreamTrack !== first, 'K-sym-RULE-TRK-RECV-PAUSE-1② — 같은 핸들에 새 줄의 트랙')
+    assert.ok((cur as { tracks: unknown[] } | null)?.tracks[0] === (fresh as unknown as MediaStreamTrack), 'K-sym-RULE-TRK-RECV-PAUSE-1② — 장착한 보기에 새 트랙을 다시 얹는다')
+    assert.deepEqual([ended, handles.filter((x) => x === 't2').length, act.length, (act.at(-1) as unknown) === fresh], [0, 0, 2, true], 'K-sym-RULE-TRK-RECV-PAUSE-1② — 새 핸들(track) 0 · 같은 핸들의 active 에 새 트랙')
+
+    // 대조군 — 멈추지 않은 t3 의 줄 잃음(상한에서 밀림)은 핸들 끝 · trackUnreachable
+    let otherEnded = 0
+    other.on('ended', () => { otherEnded += 1 })
+    await table(r, 4, [row('0', 't9'), row('1', undefined), row('2', 't2')])
+    await drain(r)
+    assert.deepEqual([otherEnded, unreachable], [1, ['t3']], 'K-sym-RULE-TRK-RECV-PAUSE-1③ — 대조군: 멈추지 않은 트랙이 줄을 잃으면 ended · trackUnreachable(밀림)')
+    v.detach(el)
+    await r.c.close()
+  } finally { o.restore() }
+})
+
+test('K-sym-RULE-TRK-RECV-PAUSE-1①② — 앱 setLayer({ paused:true }) 로 멈춘 트랙도 줄이 빠져도 핸들이 남고 setLayer({ paused:false }) 뒤 줄이 오면 같은 핸들', async () => {
+  const r = await up()
+  const h = await join(r, 'r1', { tracks: [tr('t2')], mlines: [row('0', 't2')] })
+  const v = h.tracks[0]!
+  let ended = 0
+  const un: string[] = []
+  v.on('ended', () => { ended += 1 })
+  h.on('trackUnreachable', (i) => un.push(i.id))
+  await v.setLayer({ paused: true })
+  await table(r, 2, [row('0', undefined)])
+  await drain(r)
+  assert.deepEqual([ended, un, v.mediaStreamTrack], [0, [], null], 'K-sym-RULE-TRK-RECV-PAUSE-1① — 앱이 멈춘 트랙의 줄 잃음도 밀림이 아니다')
+  await v.setLayer({ paused: false })
+  const fresh = rx(r, '0')
+  await table(r, 3, [row('0', 't2')])
+  await drain(r)
+  assert.ok(v.mediaStreamTrack === (fresh as unknown as MediaStreamTrack) && ended === 0, 'K-sym-RULE-TRK-RECV-PAUSE-1② — 멈춤을 풀고 줄이 오면 같은 핸들')
+  await r.c.close()
+})

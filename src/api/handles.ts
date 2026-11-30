@@ -54,7 +54,7 @@ export class Room {
   get rebuilding(): boolean { return this.core.rebuilding || this.link === 'rebuilding' }
   get participants(): Participant[] { return [...this.core.store.members.values()] }
   get permission(): Permission { return this.core.permission }
-  get tracks(): RemoteTrack[] { return [...this.core.trk.remotes.values()].filter((r) => r.mediaStreamTrack !== null).map(remoteOf) }
+  get tracks(): RemoteTrack[] { return [...this.core.trk.remotes.values()].filter((r) => r.listed).map(remoteOf) }
   get mediaCodecs(): { audio?: string; video?: string } { return { ...this.core.store.mediaCodecs } }
 
   leave(): Promise<void> { return act(() => this.core.leave()) }

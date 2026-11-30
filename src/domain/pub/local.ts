@@ -20,6 +20,11 @@ export type LocalState = 'idle' | 'acquired' | 'staged' | 'registered' | 'sendin
 export type Source = 'microphone' | 'camera' | 'screen' | 'external'
 export type Profile = 'ptt' | 'conference'
 export type EndReason = 'stopped' | 'revoked' | 'device_lost'
+/** 캡처 상태 — 장치 트랙이 산다 · 반이중 마이크 전원을 놓았다(SDK:RULE-FLR-MIC-POWER) · 음소거가 카메라 캡처를 멈췄다(SDK:RULE-SRC-CAMERA-MUTE) */
+export type Capture = 'live' | 'cold' | 'muted'
+
+/** 장치 전환을 지금 잡나 — 캡처를 멈춘 동안은 저장만(다음 데우기 · 풀기가 잡는다 · SDK:RULE-SRC-DEVICES switchDevice) */
+export function switchNow(c: Capture): boolean { return c === 'live' }
 
 export interface AudioCapture {
   readonly deviceId?: string
@@ -115,12 +120,12 @@ export class LocalCore {
   muted = false
   simulcast: boolean
   ended = false
-  cold = false
+  /** 캡처 상태 하나 — cold · 음소거 정지를 따로 들지 않는다 */
+  capture: Capture = 'live'
   opts: TrackOptions
   /** 외부 소스가 걸린 동안 보관하는 자기 장치 트랙(replaceSource — cold 미적용) */
   private deviceTrack: MediaStreamTrack | null = null
-  /** 음소거가 카메라 캡처를 멈췄다(SDK:RULE-SRC-CAMERA-MUTE) · 풀 때 먼저 잡을 장치 */
-  private released = false
+  /** 음소거로 캡처를 멈춘 카메라를 풀 때 먼저 잡을 장치(SDK:RULE-SRC-CAMERA-MUTE) */
   private resumeDevice: string | undefined
   /** Encoder 게이트 — 열렸을 때만 sender 에 source 를 얹는다(SDK:IMPL-SRC-BLOCKS 셋째 축) */
   private gate = false
@@ -172,6 +177,9 @@ export class LocalCore {
 
   get gateOpen(): boolean { return this.gate }
 
+  /** 반이중 마이크가 전원을 놓았다(SDK:RULE-FLR-MIC-POWER) */
+  get cold(): boolean { return this.capture === 'cold' }
+
   /** 그 서버의 연결 — 요청 · 트랜시버 · 협상 */
   private get link(): LinkCore | undefined { return this.sfuId === null ? undefined : this.media.links.get(this.sfuId) }
 
@@ -191,7 +199,7 @@ export class LocalCore {
   }
 
   private watchTrack(t: MediaStreamTrack): void {
-    t.addEventListener('ended', () => { if (t === this.track && this.owner === 'sdk' && !this.ended && !this.cold && !this.released) void this.media.deviceLost(this) })
+    t.addEventListener('ended', () => { if (t === this.track && this.owner === 'sdk' && !this.ended && this.capture === 'live') void this.media.deviceLost(this) })
   }
 
   // ── 입구 표 — 위 결합 ENTRY 를 지나 한 걸음 ─────────────────────────────
@@ -310,7 +318,7 @@ export class LocalCore {
     this.muted = false
     this.track.enabled = true
     // 전환이 음소거를 풀었다 — 음소거로 멈춘 카메라는 다시 잡는다(SDK:RULE-SRC-CAMERA-MUTE · 실패하면 캡처 없이 남는다)
-    if (this.released && this.owner === 'sdk') void this.recapture().then((t) => this.adopt(t), (e) => this.media.log.warn('카메라 다시 잡기 실패', { err: String(e) }))
+    if (this.capture === 'muted' && this.owner === 'sdk') void this.recapture().then((t) => this.adopt(t), (e) => this.media.log.warn('카메라 다시 잡기 실패', { err: String(e) }))
     if (this.st.half) this.armCold()
     else this.coldTimer.stop()
     const sender = this.sender
@@ -644,7 +652,7 @@ export class LocalCore {
     return this.locked(async () => {
       if (this.ended) throw closedFault()
       if (this.duplex === 'half') throw stateFault('STATE_HALF_DUPLEX_NO_MUTE')
-      const fresh = !m && this.released && this.owner === 'sdk' ? await this.recapture() : null
+      const fresh = !m && this.capture === 'muted' && this.owner === 'sdk' ? await this.recapture() : null
       const link = this.link
       if (this.trackId && this.roomId && link) {
         const r = await link.request('TRACK_SET', { room_id: this.roomId, ...this.media.joinIdIn(this.roomId), track_id: this.trackId, muted: m })
@@ -653,7 +661,7 @@ export class LocalCore {
       this.muted = m
       if (fresh) await this.adopt(fresh)
       this.track.enabled = !m
-      if (m && this.releasesOnMute && !this.released) this.release()
+      if (m && this.releasesOnMute && this.capture === 'live') this.release()
     })
   }
 
@@ -663,7 +671,7 @@ export class LocalCore {
   /** 캡처 정지 — 풀 때 명시 선택이 없으면 지금 장치를 먼저 잡는다 */
   private release(): void {
     this.resumeDevice = this.track.getSettings?.().deviceId
-    this.released = true
+    this.capture = 'muted'
     this.track.stop()
     this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.camera_off', 'mute')
   }
@@ -674,7 +682,7 @@ export class LocalCore {
   /** 다시 잡은 트랙을 source 로 — 게이트가 열려 있을 때만 sender 에 얹는다(같은 송신기 · 같은 SSRC) */
   private async adopt(t: MediaStreamTrack): Promise<void> {
     this.track = t
-    this.released = false
+    this.capture = 'live'
     this.resumeDevice = undefined
     this.watchTrack(t)
     this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.camera_on', 'mute')
@@ -722,7 +730,7 @@ export class LocalCore {
         this.deviceTrack = null
         this.owner = 'sdk'
         // 음소거로 멈춘 카메라인데 그 사이 음소거가 풀렸다 — 같은 장치를 다시 잡는다(SDK:RULE-SRC-CAMERA-MUTE)
-        if (this.released && !this.muted) { await this.adopt(await this.recapture()); return }
+        if (this.capture === 'muted' && !this.muted) { await this.adopt(await this.recapture()); return }
       }
       const sender = this.sender
       if (sender && this.gate) await sender.replaceTrack(this.track)
@@ -735,8 +743,8 @@ export class LocalCore {
       if (this.owner !== 'sdk' || this.ended) return
       const { deviceId: _was, ...rest } = this.opts
       this.opts = deviceId ? { ...rest, deviceId } : rest
-      if (this.released) this.resumeDevice = undefined
-      if (this.cold || this.released) return
+      if (this.capture === 'muted') this.resumeDevice = undefined
+      if (!switchNow(this.capture)) { this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.device_store', this.capture); return }
       const next = await this.acquireAgain(deviceId ?? undefined)
       const old = this.track
       this.track = next
@@ -767,7 +775,7 @@ export class LocalCore {
     if (this.st.ps === 'SENDING' || this.owner !== 'sdk' || this.ended || this.cold) return
     // 누름 응답 · 줄 서기 중이면 곧 말한다 — 반납하면 허가 순간 재획득 360~640ms 로 첫 음절이 잘린다(SDK:RULE-FLR-MIC-POWER)
     if (this.media.floorsOn(this.sfuId).some((f) => f.wantsFloor)) { this.armCold(); return }
-    this.cold = true
+    this.capture = 'cold'
     this.track.stop()
     this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.cold', 'mic_power')
     for (const f of this.media.floorsOn(this.sfuId)) f.surface()
@@ -778,7 +786,7 @@ export class LocalCore {
     if (!this.cold) return Promise.resolve()
     return this.acquireAgain().then((t) => {
       this.track = t
-      this.cold = false
+      this.capture = 'live'
       this.watchTrack(t)
       this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.warm', 'mic_power')
       const sender = this.sender

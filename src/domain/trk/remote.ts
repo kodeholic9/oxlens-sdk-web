@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-TRK-RECEIVE RemoteTrack · attach · adaptiveStream · room.audio · 연:RULE-SUB-LAYER-PROC · SDK:IMPL-SRC-BLOCKS Playback · SDK:RULE-MOD-TEST-SEAM · SDK:RULE-MOD-AREA-MIRROR domain/trk · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-TRK-RECEIVE RemoteTrack · attach · adaptiveStream · room.audio · SDK:RULE-TRK-RECV-PAUSE · 연:RULE-SUB-LAYER-PROC · SDK:IMPL-SRC-BLOCKS Playback · SDK:RULE-MOD-TEST-SEAM · SDK:RULE-MOD-AREA-MIRROR domain/trk · model: claude-opus-5-5
 import type { TrackEntry, MlineEntry } from '../../internal/wire/ws.js'
 import { Emitter } from '../../platform/emitter.js'
 import { documentTarget, pixelRatio, intersectionObserver, resizeObserver } from '../../platform/env.js'
@@ -58,6 +58,15 @@ export function layerTarget(trackId: string, scalability: string | undefined, v:
   return o
 }
 
+/** 줄이 빠진 까닭 — 쉬는 트랙(발행자) · 내가 받기를 멈춘 트랙 · 밀림(SDK:RULE-TRK-RECV-PAUSE · 연:RULE-SUB-NO-ASSIGN-NO-SDP 줄이 없는 원인) */
+export type RowGone = 'resting' | 'paused' | 'pushed'
+
+/** 줄 없음 판정 — 핸들을 끝내는 것은 밀림뿐이다 · paused = 앱이 쥔 핸들(알린 트랙)에 내가 마지막으로 낸 레이어 요청의 paused */
+export function rowGone(o: { active: boolean; paused: boolean }): RowGone {
+  if (!o.active) return 'resting'
+  return o.paused ? 'paused' : 'pushed'
+}
+
 /** 받는 트랙 하나 — 트랙 층 항목 + 배정표 줄 + 수신 트랜시버 · 방(트랙 목록)이 소유한다 */
 export class RemoteCore {
   readonly events = new Emitter<RemoteEvents>()
@@ -68,7 +77,8 @@ export class RemoteCore {
   volume = 1
   ended = false
   private announced = false
-  private unreachable = false
+  /** 줄이 없는 까닭 — 줄이 있으면 null(SDK:RULE-TRK-RECV-PAUSE) */
+  private gone: RowGone | null = null
   /** 복귀했는데 장착할 트랙이 아직 없다 — 줄이 오면(bind) active 를 낸다 */
   private owed = false
   private watched: MediaStreamTrack | null = null
@@ -97,6 +107,8 @@ export class RemoteCore {
   get muted(): boolean | undefined { return this.entry.type === 'individual' ? this.entry.muted ?? false : undefined }
   get scalability(): string | undefined { return this.entry.scalability }
   get mediaStreamTrack(): MediaStreamTrack | null { return this.receiver?.track ?? null }
+  /** room.tracks 에 드는가 — 장착 가능하거나 내가 받기를 멈춘 트랙(핸들 · 보기 관찰이 남는다) */
+  get listed(): boolean { return !this.ended && (this.mediaStreamTrack !== null || this.gone === 'paused') }
 
   info(): RemoteInfo {
     const o: { id: string; type: 'individual' | 'slot'; kind: 'audio' | 'video'; userId?: string; scalability?: string } = { id: this.id, type: this.type, kind: this.kind }
@@ -121,7 +133,7 @@ export class RemoteCore {
     this.events.emit('muted', m)
   }
 
-  /** 줄 · 수신 트랜시버를 잇는다 — 장착 가능한 순간에 track(SDK:IMPL-TRK-RECEIVE) · 줄이 없으면 trackUnreachable 한 번 */
+  /** 줄 · 수신 트랜시버를 잇는다 — 장착 가능한 순간에 track(SDK:IMPL-TRK-RECEIVE) · 밀려 줄이 없으면 trackUnreachable 한 번 */
   bind(row: MlineEntry | null, receiver: RTCRtpReceiver | null): void {
     if (this.ended) return
     const prev = this.mediaStreamTrack
@@ -129,15 +141,19 @@ export class RemoteCore {
     this.row = row
     this.receiver = row ? receiver : null
     if (!row) {
-      if (!this.unreachable && this.active) {
-        this.unreachable = true
-        // 받던 트랙이 줄을 잃었다 — 핸들 수명 끝(SDK §10 정체성 표) · 서버가 줄을 다시 주면 새 핸들로 온다 · 쉬는 트랙은 같은 핸들
+      const why = rowGone({ active: this.active, paused: this.announced && this.trk.sub.asked.get(this.id)?.paused === true })
+      const was = this.gone
+      this.gone = why
+      if (why !== was) this.room.record('TRK', `${this.room.id}/${this.id}`, was ?? 'row', why, 'SDK.row_gone', lost ? 'lost' : 'none')
+      if (why === 'paused' && lost) this.pausedOut(prev)
+      if (why === 'pushed' && was !== 'pushed') {
+        // 받던 트랙이 밀려 줄을 잃었다 — 핸들 수명 끝 · 서버가 줄을 다시 주면 새 핸들로 온다 · 쉬는 트랙 · 내가 멈춘 트랙은 같은 핸들(SDK:RULE-TRK-RECV-PAUSE)
         if (lost && this.announced) this.end()
         this.room.events.emit('trackUnreachable', this.info())
       }
       return
     }
-    this.unreachable = false
+    this.gone = null
     const now = this.mediaStreamTrack
     if (!now) return
     if (this.announced && (prev !== now || this.owed)) {
@@ -151,6 +167,13 @@ export class RemoteCore {
       this.announced = true
       this.room.announce(this)
     }
+  }
+
+  /** 내가 받기를 멈춰 줄이 빠졌다 — 핸들 · 보기 관찰은 남기고 보기에서 옛 줄의 트랙을 뗀다(그 줄의 다음 주인이 비치지 않게 · SDK:RULE-TRK-RECV-PAUSE) */
+  private pausedOut(prev: MediaStreamTrack | null): void {
+    if (!prev) return
+    for (const el of this.attached) if (el.srcObject) el.srcObject = null
+    if (this.announced) this.events.emit('active', { active: this.active, mediaStreamTrack: null })
   }
 
   /** 첫 디코딩 프레임(로컬 관측 · wire 아님) — 수신 트랙 unmute */

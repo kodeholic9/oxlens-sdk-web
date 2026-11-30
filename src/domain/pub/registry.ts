@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-PUB-API acquire · enable* · publish · SDK:RULE-SRC-PROFILE · SDK:RULE-SRC-DEVICES · SDK:IMPL-SRC-BLOCKS Source · SDK:RULE-ROOM-PERMISSION-BITS 자동 발행을 멈춘다 · SDK:RULE-MOD-TEARDOWN · SDK:IMPL-MOD-TABLE media-registry · SDK:RULE-MOD-AREA-MIRROR domain/pub · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-PUB-API acquire · enable* · publish · SDK:RULE-SRC-PROFILE · SDK:RULE-SRC-DEVICES · SDK:RULE-SRC-DEVICE-WATCH · SDK:IMPL-SRC-BLOCKS Source · SDK:RULE-ROOM-PERMISSION-BITS 자동 발행을 멈춘다 · SDK:RULE-MOD-TEARDOWN · SDK:IMPL-MOD-TABLE media-registry · SDK:RULE-MOD-AREA-MIRROR domain/pub · model: claude-opus-5-5
 // 옛 domain/media-registry.ts 의 발행 몫(로컬 트랙 목록 · 획득 · 장치 정책)을 다시 지었다 — 재생(Playback)은 trk/ · 진단 수집은 domain/diag(가로지름) 로 옮겼다.
 import type { Publication } from '../../internal/wire/ws.js'
 import { Emitter } from '../../platform/emitter.js'
@@ -43,6 +43,44 @@ export function normalizeDevices(list: readonly MediaDeviceInfo[]): MediaDeviceI
 
 export interface DeviceChange { added: MediaDeviceInfo[]; removed: MediaDeviceInfo[]; list: MediaDeviceInfo[] }
 
+/** 기준 목록과 지금 목록의 차이 — 장치 id 가 빈 칸뿐이던 kind(권한 전)가 id 를 얻었으면 그 kind 는 배우기만 한다(SDK:RULE-SRC-DEVICE-WATCH) */
+export interface DeviceDiff { added: MediaDeviceInfo[]; removed: MediaDeviceInfo[]; learned: MediaDeviceKind[] }
+
+export function diffDevices(before: readonly MediaDeviceInfo[], after: readonly MediaDeviceInfo[]): DeviceDiff {
+  const known = (l: readonly MediaDeviceInfo[], k: MediaDeviceKind): boolean => l.some((d) => d.kind === k && d.deviceId !== '')
+  const kinds = [...new Set([...before, ...after].map((d) => d.kind))]
+  const learned = kinds.filter((k) => !known(before, k) && known(after, k))
+  const key = (d: MediaDeviceInfo): string => `${d.kind}:${d.deviceId}`
+  const b = new Set(before.map(key))
+  const a = new Set(after.map(key))
+  const counted = (d: MediaDeviceInfo): boolean => !learned.includes(d.kind)
+  return { added: after.filter((d) => !b.has(key(d)) && counted(d)), removed: before.filter((d) => !a.has(key(d)) && counted(d)), learned }
+}
+
+/** 트랙 하나의 장치 바뀜 판정 — 사유와 함께(SDK:RULE-SRC-DEVICE-WATCH 선택 정책의 판정) */
+export type Follow =
+  | { act: 'stay' }
+  | { act: 'lost' }
+  | { act: 'switch'; to: string | null; why: 'gone' | 'back' | 'added' | 'default_moved' }
+
+export function followPlan(o: { kind: 'audioinput' | 'videoinput'; on: string | undefined; pref: string | undefined; list: readonly MediaDeviceInfo[]; diff: DeviceDiff }): Follow {
+  const has = (id: string): boolean => o.list.some((d) => d.kind === o.kind && d.deviceId === id)
+  const changed = (l: readonly MediaDeviceInfo[]): boolean => l.some((d) => d.kind === o.kind)
+  const auto = o.pref === undefined
+  const gone = o.on !== undefined && !has(o.on)
+  const back = o.pref !== undefined && o.on !== o.pref && has(o.pref)
+  const added = auto && changed(o.diff.added)
+  // OS 기본의 별칭은 장치가 빠져도 목록에 남는다 — 그 kind 가 줄었으면 기본이 되돌아갔을 수 있다
+  const moved = auto && (o.on === undefined || o.on === 'default') && changed(o.diff.removed)
+  if (!gone && !back && !added && !moved) return { act: 'stay' }
+  if (!o.list.some((d) => d.kind === o.kind)) return { act: 'lost' }
+  const to = o.pref !== undefined && has(o.pref) ? o.pref : null
+  return { act: 'switch', to, why: gone ? 'gone' : back ? 'back' : added ? 'added' : 'default_moved' }
+}
+
+/** 기준 목록을 세는 때 — 브라우저 장치 바뀜 사건 · 앱의 목록 읽기 · SDK 획득 성공 */
+type WatchCause = 'devicechange' | 'list' | 'capture'
+
 /** 발행이 읽는 발행 방 사실 — 그 방의 서버 · 내 발행 비트 · 방 미디어 코덱(SDK:RULE-ROOM-PERMISSION-BITS · SDK:RULE-SRC-PROFILE codec) */
 export interface PubRoom {
   readonly id: string
@@ -64,11 +102,12 @@ export class MediaRegistry {
   readonly ids = new Ids()
   readonly opusLine: string
   coldAfter: number
+  /** 장치 바뀜 견줌의 기준 목록 — 주인은 observe 하나(SDK:RULE-SRC-DEVICE-WATCH) */
   private lastDevices: MediaDeviceInfo[] = []
-  /** 핫플러그 견줌의 기준선 — 만들 때 한 번 센다(안 세면 첫 devicechange 가 있던 장치까지 added 로 낸다) */
-  private readonly seeded: Promise<void>
+  /** 견줌 줄 — 만들 때 기준을 한 번 세고(안 세면 첫 devicechange 가 있던 장치까지 added 로 낸다) 그 뒤 견줌이 차례로 선다 */
+  private watchChain: Promise<unknown>
   /** 핫플러그 — 만들 때(로비) · connect() 에 달고 close() 에 뗀다(클라이언트를 붙잡지 않는다 · SDK:RULE-API-HANDLES) */
-  private readonly onDevices = (): void => void this.devicesChanged()
+  private readonly onDevices = (): void => void this.observe('devicechange').catch(() => undefined)
   private watching = false
 
   constructor(readonly cfg: PubSettings, readonly book: LogBook, readonly links: ReadonlyMap<string, LinkCore>, private readonly rooms: RoomTable) {
@@ -76,7 +115,7 @@ export class MediaRegistry {
     this.opusLine = opusFmtpLine(cfg.opusFmtpDefault)
     this.coldAfter = cfg.micColdAfterMs
     const md = deviceChanges()
-    this.seeded = md ? enumerate().then((l) => { this.lastDevices = l }) : Promise.resolve()
+    this.watchChain = md ? enumerate().then((l) => { this.lastDevices = l }, () => undefined) : Promise.resolve()
     this.watchDevices(true)
   }
 
@@ -234,6 +273,8 @@ export class MediaRegistry {
     const profile = o.profile ?? 'conference'
     const deviceId = o.deviceId ?? o.capture?.deviceId ?? (kind === 'audio' ? this.preferred.audioinput : this.preferred.videoinput)
     const track = await capture({ kind, screen: source === 'screen', deviceId, constraints: this.constraintsFor(kind, source, profile, o), timeoutMs: o.timeoutMs ?? this.cfg.deviceAcquireTimeoutMs })
+    // 권한이 막 풀렸을 수 있다 — 기준 목록을 다시 센다(SDK:RULE-SRC-DEVICE-WATCH)
+    if (source !== 'screen') void this.observe('capture').catch(() => undefined)
     if (source === 'screen') {
       const hint = o.encoding?.contentHint ?? this.cfg.screenShare.contentHint
       if (hint) track.contentHint = hint
@@ -275,30 +316,32 @@ export class MediaRegistry {
     await t.stop('device_lost')
   }
 
-  private async devicesChanged(): Promise<void> {
-    await this.seeded
-    const list = await enumerate()
-    const key = (d: MediaDeviceInfo): string => `${d.kind}:${d.deviceId}`
-    const before = new Set(this.lastDevices.map(key))
-    const after = new Set(list.map(key))
-    const added = list.filter((d) => !before.has(key(d)))
-    const removed = this.lastDevices.filter((d) => !after.has(key(d)))
-    this.lastDevices = list
+  /** 견줌 하나 — 지금 목록을 세어 기준과 견주고 차이를 처리한 뒤 기준을 바꾼다 · 누가 세든 같은 줄에 선다(SDK:RULE-SRC-DEVICE-WATCH) */
+  private observe(cause: WatchCause): Promise<MediaDeviceInfo[]> {
+    const run = this.watchChain.then(async () => {
+      const list = await enumerate()
+      const diff = diffDevices(this.lastDevices, list)
+      this.lastDevices = list
+      if (diff.learned.length) this.log.info('권한 전 목록을 배웠다 — 견주지 않는다', { cause, kinds: diff.learned })
+      if (diff.added.length || diff.removed.length) await this.devicesChanged(list, diff, cause)
+      return list
+    })
+    this.watchChain = run.catch(() => undefined)
+    return run
+  }
+
+  /** 장치 바뀜의 처리 — 트랙마다 판정(followPlan) · 사유는 전이 기록에 · 그 뒤 change 한 번 */
+  private async devicesChanged(list: MediaDeviceInfo[], diff: DeviceDiff, cause: WatchCause): Promise<void> {
     for (const t of [...this.tracks]) {
       if (t.owner !== 'sdk' || t.source === 'screen' || t.ended || !t.allowedNow()) continue
       const kind = t.kind === 'audio' ? 'audioinput' : 'videoinput'
-      const pref = this.preferred[kind]
-      const settings = t.track.getSettings?.() ?? {}
-      const gone = settings.deviceId !== undefined && !list.some((d) => d.kind === kind && d.deviceId === settings.deviceId)
-      // 명시한 장치가 다시 꽂혔다 — 임시 자동에서 명시로 돌아간다(기억은 세션 동안)
-      const back = pref !== undefined && settings.deviceId !== pref && list.some((d) => d.kind === kind && d.deviceId === pref)
-      if (gone || back || (!pref && added.some((d) => d.kind === kind))) {
-        if (!list.some((d) => d.kind === kind)) { await t.stop('device_lost'); continue }
-        const target = pref && list.some((d) => d.deviceId === pref) ? pref : null
-        try { await t.switchTo(target) } catch { /* 다음 사건에 다시 */ }
-      }
+      const plan = followPlan({ kind, on: t.track.getSettings?.().deviceId, pref: this.preferred[kind], list, diff })
+      if (plan.act === 'stay') continue
+      this.book.record('PUB', t.key, t.st.ps, t.st.ps, 'SDK.device_follow', plan.act === 'lost' ? 'lost' : `${plan.why}:${cause}`)
+      if (plan.act === 'lost') { await t.stop('device_lost'); continue }
+      try { await t.switchTo(plan.to) } catch { /* 다음 사건에 다시 */ }
     }
-    this.deviceEvents.emit('change', { added, removed, list })
+    this.deviceEvents.emit('change', { added: diff.added, removed: diff.removed, list })
   }
 
   async devices(kind?: MediaDeviceKind, requestPermissions = false): Promise<MediaDeviceInfo[]> {
@@ -309,9 +352,8 @@ export class MediaRegistry {
         t.stop()
       } catch { /* 권한이 없다 — 목록은 그대로 */ }
     }
-    const raw = await enumerate()
-    this.lastDevices = raw
-    const list = normalizeDevices(raw)
+    // 목록 읽기도 견줌의 한 때다 — 기준을 덮기만 하지 않고 그 차이를 처리한다(SDK:RULE-SRC-DEVICE-WATCH)
+    const list = normalizeDevices(await this.observe('list'))
     return kind ? list.filter((d) => d.kind === kind) : list
   }
 

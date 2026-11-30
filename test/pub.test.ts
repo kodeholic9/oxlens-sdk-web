@@ -631,6 +631,95 @@ test('SD-API-MEDIA-SWITCH-DEVICE — id 면 명시 고정(새 장치를 따라�
   assert.equal(devOf(nav.gum.at(-1)!), 'mic-3', '다음 데우기가 바뀐 제약으로 잡는다')
 })
 
+// ══ 장치 바뀜 견줌(SDK:RULE-SRC-DEVICE-WATCH) — 기준 목록 하나 · 기본 별칭 되돌아감 ══════════════════════════
+
+type GumFn = (c: MediaStreamConstraints) => Promise<{ getTracks(): FT[] }>
+/** 장치를 고르지 않은 마이크 획득은 OS 기본의 별칭(default)으로 잡힌다(Chrome getSettings().deviceId) */
+function aliasDefault(): () => void {
+  const md = (globalThis.navigator as unknown as { mediaDevices: { getUserMedia: GumFn } }).mediaDevices
+  const real = md.getUserMedia
+  md.getUserMedia = async (c) => {
+    const s = await real(c)
+    const want = (c.audio ?? c.video) as MediaTrackConstraints
+    if (c.audio && !want.deviceId) s.getTracks()[0]!.deviceId = 'default'
+    return s
+  }
+  return () => { md.getUserMedia = real }
+}
+
+test('K-sym-RULE-SRC-DEVICE-WATCH-1①②③ — 자동 모드 마이크가 OS 기본 별칭(default)으로 잡혀 있으면 블루투스가 빠질 때 다시 잡는다(기본 되돌아감) · 캡처를 멈춘 cold 마이크는 저장만 · 대조군 명시 선택 · 구체 장치로 잡힌 카메라는 그대로', async () => {
+  nav.devices = [dev('audioinput', 'default', 'Default', 'g-bt'), dev('audioinput', 'spk', 'Speakerphone', 'g-spk'), dev('audioinput', 'bt', 'Bluetooth headset', 'g-bt'), dev('videoinput', 'cam-1'), dev('videoinput', 'cam-2')]
+  const undo = aliasDefault()
+  try {
+    const x = await pubUp()
+    const t = await mic(x)
+    const first = nav.gum.at(-1)!.track
+    assert.equal(first.deviceId, 'default', '판정 불가 — 장치를 고르지 않은 마이크는 기본 별칭으로 잡힌다')
+    const n = nav.gum.length
+    nav.devices = nav.devices.filter((d) => d.deviceId !== 'bt'); nav.fire(); await tick(5)
+    assert.deepEqual([nav.gum.length, devOf(nav.gum.at(-1)!), first.stops, t.state], [n + 1, undefined, 1, 'sending'], 'K-sym-RULE-SRC-DEVICE-WATCH-1① — 기본 별칭으로 잡힌 자동 마이크는 그 kind 장치가 빠지면 자동으로 다시 잡는다(옛 트랙 정지 · 발행 그대로)')
+    // 캡처를 멈춘 동안(cold) — 저장만 · 다음 데우기가 자동으로 잡는다
+    x.r.core.media.coldAfter = 10
+    const h = await halfMic(x)
+    await tick(40)
+    assert.equal(h.cold, true, '판정 불가 — 반이중 마이크가 cold 로 갔다')
+    nav.devices = [...nav.devices, dev('audioinput', 'bt', 'Bluetooth headset', 'g-bt')]; nav.fire(); await tick(5)
+    const m = nav.gum.length
+    nav.devices = nav.devices.filter((d) => d.deviceId !== 'bt'); nav.fire(); await tick(5)
+    assert.equal(h.cold, true, 'K-sym-RULE-SRC-DEVICE-WATCH-1② — cold 마이크는 다시 잡지 않는다(저장만 · 장치를 열지 않는다)')
+    assert.equal(nav.gum.length - m, 1, 'K-sym-RULE-SRC-DEVICE-WATCH-1② — 산 전이중 마이크 하나만 다시 잡는다(cold 마이크 획득 0)')
+    grant(x); await tick(5)
+    assert.equal(devOf(nav.gum.at(-1)!), undefined, 'K-sym-RULE-SRC-DEVICE-WATCH-1② — 다음 데우기는 자동(OS 기본)으로 잡는다')
+    await ungrant(x)
+    // 대조군 — 명시 선택은 그대로
+    await x.r.c.media.switchDevice('audioinput', 'spk')
+    nav.devices = [...nav.devices, dev('audioinput', 'bt', 'Bluetooth headset', 'g-bt')]; nav.fire(); await tick(5)
+    const k = nav.gum.length
+    nav.devices = nav.devices.filter((d) => d.deviceId !== 'bt'); nav.fire(); await tick(5)
+    assert.equal(nav.gum.length, k, 'K-sym-RULE-SRC-DEVICE-WATCH-1③ — 대조군: 명시 선택(spk)은 다른 장치가 빠져도 다시 잡지 않는다')
+    // 대조군 — 구체 장치로 잡힌 자동 카메라는 다른 카메라가 빠져도 그대로
+    const cp = x.r.c.media.enableCamera()
+    await settlePublish(x, 't-cam'); await cp
+    const c = nav.gum.length
+    nav.devices = nav.devices.filter((d) => d.deviceId !== 'cam-2'); nav.fire(); await tick(5)
+    assert.equal(nav.gum.length, c, 'K-sym-RULE-SRC-DEVICE-WATCH-1③ — 대조군: 구체 장치(cam-1)로 잡힌 트랙은 다른 장치가 빠져도 그대로(사라짐이 아니다)')
+  } finally { undo() }
+})
+
+test('K-sym-RULE-SRC-DEVICE-WATCH-2 — 앱이 장치 바뀜 처리 전에 media.devices.list() 를 읽어도 SDK 가 그 차이를 처리한다(change 1 · 자동 다시 잡기 1 · 두 번 0)', async () => {
+  const x = await pubUp()
+  await mic(x)
+  await tick(5)
+  const seen: string[][] = []
+  x.r.c.media.devices.on('change', (e) => seen.push(e.added.map((d) => d.deviceId)))
+  const n = nav.gum.length
+  nav.devices = [...nav.devices, dev('audioinput', 'mic-3')]
+  const listed = await x.r.c.media.devices.list({ kind: 'audioinput' })
+  assert.ok(listed.some((d) => d.deviceId === 'mic-3'), '판정 불가 — 앱이 읽은 목록에 새 장치가 있다')
+  nav.fire(); await tick(5)
+  assert.deepEqual(seen, [['mic-3']], 'K-sym-RULE-SRC-DEVICE-WATCH-2 — 목록 읽기가 기준을 덮지 않는다(change{added} 하나 · 두 번 0)')
+  assert.equal(nav.gum.length, n + 1, 'K-sym-RULE-SRC-DEVICE-WATCH-2 — 자동 마이크가 새 장치를 따라 한 번 다시 잡는다')
+})
+
+test('K-sym-RULE-SRC-DEVICE-WATCH-3 — 권한 전 목록(장치 id 빈 칸)은 견주지 않고 배운다 — 권한이 풀려도 change 0 · 그 뒤 꽂기는 늘어난 것 하나', async () => {
+  const real = [dev('audioinput', 'mic-1'), dev('audioinput', 'mic-2'), dev('videoinput', 'cam-1')]
+  nav.devices = [dev('audioinput', '', '', ''), dev('videoinput', '', '', '')]
+  const md = (globalThis.navigator as unknown as { mediaDevices: { getUserMedia: GumFn } }).mediaDevices
+  const gum = md.getUserMedia
+  md.getUserMedia = async (c) => { nav.devices = real; return gum(c) }
+  try {
+    const x = await pubUp()
+    const seen: { added: string[]; removed: string[] }[] = []
+    x.r.c.media.devices.on('change', (e) => seen.push({ added: e.added.map((d) => d.deviceId), removed: e.removed.map((d) => d.deviceId) }))
+    await mic(x)
+    await tick(5)
+    nav.fire(); await tick(5)
+    assert.deepEqual(seen, [], 'K-sym-RULE-SRC-DEVICE-WATCH-3 — 권한이 풀려 장치 id 가 생긴 kind 는 기준만 배운다(change 0)')
+    nav.devices = [...nav.devices, dev('audioinput', 'mic-3')]; nav.fire(); await tick(5)
+    assert.deepEqual(seen, [{ added: ['mic-3'], removed: [] }], 'K-sym-RULE-SRC-DEVICE-WATCH-3 — 그 뒤 꽂기는 늘어난 것 하나(권한 전 빈 칸 · 있던 장치가 섞이지 않는다)')
+  } finally { md.getUserMedia = gum }
+})
+
 /** 그 요청이 나갈 때까지 틱을 돈다(다시 잡기 · 요청이 비동기 사슬이라) */
 async function untilReq(x: X, op: number, n: number): Promise<void> {
   for (let i = 0; i < 50 && x.r.ws.requests(op).length < n; i++) await tick()

@@ -58,6 +58,7 @@ const qa = {
       // 학습 탐침 — 상대 트랙 속성 사건(연:TRK.op.TRACK_STATE muted · 연:TRK.op.TRACK_EVENT 항목 교체 active)
       t.on('muted', (m) => note('remoteMuted', { id: t.id, roomId: room.id, muted: m }))
       t.on('active', (e) => note('remoteActive', { id: t.id, roomId: room.id, active: e.active }))
+      t.on('ended', () => note('remoteEnded', { id: t.id, roomId: room.id }))
       if (t.kind === 'video') {
         const el = document.createElement('video')
         el.id = `v-${t.id}`
@@ -230,12 +231,42 @@ const qa = {
   },
   /** ★진단 — 내 트랙의 캡처 트랙(readyState · enabled)과 소유 · 음소거. 판정하지 않는다 */
   localCapture() {
-    return state.client.media.tracks.map((t) => ({ id: t.trackId, kind: t.kind, source: t.source, owner: t.owner, muted: t.muted, readyState: t.mediaStreamTrack?.readyState ?? null, enabled: t.mediaStreamTrack?.enabled ?? null, deviceId: t.mediaStreamTrack?.getSettings?.().deviceId ?? null }))
+    return state.client.media.tracks.map((t) => ({ id: t.trackId, kind: t.kind, source: t.source, owner: t.owner, muted: t.muted, readyState: t.mediaStreamTrack?.readyState ?? null, enabled: t.mediaStreamTrack?.enabled ?? null, deviceId: t.mediaStreamTrack?.getSettings?.().deviceId ?? null, capture: t.mediaStreamTrack?.id ?? null }))
+  },
+  /**
+   * ★장치 바뀜 흉내 — 브라우저 장치 목록에 가짜 장치 하나를 더하거나 빼고 devicechange 를 낸다(시험대에는 꽂고 뺄 장치가 없다).
+   * SDK 는 표준 enumerateDevices · devicechange 로만 본다 — 캡처는 실 브라우저(가짜 장치)가 한다.
+   */
+  fakeDevice(dev, present) {
+    const md = navigator.mediaDevices
+    if (!state.fakeDevs) {
+      state.fakeDevs = new Map()
+      const real = md.enumerateDevices.bind(md)
+      md.enumerateDevices = async () => [...(await real()), ...[...state.fakeDevs.values()].map((d) => ({ ...d, toJSON() { return d } }))]
+    }
+    if (present) state.fakeDevs.set(dev.deviceId, dev)
+    else state.fakeDevs.delete(dev.deviceId)
+    md.dispatchEvent(new Event('devicechange'))
+    return [...state.fakeDevs.keys()]
   },
   async setLocalDuplex(trackId, d) {
     const t = state.client.media.tracks.find((x) => x.trackId === trackId)
     await t.setDuplex(d)
     return { id: t.trackId, duplex: t.duplex, state: t.state }
+  },
+  /** 앱이 받는 영상 타일을 숨기거나 다시 보인다(display none) — 보기 가시성은 SDK 의 adaptiveStream 이 읽는다 */
+  tileHidden(trackId, hidden) {
+    const el = state.elements.get(trackId)
+    if (!el) return false
+    el.style.display = hidden ? 'none' : ''
+    return true
+  },
+  /** ★진단 — 받는 영상 타일이 지금 비추는 것(srcObject 의 트랙 · 크기). 판정하지 않는다 */
+  tile(trackId) {
+    const el = state.elements.get(trackId)
+    if (!el) return null
+    const t = el.srcObject?.getVideoTracks?.()[0] ?? null
+    return { hidden: el.style.display === 'none', track: t ? t.id : null, readyState: t?.readyState ?? null, videoWidth: el.videoWidth ?? 0 }
   },
   remoteTracks() {
     return [...state.tracks.values()].map(({ track: t, roomId }) => ({ id: t.id, roomId, kind: t.kind, userId: t.userId ?? null, active: t.active, muted: t.muted ?? null, receiving: t.receiving }))
