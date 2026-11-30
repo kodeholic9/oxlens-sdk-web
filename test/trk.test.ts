@@ -863,3 +863,40 @@ test('K-sym-RULE-TRK-RECV-PAUSE-1①② — 앱 setLayer({ paused:true }) 로 �
   assert.ok(v.mediaStreamTrack === (fresh as unknown as MediaStreamTrack) && ended === 0, 'K-sym-RULE-TRK-RECV-PAUSE-1② — 멈춤을 풀고 줄이 오면 같은 핸들')
   await r.c.close()
 })
+
+test('K-sym-RULE-TRK-RECV-PAUSE-3①② — 멈춘 핸들에 다시 받기를 낸 뒤 줄 없는 표가 오면(상한이 차 있다) 밀림과 같다 — 핸들 끝(ended 1) · trackUnreachable 1 · 줄이 다시 오면 새 핸들(track) · 끝난 핸들에 active 0', async () => {
+  const r = await up()
+  const h = await join(r, 'r1', { tracks: [tr('t2'), tr('t3')], mlines: [row('0', 't2')] })
+  const v = h.tracks.find((t) => t.id === 't2')!
+  let ended = 0
+  const act: (MediaStreamTrack | null)[] = []
+  const un: string[] = []
+  const handles: { id: string; t: unknown }[] = []
+  v.on('ended', () => { ended += 1 })
+  v.on('active', (x) => act.push(x.mediaStreamTrack))
+  h.on('trackUnreachable', (i) => { if (i.id === 't2') un.push(i.id) })
+  h.on('track', (t) => handles.push({ id: t.id, t }))
+
+  // 멈춤 → 서버가 줄을 놓고 그 줄을 t3 가 쓴다(상한 1 이 찼다)
+  await v.setLayer({ paused: true })
+  await table(r, 2, [row('0', 't3')])
+  await drain(r)
+  assert.deepEqual([ended, un, v.mediaStreamTrack], [0, [], null], '판정 불가 — 멈춘 트랙의 줄 잃음은 밀림이 아니다(전제)')
+
+  // 다시 받기 → 상한이 차 있어 줄 없는 표가 온다 → 밀림과 같다
+  await v.setLayer({ paused: false })
+  await table(r, 3, [row('0', 't3')])
+  await drain(r)
+  assert.deepEqual([ended, un], [1, ['t2']], 'K-sym-RULE-TRK-RECV-PAUSE-3① — 멈춤을 푼 뒤 줄 없는 표 = 밀림: 핸들 끝(ended 1) · trackUnreachable 1')
+  assert.ok(!h.tracks.includes(v), 'K-sym-RULE-TRK-RECV-PAUSE-3① — 끝난 핸들은 room.tracks 에서 빠진다')
+
+  // 줄이 다시 온다 → 새 핸들 track · 끝난 핸들의 active 0
+  const fresh = rx(r, '1')
+  await table(r, 4, [row('0', 't3'), row('1', 't2')])
+  await drain(r)
+  const again = handles.filter((x) => x.id === 't2')
+  assert.equal(again.length, 1, 'K-sym-RULE-TRK-RECV-PAUSE-3② — 줄이 다시 오면 새 핸들(track) 하나')
+  assert.ok(again[0]!.t !== v && (again[0]!.t as { mediaStreamTrack: unknown }).mediaStreamTrack === fresh, 'K-sym-RULE-TRK-RECV-PAUSE-3② — 새 핸들이 새 줄의 트랙을 든다(옛 핸들 아님)')
+  assert.deepEqual(act, [null], 'K-sym-RULE-TRK-RECV-PAUSE-3② — 끝난 옛 핸들에 active 가 더 나지 않는다(멈출 때의 null 하나뿐)')
+  await r.c.close()
+})

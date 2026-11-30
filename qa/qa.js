@@ -236,18 +236,33 @@ const qa = {
   /**
    * ★장치 바뀜 흉내 — 브라우저 장치 목록에 가짜 장치 하나를 더하거나 빼고 devicechange 를 낸다(시험대에는 꽂고 뺄 장치가 없다).
    * SDK 는 표준 enumerateDevices · devicechange 로만 본다 — 캡처는 실 브라우저(가짜 장치)가 한다.
+   * o.asDefault = 꽂힌 동안 OS 기본이 그 장치로 옮긴다 — 그 kind 의 별칭 항목(deviceId 'default')이 그 장치의 groupId · 「Default - 이름」 label 을 든다(데스크톱 Chrome 꼴) · 빼면 실 별칭으로 돌아간다.
    */
-  fakeDevice(dev, present) {
+  fakeDevice(dev, present, o = {}) {
     const md = navigator.mediaDevices
     if (!state.fakeDevs) {
       state.fakeDevs = new Map()
+      state.fakeDefault = new Set()
       const real = md.enumerateDevices.bind(md)
-      md.enumerateDevices = async () => [...(await real()), ...[...state.fakeDevs.values()].map((d) => ({ ...d, toJSON() { return d } }))]
+      const plain = (d) => ({ ...d, toJSON() { return d } })
+      md.enumerateDevices = async () => {
+        const fakes = [...state.fakeDevs.values()]
+        const def = fakes.filter((d) => state.fakeDefault.has(d.deviceId)).at(-1)
+        const list = [...(await real()), ...fakes.map(plain)]
+        return def ? list.map((d) => (d.kind === def.kind && d.deviceId === 'default' ? plain({ kind: d.kind, deviceId: 'default', label: `Default - ${def.label}`, groupId: def.groupId }) : d)) : list
+      }
     }
     if (present) state.fakeDevs.set(dev.deviceId, dev)
     else state.fakeDevs.delete(dev.deviceId)
+    if (present && o.asDefault) state.fakeDefault.add(dev.deviceId)
+    else state.fakeDefault.delete(dev.deviceId)
     md.dispatchEvent(new Event('devicechange'))
     return [...state.fakeDevs.keys()]
+  },
+  /** ★진단 — 브라우저 장치 목록 그대로(SDK 정규화 · 견줌을 거치지 않는다). 판정하지 않는다 */
+  async rawDevices(kind) {
+    const list = await navigator.mediaDevices.enumerateDevices()
+    return list.filter((d) => !kind || d.kind === kind).map((d) => ({ deviceId: d.deviceId, kind: d.kind, label: d.label, groupId: d.groupId }))
   },
   async setLocalDuplex(trackId, d) {
     const t = state.client.media.tracks.find((x) => x.trackId === trackId)

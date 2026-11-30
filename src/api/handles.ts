@@ -103,6 +103,10 @@ export class Ptt {
   set priority(v: number) { this.core.priority = Math.max(0, Math.min(255, Math.floor(v))) }
 
   press(o?: { source?: PressSource }): Promise<void> { return act(() => this.core.press(o)) }
+  /**
+   * 발언 끝 · 대기 철회 · 허가 전에 뗌. resolve = 위 입구에 닿았다 또는 말끝이 거둬졌다(다시 누름 · 회수 · 퇴장 — 확인은 `state`).
+   * 발언 중(`has_permission`)이면 말끝(`pttTailMs`)을 보낸 뒤 입구에 닿는다 — ★그동안 마이크는 열려 있고 소리가 나간다(SDK:RULE-FLR-TALK-TAIL).
+   */
   release(): Promise<void> { return act(() => this.core.release()) }
 
   /** 반이중 마이크 미리 발행(미리 데우기) — 부르지 않아도 press 의 첫 단계가 한다 */

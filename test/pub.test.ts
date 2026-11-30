@@ -720,6 +720,38 @@ test('K-sym-RULE-SRC-DEVICE-WATCH-3 — 권한 전 목록(장치 id 빈 칸)은 
   } finally { md.getUserMedia = gum }
 })
 
+test('K-sym-RULE-SRC-DEVICE-WATCH-4 — 카메라가 없던 기기(기준에 videoinput 항목 0)에 첫 카메라를 꽂으면 늘어남이다(배움이 아니다) — change{added} 1', async () => {
+  nav.devices = [dev('audioinput', 'mic-1'), dev('audioinput', 'mic-2')]
+  const x = await pubUp()
+  await tick(5)
+  const seen: { added: string[]; removed: string[] }[] = []
+  x.r.c.media.devices.on('change', (e) => seen.push({ added: e.added.map((d) => d.deviceId), removed: e.removed.map((d) => d.deviceId) }))
+  nav.devices = [...nav.devices, dev('videoinput', 'cam-1')]; nav.fire(); await tick(5)
+  assert.deepEqual(seen, [{ added: ['cam-1'], removed: [] }], 'K-sym-RULE-SRC-DEVICE-WATCH-4 — 항목이 없던 kind 의 첫 장치는 늘어남(change 1) — 권한 전 배움과 다르다')
+})
+
+test('K-sym-RULE-SRC-DEVICE-WATCH-5①②③ — 별칭(default)으로 잡힌 자동 마이크: 기본이 아닌 장치가 빠지면(별칭이 가리키는 장치 그대로) 다시 잡지 않는다 · 기본 장치가 빠져 별칭이 옮기면 다시 잡는다 · 별칭 정보가 없으면 줄어듦으로', async () => {
+  // 데스크톱 Chrome 꼴 — 별칭 항목은 가리키는 실제 장치의 groupId 와 「Default - 이름」 label 을 든다
+  nav.devices = [dev('audioinput', 'default', 'Default - Laptop mic', 'g-lap'), dev('audioinput', 'lap', 'Laptop mic', 'g-lap'), dev('audioinput', 'cam-mic', 'Webcam mic', 'g-cam'), dev('audioinput', 'usb', 'USB mic', 'g-usb')]
+  const undo = aliasDefault()
+  try {
+    const x = await pubUp()
+    await mic(x)
+    assert.equal(nav.gum.at(-1)!.track.deviceId, 'default', '판정 불가 — 장치를 고르지 않은 마이크는 기본 별칭으로 잡힌다')
+    const n = nav.gum.length
+    nav.devices = nav.devices.filter((d) => d.deviceId !== 'cam-mic'); nav.fire(); await tick(5)
+    assert.equal(nav.gum.length, n, 'K-sym-RULE-SRC-DEVICE-WATCH-5① — 기본이 아닌 장치가 빠지고 별칭이 가리키는 장치(Laptop mic)가 그대로면 말하는 마이크를 다시 잡지 않는다')
+    // 기본 장치가 빠진다 — OS 가 기본을 옮기고 별칭 항목의 groupId · label 이 바뀐다
+    nav.devices = [dev('audioinput', 'default', 'Default - USB mic', 'g-usb'), dev('audioinput', 'usb', 'USB mic', 'g-usb')]; nav.fire(); await tick(5)
+    assert.deepEqual([nav.gum.length, devOf(nav.gum.at(-1)!)], [n + 1, undefined], 'K-sym-RULE-SRC-DEVICE-WATCH-5② — 별칭이 가리키는 장치가 바뀌면(groupId · label) 자동으로 다시 잡는다')
+    // 별칭 정보가 없다(빈 label · groupId) — 가를 수 없으니 줄어듦 하나로
+    nav.devices = [dev('audioinput', 'default', '', ''), dev('audioinput', 'usb', '', ''), dev('audioinput', 'mic-x', '', '')]; nav.fire(); await tick(5)
+    const m = nav.gum.length
+    nav.devices = nav.devices.filter((d) => d.deviceId !== 'mic-x'); nav.fire(); await tick(5)
+    assert.equal(nav.gum.length, m + 1, 'K-sym-RULE-SRC-DEVICE-WATCH-5③ — 별칭이 가리키는 장치를 가를 정보가 없으면 그 kind 가 줄었을 때 다시 잡는다')
+  } finally { undo() }
+})
+
 /** 그 요청이 나갈 때까지 틱을 돈다(다시 잡기 · 요청이 비동기 사슬이라) */
 async function untilReq(x: X, op: number, n: number): Promise<void> {
   for (let i = 0; i < 50 && x.r.ws.requests(op).length < n; i++) await tick()

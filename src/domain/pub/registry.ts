@@ -43,25 +43,47 @@ export function normalizeDevices(list: readonly MediaDeviceInfo[]): MediaDeviceI
 
 export interface DeviceChange { added: MediaDeviceInfo[]; removed: MediaDeviceInfo[]; list: MediaDeviceInfo[] }
 
-/** 기준 목록과 지금 목록의 차이 — 장치 id 가 빈 칸뿐이던 kind(권한 전)가 id 를 얻었으면 그 kind 는 배우기만 한다(SDK:RULE-SRC-DEVICE-WATCH) */
-export interface DeviceDiff { added: MediaDeviceInfo[]; removed: MediaDeviceInfo[]; learned: MediaDeviceKind[] }
+/** 별칭(default)이 가리키는 장치가 바뀌었나 — 바뀜 · 그대로 · 가를 정보 없음(SDK:RULE-SRC-DEVICE-WATCH 「자동 · 기본 되돌아감」) */
+export type AliasMove = 'moved' | 'same' | 'unknown'
+
+/**
+ * 견줌 한 번의 별칭 판정 — 별칭 항목의 groupId · label 이 바뀌었으면 바뀜(선례 LiveKit Room.selectDefaultDevices 의 label 바뀜) ·
+ * 둘이 그대로이고 같은 groupId 의 실제 장치가 앞뒤 모두 있으면 그대로 · 그 밖(별칭 항목 없음 · 빈 칸 · 가리키는 실제 장치 없음)은 모름
+ */
+export function aliasMove(before: readonly MediaDeviceInfo[], after: readonly MediaDeviceInfo[], kind: MediaDeviceKind): AliasMove {
+  const alias = (l: readonly MediaDeviceInfo[]): MediaDeviceInfo | undefined => l.find((d) => d.kind === kind && d.deviceId === 'default')
+  const points = (l: readonly MediaDeviceInfo[], a: MediaDeviceInfo): boolean => a.groupId !== '' && l.some((d) => d.kind === kind && d.deviceId !== 'default' && d.groupId === a.groupId)
+  const b = alias(before)
+  const a = alias(after)
+  if (!b || !a) return 'unknown'
+  const differs = (x: string, y: string): boolean => x !== '' && y !== '' && x !== y
+  if (differs(b.groupId, a.groupId) || differs(b.label, a.label)) return 'moved'
+  return points(before, b) && points(after, a) ? 'same' : 'unknown'
+}
+
+/** 기준 목록과 지금 목록의 차이 — 장치 id 가 빈 칸뿐이던 kind(권한 전)가 id 를 얻었으면 그 kind 는 배우기만 한다 · 별칭 판정은 kind 마다(SDK:RULE-SRC-DEVICE-WATCH) */
+export interface DeviceDiff { added: MediaDeviceInfo[]; removed: MediaDeviceInfo[]; learned: MediaDeviceKind[]; alias: Partial<Record<MediaDeviceKind, AliasMove>> }
 
 export function diffDevices(before: readonly MediaDeviceInfo[], after: readonly MediaDeviceInfo[]): DeviceDiff {
   const known = (l: readonly MediaDeviceInfo[], k: MediaDeviceKind): boolean => l.some((d) => d.kind === k && d.deviceId !== '')
+  // 그 kind 항목이 있었는데 id 가 모두 빈 칸(권한 전) — 항목이 하나도 없던 kind 는 첫 장치 꽂기라 배움이 아니다
+  const blank = (l: readonly MediaDeviceInfo[], k: MediaDeviceKind): boolean => l.some((d) => d.kind === k) && !known(l, k)
   const kinds = [...new Set([...before, ...after].map((d) => d.kind))]
-  const learned = kinds.filter((k) => !known(before, k) && known(after, k))
+  const learned = kinds.filter((k) => blank(before, k) && known(after, k))
   const key = (d: MediaDeviceInfo): string => `${d.kind}:${d.deviceId}`
   const b = new Set(before.map(key))
   const a = new Set(after.map(key))
   const counted = (d: MediaDeviceInfo): boolean => !learned.includes(d.kind)
-  return { added: after.filter((d) => !b.has(key(d)) && counted(d)), removed: before.filter((d) => !a.has(key(d)) && counted(d)), learned }
+  const alias: Partial<Record<MediaDeviceKind, AliasMove>> = {}
+  for (const k of kinds) alias[k] = aliasMove(before, after, k)
+  return { added: after.filter((d) => !b.has(key(d)) && counted(d)), removed: before.filter((d) => !a.has(key(d)) && counted(d)), learned, alias }
 }
 
 /** 트랙 하나의 장치 바뀜 판정 — 사유와 함께(SDK:RULE-SRC-DEVICE-WATCH 선택 정책의 판정) */
 export type Follow =
   | { act: 'stay' }
   | { act: 'lost' }
-  | { act: 'switch'; to: string | null; why: 'gone' | 'back' | 'added' | 'default_moved' }
+  | { act: 'switch'; to: string | null; why: 'gone' | 'back' | 'added' | 'default_moved' | 'default_shrunk' }
 
 export function followPlan(o: { kind: 'audioinput' | 'videoinput'; on: string | undefined; pref: string | undefined; list: readonly MediaDeviceInfo[]; diff: DeviceDiff }): Follow {
   const has = (id: string): boolean => o.list.some((d) => d.kind === o.kind && d.deviceId === id)
@@ -70,12 +92,13 @@ export function followPlan(o: { kind: 'audioinput' | 'videoinput'; on: string | 
   const gone = o.on !== undefined && !has(o.on)
   const back = o.pref !== undefined && o.on !== o.pref && has(o.pref)
   const added = auto && changed(o.diff.added)
-  // OS 기본의 별칭은 장치가 빠져도 목록에 남는다 — 그 kind 가 줄었으면 기본이 되돌아갔을 수 있다
-  const moved = auto && (o.on === undefined || o.on === 'default') && changed(o.diff.removed)
+  // OS 기본의 별칭은 장치가 빠져도 목록에 남는다 — 그 kind 가 줄었고 별칭이 가리키는 장치가 바뀌었으면(가를 정보가 없으면 줄어듦 하나로) 기본이 되돌아갔다 · 장치 id 를 모르는 트랙은 별칭으로 넘겨짚지 않는다
+  const alias = o.diff.alias[o.kind] ?? 'unknown'
+  const moved = auto && o.on === 'default' && changed(o.diff.removed) && alias !== 'same'
   if (!gone && !back && !added && !moved) return { act: 'stay' }
   if (!o.list.some((d) => d.kind === o.kind)) return { act: 'lost' }
   const to = o.pref !== undefined && has(o.pref) ? o.pref : null
-  return { act: 'switch', to, why: gone ? 'gone' : back ? 'back' : added ? 'added' : 'default_moved' }
+  return { act: 'switch', to, why: gone ? 'gone' : back ? 'back' : added ? 'added' : alias === 'moved' ? 'default_moved' : 'default_shrunk' }
 }
 
 /** 기준 목록을 세는 때 — 브라우저 장치 바뀜 사건 · 앱의 목록 읽기 · SDK 획득 성공 */

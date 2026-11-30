@@ -67,6 +67,20 @@ export function rowGone(o: { active: boolean; paused: boolean }): RowGone {
   return o.paused ? 'paused' : 'pushed'
 }
 
+/** 줄 없는 표 하나에 핸들이 할 일 — 그대로 · 멈춤으로 뗀다 · 밀림으로 끝낸다(trackUnreachable 포함) · 밀림을 알리기만(쥔 핸들이 없다) */
+export type RowGoneStep = 'keep' | 'detach' | 'end' | 'unreachable'
+
+/**
+ * 줄 없음 전이 — was = 지난 까닭(줄이 있었으면 null) · lost = 이 표에서 줄을 잃었다.
+ * 쥔 핸들이 살아 있는 줄 없음(줄을 잃었다 · 내 멈춤으로 줄 없이 남았다)이 밀림이 되면 핸들을 끝낸다 —
+ * 멈춤을 푼 뒤 줄 없는 표가 와도 밀림이다(SDK:RULE-TRK-RECV-PAUSE 「다시 받기 뒤 줄 없는 표」)
+ */
+export function rowGoneStep(was: RowGone | null, why: RowGone, lost: boolean): RowGoneStep {
+  if (why === 'paused') return lost ? 'detach' : 'keep'
+  if (why !== 'pushed' || was === 'pushed') return 'keep'
+  return lost || was === 'paused' ? 'end' : 'unreachable'
+}
+
 /** 받는 트랙 하나 — 트랙 층 항목 + 배정표 줄 + 수신 트랜시버 · 방(트랙 목록)이 소유한다 */
 export class RemoteCore {
   readonly events = new Emitter<RemoteEvents>()
@@ -143,12 +157,13 @@ export class RemoteCore {
     if (!row) {
       const why = rowGone({ active: this.active, paused: this.announced && this.trk.sub.asked.get(this.id)?.paused === true })
       const was = this.gone
+      const step = rowGoneStep(was, why, lost)
       this.gone = why
-      if (why !== was) this.room.record('TRK', `${this.room.id}/${this.id}`, was ?? 'row', why, 'SDK.row_gone', lost ? 'lost' : 'none')
-      if (why === 'paused' && lost) this.pausedOut(prev)
-      if (why === 'pushed' && was !== 'pushed') {
-        // 받던 트랙이 밀려 줄을 잃었다 — 핸들 수명 끝 · 서버가 줄을 다시 주면 새 핸들로 온다 · 쉬는 트랙 · 내가 멈춘 트랙은 같은 핸들(SDK:RULE-TRK-RECV-PAUSE)
-        if (lost && this.announced) this.end()
+      if (why !== was) this.room.record('TRK', `${this.room.id}/${this.id}`, was ?? 'row', why, 'SDK.row_gone', `${lost ? 'lost' : 'none'}:${step}`)
+      if (step === 'detach') this.pausedOut(prev)
+      if (step === 'end' || step === 'unreachable') {
+        // 밀림 — 쥔 핸들은 수명 끝 · 서버가 줄을 다시 주면 새 핸들로 온다 · 쉬는 트랙 · 내가 멈춘 트랙은 같은 핸들(SDK:RULE-TRK-RECV-PAUSE)
+        if (step === 'end' && this.announced) this.end()
         this.room.events.emit('trackUnreachable', this.info())
       }
       return
