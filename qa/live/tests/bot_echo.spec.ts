@@ -18,8 +18,14 @@ const GAP_MS = 40
 const TAIL_SILENCE = 5
 const TAIL_DTX = 1
 // ★소리 있는 메움의 바닥 — 은닉 계수는 사람끼리 말에서도 DTX 쉼 뒤 다시 말할 때 · 끝맺음 뒤 보정으로 몇 ms 오르내린다(대조군 실측 20261201 쉼 낀 말 10 번: 본문 0~3.9ms · 끝 −2.5~0ms).
-//   한도는 ONEPC-04 와 같은 480 표본(10ms — 평시 바닥 0~6ms) — 고칠 결함(끝 27~35ms · 첫 되울림 본문 13.6ms · 끝맺음 없는 소리 도중 끝 438ms)은 다 넘는다.
+//   한도는 ONEPC-04 와 같은 480 표본(10ms — 평시 바닥 0~6ms) — 고칠 결함(끝 27~35ms · 끝맺음 없는 소리 도중 끝 438ms · 패딩을 말소리로 담은 빈 소리 패킷마다 20ms)은 다 넘는다.
 const FILL_FLOOR_MS = 10
+// ★받는 쪽 첫 스트림의 시작 창 — 이 슬롯에 받은 패킷이 아직 없으면(세션 첫 되울림) 본문 창을 되울림 시작에서 이만큼 늦게 연다.
+//   NetEQ 는 첫 패킷을 쌓지 않고 곧바로 내기 시작해(neteq_impl.cc 새 스트림 → kNormal) 그 뒤 패킷이 첫 패킷보다 10ms 안쪽(재생 주기 위상)만 늦어도 한 번 비어 메운다
+//   — 440Hz 시험음이면 정확히 655 표본 = 13.6ms(오프라인 neteq_rtpplay) · 사람 → 사람도 같은 늦음을 주면 같은 13.6ms(3층 탐침) · 보낸 쪽이 누구든 받는 쪽 지터 버퍼가 시작하는 몫이다(202612/20261201a D-C2 · J76).
+//   DTX 쉼 뒤 둘째 말부터는 NetEQ 가 버퍼를 목표의 절반까지 채운 뒤 잇는다(decision_logic.cc PostponeDecode) — 그래서 첫 스트림만 늦게 연다. 값은 선례 PTT-TAIL-01 · 대조군(소리 켠 뒤 300ms 에 창을 연다)과 같다.
+//   시작 창의 메움은 판정 밖이지만 숨기지 않는다(표 · 측정 주석의 「시작」).
+const STARTUP_MS = 300
 const MAX_GAP_MS = 1_000
 
 test.afterEach(async () => { await S.teardown() })
@@ -38,6 +44,10 @@ const slotStat = async (p: Participant): Promise<TrackStat> => {
   return s
 }
 const voiced = (s: TrackStat): number => (s.concealed ?? 0) - (s.silentConcealed ?? 0)
+/** 이 슬롯에 받은 패킷이 아직 없다 — 다음 되울림이 받는 쪽 지터 버퍼의 첫 스트림이다(NetEQ 새 스트림 시작) */
+const freshSlot = async (p: Participant): Promise<boolean> => ((await p.call<TrackStat[]>('trackStats')).find((t) => t.id.startsWith('ptt-') && t.kind === 'audio')?.packets ?? 0) === 0
+/** 본문 창을 되울림 시작에서 얼마나 늦게 여나 — 받는 쪽 첫 스트림이면 시작 창(STARTUP_MS) · 아니면 0(DTX 쉼 뒤에는 NetEQ 가 버퍼를 채운 뒤 잇는다) */
+const bodyStartMs = (fresh: boolean): number => (fresh ? STARTUP_MS : 0)
 const pct = (xs: number[], q: number): number => { const a = [...xs].sort((x, y) => x - y); return a.length ? a[Math.min(a.length - 1, Math.floor(q * (a.length - 1) + 0.5))]! : NaN }
 
 function unwrap(vals: number[], mod: number): number[] {
@@ -116,6 +126,7 @@ test('BOT-ECHO-01 음성 되울림 — 듣는 쪽 끝에서 보낸 길이 = 받�
   let padding = 0
   const conceal: string[] = []
   for (const plan of plans) {
+    const fresh = await freshSlot(me)
     await me.call('takeFrames')
     const o0 = await me.call<{ packetsSent: number | null; retransmittedPacketsSent: number | null }[]>('outboundAudio')
     const pressAt = await me.call<number>('now')
@@ -131,10 +142,13 @@ test('BOT-ECHO-01 음성 되울림 — 듣는 쪽 끝에서 보낸 길이 = 받�
     if (plan.cut) await me.call('toneOff')
     const releaseAt = await me.call<number>('now')
     await expect.poll(() => me.call<string | null>('speaker', room), { timeout: 10_000, intervals: [50], message: `${plan.name} 봇이 되돌리기 시작한다` }).toBe(bot)
-    const s0 = await slotStat(me)
-    // 되울림 본문 — 받아 둔 길이보다 300ms 짧게(끝은 따로 본다)
+    const sStart = await slotStat(me)
+    // 되울림 본문 — 받아 둔 길이보다 300ms 짧게(끝은 따로 본다) · 받는 쪽 첫 스트림이면 시작 창(STARTUP_MS) 뒤부터
     const talked = plan.parts.reduce((a, x) => a + Math.abs(x), 0)
-    await wait(talked - 300)
+    const startup = bodyStartMs(fresh)
+    if (startup) await wait(startup)
+    const s0 = startup ? await slotStat(me) : sStart
+    await wait(talked - 300 - startup)
     const sBody = await slotStat(me)
     await expect.poll(() => me.call<string | null>('speaker', room), { timeout: 10_000, intervals: [50] }).toBeNull()
     const endAt = await me.call<number>('now')
@@ -158,6 +172,7 @@ test('BOT-ECHO-01 음성 되울림 — 듣는 쪽 끝에서 보낸 길이 = 받�
     while (tail < TAIL_SILENCE && rx.length && rx[rx.length - 1]!.bytes === 3) { rx.pop(); tail++ }
     const got = measure(rx, true)
     const bodyVoiced = msOf(voiced(sBody) - voiced(s0))
+    const startVoiced = msOf(voiced(s0) - voiced(sStart))
     const tailVoiced = msOf(voiced(s1) - voiced(sBody))
     const why: string[] = []
     if (!sent.n) why.push('보낸 프레임 없음')
@@ -170,11 +185,11 @@ test('BOT-ECHO-01 음성 되울림 — 듣는 쪽 끝에서 보낸 길이 = 받�
     if (tailVoiced > FILL_FLOOR_MS) why.push(`되울림이 멎은 뒤 소리 있는 메움 ${tailVoiced}ms(바닥 ${FILL_FLOOR_MS}ms)`)
     const sp = sent.pauses.map((x) => Math.min(x, MAX_GAP_MS))
     if (sp.length !== got.pauses.length || sp.some((x, i) => Math.abs(x - got.pauses[i]!) > FRAME_MS)) why.push(`쉼 ${JSON.stringify(got.pauses)}/${JSON.stringify(sent.pauses)}`)
-    // ★되울림 본문의 소리 있는 메움 0 — 같은 기계 · 손실 0 이라 빈틈이 없어야 한다(은닉 계수 바닥 안 · 202612/20261201a D-C2: 수리 전 첫 되울림 13.6ms 5 판 중 2 → 수리 뒤 다시 잰 판 0)
+    // ★되울림 본문의 소리 있는 메움 0 — 같은 기계 · 손실 0 이라 빈틈이 없어야 한다(은닉 계수 바닥 안) · 받는 쪽 첫 스트림의 시작 창은 지터 버퍼 몫이라 뺀다(STARTUP_MS · 202612/20261201a D-C2)
     if (bodyVoiced > FILL_FLOOR_MS) why.push(`되울림 본문 소리 있는 메움 ${bodyVoiced}ms(바닥 ${FILL_FLOOR_MS}ms)`)
-    conceal.push(`${bodyVoiced}/${tailVoiced}`)
+    conceal.push(`${startup ? `시작 ${startVoiced} · ` : ''}${bodyVoiced}/${tailVoiced}`)
     if (why.length) bad.push(`${plan.name}: ${why.join(' · ')}`)
-    rows.push({ 말: plan.name, 보낸: `${sent.n} · ${sent.ms}ms`, 받은: `${got.n} · ${got.ms}ms`, 쉼: `${got.pauses.length}/${sent.pauses.length}`, 끝맺음: `${tail}+${dtx}`, 메움: `본문 ${bodyVoiced} · 끝 ${tailVoiced}ms`, 패딩: pad, 돌아오기: `${Math.round((rx[0]?.at ?? NaN) - releaseAt)}ms` })
+    rows.push({ 말: plan.name, 보낸: `${sent.n} · ${sent.ms}ms`, 받은: `${got.n} · ${got.ms}ms`, 쉼: `${got.pauses.length}/${sent.pauses.length}`, 끝맺음: `${tail}+${dtx}`, 메움: `${startup ? `시작 ${startVoiced} · ` : ''}본문 ${bodyVoiced} · 끝 ${tailVoiced}ms`, 패딩: pad, 돌아오기: `${Math.round((rx[0]?.at ?? NaN) - releaseAt)}ms` })
     await wait(300)
   }
   process.stdout.write(`\n  [bot_echo] ${JSON.stringify(rows)}\n  [bot_echo] 브라우저 패딩만 든 오디오 패킷 합 ${padding} · 소리 있는 메움 본문/끝 ${JSON.stringify(conceal)}ms\n`)

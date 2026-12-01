@@ -46,10 +46,15 @@ function note(kind, detail) {
  */
 const frames = []
 let tapWorker = null
-function startFrameTap() {
+function startFrameTap(rxShiftMs = 0) {
   if (tapWorker) return
-  const src = `onrtctransform = (e) => {
+  // ★탐침 전용 손잡이 rxShiftMs — 받은 음성 프레임을 지터 버퍼에 넣는 때를 옮긴다(받는 쪽 끝 A/B · 202612/20261201a D-C2):
+  //   양수 = 그 스트림 첫 프레임은 곧바로 · 나머지는 그만큼 늦게(첫 프레임이 이르게 온 꼴) · 음수 = 첫 프레임만 그만큼 붙잡고 그사이 온 것은 뒤에 줄 세운다(첫 프레임이 늦게 온 꼴)
+  const src = `const SHIFT = ${Number(rxShiftMs) || 0}
+  onrtctransform = (e) => {
     const t = e.transformer
+    let first = true
+    let held = null
     t.readable.pipeThrough(new TransformStream({ transform(f, c) {
       const video = typeof RTCEncodedVideoFrame !== 'undefined' && f instanceof RTCEncodedVideoFrame
       const m = f.getMetadata()
@@ -57,7 +62,10 @@ function startFrameTap() {
       let h = 2166136261
       for (let i = Math.max(0, b.length - 128); i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 16777619) >>> 0 }
       postMessage({ dir: t.options.dir, kind: video ? 'video' : 'audio', ssrc: m.synchronizationSource ?? null, ts: m.rtpTimestamp ?? f.timestamp ?? null, seq: m.sequenceNumber ?? null, bytes: b.length, b0: b.length ? b[0] : null, key: video ? f.type === 'key' : null, h, at: performance.timeOrigin + performance.now() })
-      c.enqueue(f)
+      if (SHIFT === 0 || video || t.options.dir !== 'rx') { c.enqueue(f); return }
+      if (SHIFT > 0) { if (first) { first = false; c.enqueue(f) } else setTimeout(() => c.enqueue(f), SHIFT); return }
+      if (first) { first = false; held = []; setTimeout(() => { c.enqueue(f); for (const x of held) c.enqueue(x); held = null }, -SHIFT); return }
+      if (held) held.push(f); else c.enqueue(f)
     } })).pipeTo(t.writable)
   }`
   tapWorker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })))
@@ -81,7 +89,7 @@ function tapPc(pc) {
 
 const qa = {
   async connect({ base, token, pcMode, iceTcp, dropUdpCandidate, publishDefaults, adaptiveStream, frameTap }) {
-    if (frameTap) startFrameTap()
+    if (frameTap) startFrameTap(typeof frameTap === 'object' ? frameTap.rxShiftMs : 0)
     // ★QA 전용 실험 손잡이 — 브라우저가 ICE-TCP 를 할 수 있는지 가른다.
     qaUdp(!dropUdpCandidate)
     qaTcp(Boolean(iceTcp))
