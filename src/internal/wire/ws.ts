@@ -106,6 +106,7 @@ export const Code = {
   CODEC_MISMATCH: { code: 1006, permanent: true },
   FIELD_CONFLICT: { code: 1007, permanent: true },
   PROTOCOL_ERROR: { code: 1008, permanent: true },
+  UNKNOWN_METHOD: { code: 1009, permanent: true },
   NOT_BOUND: { code: 2001, permanent: false },
   TOKEN_INVALID: { code: 2002, permanent: true },
   TOKEN_EXPIRED: { code: 2003, permanent: false },
@@ -132,6 +133,8 @@ export const Code = {
   REF_DELETED: { code: 3017, permanent: true },
   NOT_REF_SENDER: { code: 3018, permanent: true },
   REC_NOT_FOUND: { code: 3019, permanent: true },
+  BOT_NOT_JOINED: { code: 3020, permanent: false },
+  NOT_BOT_ROOM: { code: 3021, permanent: true },
   ROOM_FULL: { code: 4001, permanent: false },
   TRACK_LIMIT: { code: 4002, permanent: false },
   QUOTA_EXCEEDED: { code: 4003, permanent: false },
@@ -145,6 +148,8 @@ export const Code = {
   SFU_ERROR: { code: 5002, permanent: false },
   INTERNAL_ERROR: { code: 5003, permanent: false },
   SERVER_SHUTDOWN: { code: 5004, permanent: null },
+  BOT_TIMEOUT: { code: 5005, permanent: false },
+  BOT_ERROR: { code: 5006, permanent: false },
 } as const
 export const RetiredCodes: readonly number[] = [2007, 3003, 3007]
 
@@ -154,6 +159,7 @@ export const Endpoint = {
   LIST_ROOMS: { method: 'GET', path: '/rooms', status: 200 },
   CREATE_ROOM: { method: 'POST', path: '/rooms', status: 201 },
   GET_ROOM: { method: 'GET', path: '/rooms/{room_id}', status: 200 },
+  BOT_COMMAND: { method: 'POST', path: '/rooms/{room_id}/bot', status: 200 },
   TOKEN: { method: 'POST', path: '/auth/token', status: 200 },
 } as const
 
@@ -293,6 +299,7 @@ export interface RoomSummary {
   readonly created_at: number
   readonly rec: boolean
   readonly record: string[]
+  readonly bot?: string
 }
 
 /** ROOM.type.MemberInfo — `MemberInfo` (§[ROOM.type.MemberInfo]) */
@@ -387,6 +394,7 @@ export interface CreateRoomReq {
   readonly departure_ttl_secs?: number
   readonly media_codecs?: MediaCodecs
   readonly record?: string[]
+  readonly bot?: string
 }
 
 /** ROOM.http.CREATE_ROOM.res — POST /rooms 방 생성 */
@@ -396,6 +404,7 @@ export interface CreateRoomRes {
   readonly capacity: number
   readonly created_at: number
   readonly record: string[]
+  readonly bot?: string
   readonly media_codecs: MediaCodecs
 }
 
@@ -419,9 +428,26 @@ export interface GetRoomRes {
   readonly me?: MemberInfo
   readonly created_at: number
   readonly record: string[]
+  readonly bot?: string
   readonly media_codecs: MediaCodecs
   readonly version: Version
   readonly tracks?: TrackEntry[]
+}
+
+/** ROOM.http.BOT_COMMAND.params — POST /rooms/{room_id}/bot 봇 명령 */
+export interface BotCommandParams {
+  readonly room_id: string
+}
+
+/** ROOM.http.BOT_COMMAND.req — POST /rooms/{room_id}/bot 봇 명령 */
+export interface BotCommandReq {
+  readonly method: string
+  readonly params?: unknown
+}
+
+/** ROOM.http.BOT_COMMAND.res — POST /rooms/{room_id}/bot 봇 명령 */
+export interface BotCommandRes {
+  readonly result?: unknown
 }
 
 /** SES.http.TOKEN.req — POST /auth/token 토큰 발급 */

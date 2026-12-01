@@ -1,0 +1,263 @@
+// author: kodeholic (powered by Claude)
+// spec: v1.14 · 연:RULE-ROOM-BOT-ROOM · 연:RULE-ROOM-BOT-COMMAND · 연:RULE-ROOM-BOT-METHODS · SDK:IMPL-ROOM-API · 정:IMPL-OPS-BOT-UNIT · model: claude-opus-5-5
+// 에코 봇 방 — 3층의 몫: 실 인코더 · 실 디코더 · 브라우저 대역 probe 가 낀 말을 봇이 되돌릴 때 ★듣는 쪽 끝에서 판정한다.
+//   음성: 보낸 프레임(인코더가 낸 것)과 돌아온 되울림 프레임을 페이지의 프레임 계측(qa connect `frameTap` — 인코딩 프레임 통과 변환)으로 맞댄다
+//         — 수 · 길이(RTP 시각 범위) · 쉼 · 빈 프레임 · 끝 무음 다섯 · 소리 있는 메움(getStats 은닉 표본).
+//   영상: 봇이 되돌린 카메라 트랙을 같은 연결이 받는다(한 사람 = user_id 하나) · 보낸 프레임과 돌아온 프레임을 내용 지문으로 맞대 지연 · 층을 잰다(봇은 다시 인코딩하지 않는다).
+//   층: 봇 명령 `set_layer`(SDK `room.botCommand`)로 봇이 받는 층의 상한을 바꾸면 돌아온 영상이 그 층이 된다.
+// ★봇 방 id 는 서버가 짓는다 — 고정 이름(가이드 §3-1)을 못 쓴다. user id 는 고정이고, 방은 사람이 나가면 서버가 닫는다(그것이 이 시험의 판정이기도 하다).
+import { test } from '@playwright/test'
+import { Participant, Scope, createBotRoom, expect, getRoom } from '../fixtures/scope.js'
+import { TrackStat, msOf } from '../fixtures/delta.js'
+
+const S = new Scope('bot_echo')
+const FRAME_MS = 20
+const TS_PER_MS = 48
+const GAP_MS = 40
+const TAIL_SILENCE = 5
+const MAX_GAP_MS = 1_000
+
+test.afterEach(async () => { await S.teardown() })
+
+interface Frame { dir: 'tx' | 'rx'; kind: 'audio' | 'video'; ssrc: number | null; ts: number | null; seq: number | null; bytes: number; key: boolean | null; h: number; at: number }
+interface Who { userId: string; participantType: string }
+interface Enc { id: string; rid: string | null; ssrc: number; frameWidth: number | null; pliCount: number | null; keyFramesEncoded: number | null; framesEncoded: number | null }
+interface Cmd { ok: boolean; result?: unknown; code?: number; name?: string }
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const botOf = async (p: Participant, room: string): Promise<string | null> => (await p.call<Who[]>('participants', room)).find((x) => x.participantType === 'bot')?.userId ?? null
+const phase = (p: Participant, room: string): Promise<string> => p.call<{ phase: string }>('ptt', room).then((s) => s.phase)
+const slotStat = async (p: Participant): Promise<TrackStat> => {
+  const s = (await p.call<TrackStat[]>('trackStats')).find((t) => t.id.startsWith('ptt-') && t.kind === 'audio')
+  if (!s) throw new Error('무전 슬롯 오디오가 없다')
+  return s
+}
+const voiced = (s: TrackStat): number => (s.concealed ?? 0) - (s.silentConcealed ?? 0)
+const pct = (xs: number[], q: number): number => { const a = [...xs].sort((x, y) => x - y); return a.length ? a[Math.min(a.length - 1, Math.floor(q * (a.length - 1) + 0.5))]! : NaN }
+
+function unwrap(vals: number[], mod: number): number[] {
+  const out: number[] = []
+  let base = 0
+  let prev: number | null = null
+  for (const v of vals) {
+    if (prev !== null) { const d = v - prev; if (d < -mod / 2) base += mod; else if (d > mod / 2) base -= mod }
+    out.push(v + base)
+    prev = v
+  }
+  return out
+}
+
+/** 음성 프레임 묶음 → 수 · 길이(RTP 시각 범위 + 한 프레임) · 쉼(> 40ms) · 빠짐 — 받은 쪽은 seq 차례로 놓는다(데모 check-echo 와 같은 셈) */
+function measure(frames: Frame[], bySeq: boolean): { n: number; ms: number; pauses: number[]; seqBreaks: number; back: number; empty: number } {
+  if (!frames.length) return { n: 0, ms: 0, pauses: [], seqBreaks: 0, back: 0, empty: 0 }
+  let list = [...frames].sort((a, b) => a.at - b.at)
+  let seqBreaks = 0
+  if (bySeq && list.every((f) => typeof f.seq === 'number')) {
+    const seqs = unwrap(list.map((f) => f.seq as number), 65_536)
+    const order = seqs.map((s, i) => [s, i] as const).sort((a, b) => a[0] - b[0]).map(([, i]) => i)
+    const ss = order.map((i) => seqs[i]!)
+    list = order.map((i) => list[i]!)
+    for (let i = 1; i < ss.length; i++) if (ss[i]! - ss[i - 1]! !== 1) seqBreaks++
+  }
+  const ts = unwrap(list.map((f) => f.ts ?? 0), 2 ** 32)
+  const pauses: number[] = []
+  let back = 0
+  for (let i = 1; i < ts.length; i++) {
+    const d = (ts[i]! - ts[i - 1]!) / TS_PER_MS
+    if (d <= 0) back++
+    else if (d > GAP_MS) pauses.push(Math.round(d))
+  }
+  return { n: list.length, ms: Math.round((ts[ts.length - 1]! - ts[0]!) / TS_PER_MS) + FRAME_MS, pauses, seqBreaks, back, empty: list.filter((f) => !f.bytes).length }
+}
+
+/** 사람이 봇 방을 짓고 들어가 명단에 봇이 서기까지 — 봇이 선 시간(ms)도 낸다 */
+async function enterBotRoom(p: Participant): Promise<{ room: string; bot: string; botAfterMs: number }> {
+  const made = await createBotRoom(p.userId)
+  expect(made.status, `봇 방 생성 ${JSON.stringify(made.body)}`).toBe(201)
+  expect(made.body.bot, '생성 응답의 bot').toBe('echo')
+  const room = made.body.room_id!
+  const t0 = Date.now()
+  await p.call('join', room, 'talk')
+  const seenBot = await expect.poll(() => botOf(p, room), { timeout: 15_000 }).not.toBeNull().then(() => true, () => false)
+  if (!seenBot) {
+    // 클라 명단 · 서버 방 상세를 같은 때 떠서 남긴다(가이드 §3-5 — 어느 쪽 거짓말인지 가른다)
+    const server = await getRoom(room)
+    throw new Error(`명단에 봇(participant_type 2)이 안 선다 — 클라 ${JSON.stringify(await p.call('participants', room))} · 서버 ${server.status} ${JSON.stringify(server.body.participants ?? server.body)}`)
+  }
+  return { room, bot: (await botOf(p, room))!, botAfterMs: Date.now() - t0 }
+}
+
+test('BOT-ECHO-01 음성 되울림 — 듣는 쪽 끝에서 보낸 길이 = 받은 길이 · 빈틈 0 · 쉼 그대로 · 끝 무음 다섯 · 브라우저 probe 패딩이 낀 말', { annotation: { type: 'spec', description: 'S-sym-IMPL-OPS-BOT-UNIT-6①② · S-sym-IMPL-OPS-BOT-UNIT-7 · C-sym-R-ROOM-BOT-ROOM-SYMPTOMS-7②' } }, async ({ browser }) => {
+  test.setTimeout(150_000)
+  const ctx = await browser.newContext()
+  const me = await S.open(ctx, { userId: S.user('U01'), frameTap: true })
+  const { room, bot, botAfterMs } = await enterBotRoom(me)
+  await me.call('pttEnableTone', room)
+  process.stdout.write(`\n  [bot_echo] 입장 → 명단에 봇 ${botAfterMs}ms(${bot})\n`)
+
+  // 말 셋(1 · 3 · 8초 — 연속 음)과 쉼이 낀 말 하나(1초 · 쉼 600ms · 1초)
+  const plans: { name: string; parts: number[] }[] = [{ name: '1s', parts: [1_000] }, { name: '3s', parts: [3_000] }, { name: '8s', parts: [8_000] }, { name: '1s+쉼+1s', parts: [1_000, -600, 1_000] }]
+  const rows: Record<string, unknown>[] = []
+  const bad: string[] = []
+  let padding = 0
+  const conceal: string[] = []
+  for (const plan of plans) {
+    await me.call('takeFrames')
+    const o0 = await me.call<{ packetsSent: number | null; retransmittedPacketsSent: number | null }[]>('outboundAudio')
+    const pressAt = await me.call<number>('now')
+    await me.call('press', room)
+    await expect.poll(() => phase(me, room), { timeout: 3_000 }).toBe('has_permission')
+    for (const part of plan.parts) {
+      if (part > 0) { await me.call('toneOn'); await wait(part) } else { await me.call('toneOff'); await wait(-part) }
+    }
+    const liftAt = await me.call<number>('now')
+    await me.call('toneOffRelease', room)
+    await expect.poll(() => phase(me, room), { timeout: 5_000 }).toBe('no_permission')
+    const releaseAt = await me.call<number>('now')
+    await expect.poll(() => me.call<string | null>('speaker', room), { timeout: 10_000, intervals: [50], message: `${plan.name} 봇이 되돌리기 시작한다` }).toBe(bot)
+    const s0 = await slotStat(me)
+    // 되울림 본문 — 받아 둔 길이보다 300ms 짧게(끝은 따로 본다)
+    const talked = plan.parts.reduce((a, x) => a + Math.abs(x), 0)
+    await wait(talked - 300)
+    const sBody = await slotStat(me)
+    await expect.poll(() => me.call<string | null>('speaker', room), { timeout: 10_000, intervals: [50] }).toBeNull()
+    const endAt = await me.call<number>('now')
+    await wait(1_000)
+    const s1 = await slotStat(me)
+    const o1 = await me.call<{ packetsSent: number | null; retransmittedPacketsSent: number | null }[]>('outboundAudio')
+    const frames = await me.call<Frame[]>('takeFrames')
+    // 보낸 쪽 — 인코더가 낸 프레임 중 망에 나간 것(DTX 동안 인코더가 내는 0 바이트 프레임은 나가지 않는다 · 데모 check-echo 실측)
+    const tx = frames.filter((f) => f.dir === 'tx' && f.kind === 'audio' && f.bytes > 0 && f.at >= pressAt && f.at <= releaseAt + 500)
+    const sent = measure(tx, false)
+    // 브라우저가 낸 패딩만 든 패킷 = 송신 패킷 수 차 − 나간 프레임 − 재전송(인코더 프레임 하나 = 패킷 하나)
+    const dPk = (o1[0]?.packetsSent ?? 0) - (o0[0]?.packetsSent ?? 0)
+    const dRtx = (o1[0]?.retransmittedPacketsSent ?? 0) - (o0[0]?.retransmittedPacketsSent ?? 0)
+    const pad = Math.max(0, dPk - dRtx - frames.filter((f) => f.dir === 'tx' && f.kind === 'audio' && f.bytes > 0).length)
+    padding += pad
+    // 받은 쪽 — 손을 뗀 뒤 돌아온 되울림 · 끝의 Opus 무음(3 바이트) 다섯을 떼어 센다
+    const rx = frames.filter((f) => f.dir === 'rx' && f.kind === 'audio' && f.at > liftAt && f.at <= endAt + 1_000).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at - b.at)
+    let tail = 0
+    while (tail < TAIL_SILENCE && rx.length && rx[rx.length - 1]!.bytes === 3) { rx.pop(); tail++ }
+    const got = measure(rx, true)
+    const bodyVoiced = msOf(voiced(sBody) - voiced(s0))
+    const tailVoiced = msOf(voiced(s1) - voiced(sBody))
+    const why: string[] = []
+    if (!sent.n) why.push('보낸 프레임 없음')
+    if (Math.abs(got.ms - sent.ms) > FRAME_MS) why.push(`길이 차 ${got.ms - sent.ms}ms`)
+    if (got.n !== sent.n) why.push(`프레임 수 ${got.n}/${sent.n}`)
+    if (got.empty) why.push(`빈 프레임 ${got.empty}`)
+    if (got.seqBreaks || got.back) why.push(`seq 끊김 ${got.seqBreaks} · 시각 역행 ${got.back}`)
+    if (tail !== TAIL_SILENCE) why.push(`끝 무음 ${tail}/${TAIL_SILENCE}`)
+    const sp = sent.pauses.map((x) => Math.min(x, MAX_GAP_MS))
+    if (sp.length !== got.pauses.length || sp.some((x, i) => Math.abs(x - got.pauses[i]!) > FRAME_MS)) why.push(`쉼 ${JSON.stringify(got.pauses)}/${JSON.stringify(sent.pauses)}`)
+    // ★듣는 쪽 NetEQ 의 소리 있는 메움은 재기만 한다 — 3층에서 처음 본 것 둘(설계서 context 202612/20261201a §6 단계 C 기록 · 고친 뒤 판정으로 올린다):
+    //   끝(S-sym-IMPL-OPS-BOT-UNIT-8) — 되울림이 멎은 뒤 27~35ms(사람끼리 대조군 0) · 본문 — 세션 첫 되울림에서 가끔 13.6ms(5 판 중 2 · 사람끼리 대조군 0)
+    conceal.push(`${bodyVoiced}/${tailVoiced}`)
+    if (why.length) bad.push(`${plan.name}: ${why.join(' · ')}`)
+    rows.push({ 말: plan.name, 보낸: `${sent.n} · ${sent.ms}ms`, 받은: `${got.n} · ${got.ms}ms`, 쉼: `${got.pauses.length}/${sent.pauses.length}`, 끝무음: tail, 메움: `본문 ${bodyVoiced} · 끝 ${tailVoiced}ms`, 패딩: pad, 돌아오기: `${Math.round((rx[0]?.at ?? NaN) - releaseAt)}ms` })
+    await wait(300)
+  }
+  process.stdout.write(`\n  [bot_echo] ${JSON.stringify(rows)}\n  [bot_echo] 브라우저 패딩만 든 오디오 패킷 합 ${padding} · 소리 있는 메움 본문/끝(기록만) ${JSON.stringify(conceal)}ms\n`)
+  test.info().annotations.push({ type: 'measure', description: `${JSON.stringify(rows)} · 패딩 ${padding} · 메움 본문/끝(기록만) ${JSON.stringify(conceal)}` })
+  expect(padding, '브라우저가 패딩만 든 오디오 패킷을 한 번도 안 냈다 — 「probe 패딩이 낀 말」 전제가 서지 않았다(판정 불가)').toBeGreaterThan(0)
+  expect(bad, '듣는 쪽 되울림이 보낸 말과 다르다').toEqual([])
+})
+
+test('BOT-ECHO-02 영상 되돌림 · 지연 · 봇 명령 set_layer 로 층이 바뀐다 · 첫 되돌림 프레임까지 · 둘째 사람 4001 · 사람이 나가면 방이 닫힌다', { annotation: { type: 'spec', description: 'S-sym-IMPL-OPS-BOT-UNIT-9② · SD-API-ROOM-BOT-COMMAND①②③ · C-sym-R-ROOM-BOT-ROOM-SYMPTOMS-3② · C-sym-R-ROOM-BOT-ROOM-SYMPTOMS-4①' } }, async ({ browser }) => {
+  test.setTimeout(150_000)
+  const ctx = await browser.newContext()
+  const me = await S.open(ctx, { userId: S.user('U01'), frameTap: true })
+  const { room, bot } = await enterBotRoom(me)
+
+  // ① 봇 명령 — SDK 표면이 실 서버에 닿는다(실패 코드 그대로 · 성공은 result 없음)
+  const unknown = await me.call<Cmd>('botCommand', room, 'nope', {})
+  expect([unknown.ok, unknown.code], '메서드 표에 없는 이름은 1009').toEqual([false, 1009])
+  const badArg = await me.call<Cmd>('botCommand', room, 'set_layer', { spatial: 7 })
+  expect([badArg.ok, badArg.code], 'set_layer 꼴 밖 spatial 은 1002').toEqual([false, 1002])
+
+  /** 카메라를 켜고 봇이 되돌린 영상의 첫 디코딩까지 — 시각(카메라 켠 때 기준 ms)과 원인 가르기 재료(보낸 키프레임 · 받은 PLI · 첫 되돌림 프레임의 원본) */
+  const startCamera = async (simulcast: boolean): Promise<{ id: string; track: string; first: Record<string, unknown> }> => {
+    await me.call('takeFrames')
+    const camAt = await me.call<number>('now')
+    const cam = await me.call<{ id: string; simulcast: boolean }>('enableCamera', { simulcast })
+    expect(cam.simulcast, `시뮬캐스트 ${simulcast}`).toBe(simulcast)
+    const pubAt = await me.call<number>('now')
+    const plis: { at: number; rid: string; pli: number }[] = []
+    let botVideo: string | null = null
+    let decodedAt: number | null = null
+    for (const until = Date.now() + 30_000; Date.now() < until && decodedAt === null;) {
+      const now = await me.call<number>('now')
+      for (const e of await me.call<Enc[]>('encodings')) if (e.id === cam.id) plis.push({ at: now - camAt, rid: e.rid ?? '-', pli: e.pliCount ?? 0 })
+      botVideo ??= (await me.call<{ id: string; kind: string; userId: string | null }[]>('remoteTracks')).find((t) => t.kind === 'video' && t.userId === bot && !seen.has(t.id))?.id ?? null
+      if (botVideo) { const s = (await me.call<TrackStat[]>('trackStats')).find((t) => t.id === botVideo); if ((s?.framesDecoded ?? 0) > 0) decodedAt = now }
+      await wait(50)
+    }
+    expect(botVideo, '봇이 되돌린 카메라 트랙이 온다').not.toBeNull()
+    expect(decodedAt, '되돌아온 영상이 30초 안에 디코딩된다(검은 화면 0)').not.toBeNull()
+    seen.add(botVideo!)
+    const trackAt = (await me.call<{ at: number; detail: { id: string } }[]>('events', 'track')).find((e) => e.detail.id === botVideo)?.at ?? NaN
+    const fs = await me.call<Frame[]>('takeFrames')
+    const txV = fs.filter((f) => f.dir === 'tx' && f.kind === 'video')
+    const rxV = fs.filter((f) => f.dir === 'rx' && f.kind === 'video')
+    const lastPli = new Map<string, number>()
+    const pliSeen: string[] = []
+    for (const x of plis) { if (x.pli > (lastPli.get(x.rid) ?? 0)) pliSeen.push(`${x.rid}@${Math.round(x.at)}`); lastPli.set(x.rid, x.pli) }
+    const src = rxV[0] ? txV.find((t) => t.h === rxV[0]!.h) : undefined
+    const first = {
+      시뮬캐스트: simulcast, 발행: Math.round(pubAt - camAt), 첫송신: txV[0] ? Math.round(txV[0].at - camAt) : '계측 밖(시뮬캐스트 송신은 크로뮴이 변환에 안 넘긴다)',
+      송신키프레임: txV.filter((f) => f.key).map((f) => Math.round(f.at - camAt)), PLI받음: pliSeen,
+      봇트랙: Math.round(trackAt - camAt), 첫되돌림: Math.round((rxV[0]?.at ?? NaN) - camAt), 첫되돌림키: rxV[0]?.key ?? null,
+      첫되돌림원본: src ? `${src.key ? 'key' : 'delta'}@${Math.round(src.at - camAt)}` : '—', 첫디코딩: Math.round((decodedAt ?? NaN) - camAt),
+    }
+    process.stdout.write(`\n  [bot_echo] 첫 프레임(카메라 켠 때 기준 ms) ${JSON.stringify(first)}\n`)
+    return { id: cam.id, track: botVideo!, first }
+  }
+  const seen = new Set<string>()
+
+  // ② 홑 층 카메라 — 첫 되돌림 프레임까지 · 지연 · 받은 바이트 그대로(다시 인코딩 0). ★시뮬캐스트 송신 프레임은 크로뮴이 변환에 넘기지 않으므로 지문 맞대기는 홑 층에서 한다
+  const a = await startCamera(false)
+  await me.call('takeFrames')
+  const winAt = await me.call<number>('now')
+  await wait(5_000)
+  const fs = await me.call<Frame[]>('takeFrames')
+  const txAt = new Map(fs.filter((f) => f.dir === 'tx' && f.kind === 'video').map((f) => [f.h, f.at]))
+  // 창 첫 100ms 에 돌아온 것은 창 앞에 보낸 프레임일 수 있어 뺀다(지연 최대 수십 ms)
+  const rx = fs.filter((f) => f.dir === 'rx' && f.kind === 'video' && f.at >= winAt + 100)
+  const lats = rx.flatMap((r) => (txAt.has(r.h) ? [r.at - txAt.get(r.h)!] : []))
+  const lat = { 받음: rx.length, 맞댐: lats.length, p50: Math.round(pct(lats, 0.5) * 10) / 10, p95: Math.round(pct(lats, 0.95) * 10) / 10, max: Math.round(Math.max(...lats) * 10) / 10 }
+  process.stdout.write(`\n  [bot_echo] 영상 지연(보낸 프레임 → 돌아온 같은 바이트 프레임 · ms) ${JSON.stringify(lat)}\n`)
+  expect(rx.length, '5초 동안 돌아온 프레임').toBeGreaterThan(50)
+  expect(lats.length, '돌아온 프레임이 모두 보낸 프레임 바이트와 같다(다시 인코딩 0)').toBe(rx.length)
+  await me.call('stopLocal', a.id)
+
+  // ③ 시뮬캐스트 카메라 — 봇 명령 set_layer{0} → 돌아온 영상이 l 폭 · set_layer{2} → h 폭(층은 키프레임에서 바뀐다)
+  const b = await startCamera(true)
+  const encs = (await me.call<Enc[]>('encodings')).filter((e) => e.id === b.id)
+  const widthOf = (rid: string): number | null => encs.find((e) => e.rid === rid)?.frameWidth ?? null
+  const width = async (): Promise<number> => ((await me.call<TrackStat[]>('trackStats')).find((t) => t.id === b.track) as { frameWidth?: number } | undefined)?.frameWidth ?? 0
+  const startW = await width()
+  const layers: Record<string, unknown>[] = []
+  for (const [spatial, rid] of [[0, 'l'], [2, 'h'], [0, 'l'], [2, 'h']] as const) {
+    const at = Date.now()
+    const r = await me.call<Cmd>('botCommand', room, 'set_layer', { spatial })
+    expect(r, `set_layer ${spatial} 성공 · result 없음`).toEqual({ ok: true })
+    const want = widthOf(rid)
+    expect(want, `${rid} 층 송신 폭을 못 읽었다 · 판정 불가`).toBeTruthy()
+    await expect.poll(width, { timeout: 30_000, intervals: [100], message: `set_layer ${spatial} 뒤 돌아온 폭이 ${rid}(${want})` }).toBe(want)
+    layers.push({ spatial, 층: rid, 폭: want, 바뀜ms: Date.now() - at })
+    await wait(1_500)
+  }
+  process.stdout.write(`\n  [bot_echo] 층(처음 받은 폭 ${startW} · h ${widthOf('h')} · l ${widthOf('l')}) ${JSON.stringify(layers)}\n`)
+  test.info().annotations.push({ type: 'measure', description: `첫 프레임 ${JSON.stringify([a.first, b.first])} · 지연 ${JSON.stringify(lat)} · 층 ${JSON.stringify(layers)}` })
+
+  // ⑤ 둘째 사람 — 사람 정원 1(ROOM_FULL · details.capacity 1)
+  const other = await S.open(await browser.newContext(), { userId: S.user('U02') })
+  const second = await other.call<{ ok: boolean; code: number | null; details: { capacity?: number } | null }>('tryJoin', room, 'talk')
+  expect([second.ok, second.code, second.details?.capacity], '둘째 사람은 4001 · capacity 1').toEqual([false, 4001, 1])
+
+  // ⑥ 사람이 나가면 방이 닫힌다(봇이 남아 있어도) — 다음 쓸기 안에
+  await me.call('leave', room)
+  const gone = Date.now()
+  await expect.poll(async () => (await getRoom(room)).body.code ?? 0, { timeout: 15_000, intervals: [250], message: '사람이 나간 봇 방이 닫힌다(3001)' }).toBe(3001)
+  process.stdout.write(`\n  [bot_echo] 사람 나감 → 방 닫힘 ${Date.now() - gone}ms\n`)
+})

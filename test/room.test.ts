@@ -619,6 +619,38 @@ test('SD-API-CLIENT-PREVIEW · SD-API-CLIENT-LIST-ROOMS — preview 는 입장 �
   } finally { http.restore() }
 })
 
+test('SD-API-ROOM-BOT-COMMAND — 봇 명령은 POST /rooms/{room_id}/bot 한 번(세션 헤더 · {method, params}) · result 로 resolve · 결과 없으면 undefined · 실패는 받은 코드 그대로(BOT_TIMEOUT 을 다시 보내지 않는다)', async () => {
+  const g = globalThis as unknown as { fetch: unknown }
+  const saved = g.fetch
+  const calls: { url: string; method: string; headers: Record<string, string>; body: unknown }[] = []
+  const replies: { status: number; body: unknown }[] = [
+    { status: 200, body: {} },
+    { status: 200, body: { result: { layer: 1 } } },
+    { status: 504, body: { code: 5005, name: 'BOT_TIMEOUT', permanent: false } },
+    { status: 400, body: { code: 1009, name: 'UNKNOWN_METHOD', permanent: true } },
+  ]
+  g.fetch = async (url: string, init: { method: string; headers: Record<string, string>; body?: string }) => {
+    calls.push({ url, method: init.method, headers: init.headers, body: init.body === undefined ? undefined : JSON.parse(init.body) })
+    const x = replies.shift()!
+    return { status: x.status, text: async () => JSON.stringify(x.body) }
+  }
+  try {
+    const r = await up()
+    const room = await enter(r, 'echo-1')
+    assert.equal(await room.botCommand('set_layer', { spatial: 1 }), undefined, 'SD-API-ROOM-BOT-COMMAND — result 가 없으면 undefined')
+    assert.deepEqual([calls[0]!.method, new URL(calls[0]!.url).pathname, calls[0]!.body], ['POST', '/rooms/echo-1/bot', { method: 'set_layer', params: { spatial: 1 } }], 'SD-API-ROOM-BOT-COMMAND — POST /rooms/{room_id}/bot {method, params}')
+    assert.ok(calls[0]!.headers['X-OxLens-Session'] && !calls[0]!.headers['Authorization'], 'SD-API-ROOM-BOT-COMMAND — 세션 헤더(연:RULE-TRN-HTTP-AUTH-TWO)')
+    assert.deepEqual(await room.botCommand('probe'), { layer: 1 }, 'SD-API-ROOM-BOT-COMMAND — 응답의 result 그대로')
+    assert.deepEqual(calls[1]!.body, { method: 'probe' }, 'SD-API-ROOM-BOT-COMMAND — params 를 안 주면 싣지 않는다')
+    const t = await room.botCommand('set_layer', { spatial: 2 }).catch((x: unknown) => x)
+    assert.ok(t instanceof OxLensError && t.code === 5005, 'SD-API-ROOM-BOT-COMMAND — BOT_TIMEOUT 은 코드 그대로 reject')
+    const u = await room.botCommand('nope').catch((x: unknown) => x)
+    assert.ok(u instanceof OxLensError && u.code === 1009, 'SD-API-ROOM-BOT-COMMAND — UNKNOWN_METHOD 는 코드 그대로 reject')
+    assert.equal(calls.length, 4, 'SD-API-ROOM-BOT-COMMAND — SDK 는 다시 보내지 않는다(시한 넘김도 한 번)')
+    await r.c.close()
+  } finally { g.fetch = saved }
+})
+
 test('SD-API-ROOM-LEAVE — 발언 방을 나가면 위 이음매가 발언 방(pub_room) · 발언권을 정리한다 · 다른 서버 방은 그대로', async () => {
   const r = await up()
   const ha = await enter(r, 'ra', { mode: 'talk', pub: 'ra' })

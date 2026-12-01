@@ -25,7 +25,7 @@ export class Scope {
   /** ★참가자는 이 문으로만 연다 — 회수 목록에 들어가야 방이 비워진다. */
   async open(
     context: BrowserContext,
-    opts: { userId: string; priority?: number; pcMode?: '1pc' | '2pc'; iceTcp?: boolean; dropUdpCandidate?: boolean; publishDefaults?: unknown; adaptiveStream?: boolean; base?: string },
+    opts: { userId: string; priority?: number; pcMode?: '1pc' | '2pc'; iceTcp?: boolean; dropUdpCandidate?: boolean; publishDefaults?: unknown; adaptiveStream?: boolean; base?: string; frameTap?: boolean },
   ): Promise<Participant> {
     const page = await context.newPage()
     // ★누구의 콘솔인지 붙인다 — 두 페이지가 섞이면 증거가 증거 노릇을 못 한다.
@@ -53,6 +53,7 @@ export class Scope {
       ...(opts.dropUdpCandidate ? { dropUdpCandidate: true } : {}),
       ...(opts.publishDefaults ? { publishDefaults: opts.publishDefaults } : {}),
       ...(opts.adaptiveStream === false ? { adaptiveStream: false } : {}),
+      ...(opts.frameTap ? { frameTap: true } : {}),
     })
     this.parts.push(part)
     return part
@@ -102,6 +103,25 @@ export async function ensureRoom(roomId: string): Promise<void> {
     body: JSON.stringify({ room_id: roomId, name: roomId }),
   })
   if (!res.ok && res.status !== 409) throw new Error(`POST /rooms ${roomId}: ${res.status}`)
+}
+
+/**
+ * 봇 방(연:RULE-ROOM-BOT-ROOM) — `bot` 을 실어 방을 짓는다. ★방 id 는 서버가 짓는다(요청에 `room_id` 를 실으면 `1002`) — 그래서 이 방만은 고정 이름(가이드 §3-1)을 못 쓴다.
+ * 정원 · 수명도 서버가 정한다(사람이 나가면 닫힌다 · 아무도 안 오면 60초) — 회수는 사람이 나가는 것이 한다. 방을 짓는 사람의 토큰으로 부른다(앱 백엔드 자리).
+ */
+export async function createBotRoom(userId: string, kind = 'echo'): Promise<{ status: number; body: { room_id?: string; bot?: string; code?: number } }> {
+  const res = await fetch(`${BASE}/rooms`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await userToken(userId)}` },
+    body: JSON.stringify({ name: kind, bot: kind }),
+  })
+  return { status: res.status, body: await res.json().catch(() => ({})) as { room_id?: string; bot?: string; code?: number } }
+}
+
+/** 방 상세 한 번 — 상태 번호와 몸통(없는 방이면 `3001`) */
+export async function getRoom(roomId: string): Promise<{ status: number; body: { code?: number; bot?: string; participants?: { user_id: string; participant_type?: number }[] } }> {
+  const res = await fetch(`${BASE}/rooms/${encodeURIComponent(roomId)}`, { headers: { Authorization: `Bearer ${await userToken('qa-admin')}` } })
+  return { status: res.status, body: await res.json().catch(() => ({})) as { code?: number } }
 }
 
 /**

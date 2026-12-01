@@ -7,6 +7,7 @@ import type { FloorCore, PttState as CorePttState, PressSource } from '../domain
 import type { Participant, Permission } from '../domain/room/store.js'
 import type { LinkState } from '../domain/link/core.js'
 import type { Core } from '../domain/ses/core.js'
+import type { BotCommandRes } from '../internal/wire/ws.js'
 import { Fault, stateFault, closedFault } from '../platform/fault.js'
 import { OxLensError, toError, wrap, act } from './errors.js'
 import { inHandler } from '../platform/emitter.js'
@@ -58,6 +59,13 @@ export class Room {
   get mediaCodecs(): { audio?: string; video?: string } { return { ...this.core.store.mediaCodecs } }
 
   leave(): Promise<void> { return act(() => this.core.leave()) }
+
+  /** 봇 방의 봇에게 메서드 하나 — 뜻은 그 방 봇 종류의 메서드 표가 정한다(SDK 는 모른다) · 판정은 서버 · 응답의 result 로 resolve(SDK:IMPL-ROOM-API · 연:ROOM.http.BOT_COMMAND) */
+  async botCommand(method: string, params?: Record<string, unknown>): Promise<unknown> {
+    const body = params === undefined ? { method } : { method, params }
+    const res = (await act(() => this.core.core.http('POST', `/rooms/${encodeURIComponent(this.core.id)}/bot`, body))) as BotCommandRes | null
+    return res?.result
+  }
 
   on(name: 'track', fn: Fn<[RemoteTrack]>): Off
   on(name: 'trackUnreachable', fn: Fn<[RemoteInfo]>): Off

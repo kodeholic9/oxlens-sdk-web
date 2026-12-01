@@ -19,6 +19,7 @@ const OriginalPc = window.RTCPeerConnection
 window.RTCPeerConnection = function (config) {
   const pc = new OriginalPc(config)
   seenPcs.push(pc)
+  if (tapWorker) tapPc(pc)
   return pc
 }
 window.RTCPeerConnection.prototype = OriginalPc.prototype
@@ -38,11 +39,49 @@ function note(kind, detail) {
   if (state.events.length > 500) state.events.shift()
 }
 
+/**
+ * ★시험 전용 프레임 계측(connect 의 `frameTap`) — 모든 송신 · 수신에 인코딩 프레임 통과 변환(RTCRtpScriptTransform)을 건다.
+ * 프레임은 그대로 넘기고 종류 · RTP 시각 · seq · SSRC · 크기 · 끝 128 바이트 지문만 적는다(듣는 쪽 끝 판정 — 보낸 프레임과 돌아온 프레임을 내용으로 맞댄다).
+ * ★송신 변환은 트랜시버가 생기는 그 자리에서 건다 — 협상 뒤에 걸면 크로뮴이 송신 프레임을 넘기지 않는다(데모 check-echo 선례).
+ */
+const frames = []
+let tapWorker = null
+function startFrameTap() {
+  if (tapWorker) return
+  const src = `onrtctransform = (e) => {
+    const t = e.transformer
+    t.readable.pipeThrough(new TransformStream({ transform(f, c) {
+      const video = typeof RTCEncodedVideoFrame !== 'undefined' && f instanceof RTCEncodedVideoFrame
+      const m = f.getMetadata()
+      const b = new Uint8Array(f.data)
+      let h = 2166136261
+      for (let i = Math.max(0, b.length - 128); i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 16777619) >>> 0 }
+      postMessage({ dir: t.options.dir, kind: video ? 'video' : 'audio', ssrc: m.synchronizationSource ?? null, ts: m.rtpTimestamp ?? f.timestamp ?? null, seq: m.sequenceNumber ?? null, bytes: b.length, key: video ? f.type === 'key' : null, h, at: performance.timeOrigin + performance.now() })
+      c.enqueue(f)
+    } })).pipeTo(t.writable)
+  }`
+  tapWorker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })))
+  tapWorker.onmessage = (e) => { frames.push(e.data); if (frames.length > 60000) frames.splice(0, 10000) }
+}
+const tapped = new WeakSet()
+const tapOne = (x, dir) => { if (!tapWorker || tapped.has(x)) return; tapped.add(x); try { x.transform = new RTCRtpScriptTransform(tapWorker, { dir }) } catch { /* 못 걸면 그 줄은 안 잰다 */ } }
+function tapPc(pc) {
+  const addTransceiver = pc.addTransceiver.bind(pc)
+  pc.addTransceiver = (...x) => { const t = addTransceiver(...x); tapOne(t.sender, 'tx'); tapOne(t.receiver, 'rx'); return t }
+  pc.addEventListener('track', (e) => tapOne(e.receiver, 'rx'))
+  const sweep = setInterval(() => {
+    if (pc.signalingState === 'closed') { clearInterval(sweep); return }
+    for (const x of pc.getSenders()) tapOne(x, 'tx')
+    for (const x of pc.getReceivers()) tapOne(x, 'rx')
+  }, 20)
+}
+
 // 연:RULE-TRN-HTTP-AUTH-TWO — /auth/token 은 앱 백엔드 몫이다. 페이지가 부르지 않는다.
 // 시험에서는 하니스(node)가 그 자리를 맡아 토큰을 넣어 준다.
 
 const qa = {
-  async connect({ base, token, pcMode, iceTcp, dropUdpCandidate, publishDefaults, adaptiveStream }) {
+  async connect({ base, token, pcMode, iceTcp, dropUdpCandidate, publishDefaults, adaptiveStream, frameTap }) {
+    if (frameTap) startFrameTap()
     // ★QA 전용 실험 손잡이 — 브라우저가 ICE-TCP 를 할 수 있는지 가른다.
     qaUdp(!dropUdpCandidate)
     qaTcp(Boolean(iceTcp))
@@ -206,6 +245,12 @@ const qa = {
     t.gain.gain.setValueAtTime(t.level, t.ctx.currentTime)
     return Date.now()
   },
+  /** 소리만 끈다(발언권은 쥔 채 — 말 사이 쉼) — 끈 벽시계 시각(ms) */
+  toneOff() {
+    const t = state.tone
+    t.gain.gain.setValueAtTime(0, t.ctx.currentTime)
+    return Date.now()
+  },
   /** ★소리를 끄는 같은 걸음에 손을 뗀다(마지막 음절 끝에서 버튼을 놓는 꼴) — 뗀 벽시계 시각(ms) · release 가 끝난 시각 */
   async toneOffRelease(roomId) {
     const t = state.tone
@@ -288,6 +333,46 @@ const qa = {
   },
 
   speaker(roomId) { return state.speakers.get(roomId) ?? null },
+
+  /** 방 명단 — 참가자 종류까지(SDK `room.participants` 표면 그대로 · `participantType: 'user' | 'recorder' | 'bot'`) */
+  participants(roomId) {
+    return (state.client.rooms.get(roomId)?.participants ?? []).map((p) => ({ userId: p.userId, participantType: p.participantType }))
+  },
+
+  /** 봇 명령(SDK:IMPL-ROOM-API `room.botCommand` · 연:ROOM.http.BOT_COMMAND) — 성공 · 실패를 값으로 돌려준다(코드 판정은 spec 몫) */
+  async botCommand(roomId, method, params) {
+    try {
+      return { ok: true, result: await state.client.rooms.get(roomId).botCommand(method, params) }
+    } catch (e) {
+      return { ok: false, code: e?.code ?? null, name: e?.name ?? String(e) }
+    }
+  },
+
+  /** 입장 시도 — 성공 · 실패를 값으로(실패면 코드 · details) */
+  async tryJoin(roomId, mode) {
+    try {
+      const r = await state.client.join(roomId, mode ? { mode } : {})
+      return { ok: true, id: r.id }
+    } catch (e) {
+      return { ok: false, code: e?.code ?? null, name: e?.name ?? String(e), details: e?.details ?? null }
+    }
+  },
+
+  /** ★계측 — 프레임 계측(connect `frameTap`)이 모은 프레임을 꺼낸다(꺼낸 것은 비운다) · 지금 시각(같은 시계) */
+  takeFrames() { return frames.splice(0) },
+  now() { return performance.timeOrigin + performance.now() },
+
+  /** ★진단 — 내 오디오 송신 계수(outbound-rtp) · 패딩만 든 패킷은 인코더 프레임 수와의 차로 본다 */
+  async outboundAudio() {
+    const out = []
+    for (const t of state.client.media.tracks) {
+      if (t.kind !== 'audio') continue
+      for (const row of (await t.getStats()).values()) {
+        if (row.type === 'outbound-rtp') out.push({ ssrc: row.ssrc, packetsSent: row.packetsSent ?? null, retransmittedPacketsSent: row.retransmittedPacketsSent ?? null, bytesSent: row.bytesSent ?? null, headerBytesSent: row.headerBytesSent ?? null })
+      }
+    }
+    return out
+  },
 
   speakingRoom() { return state.client?.speakingRoom?.id ?? null },
 
