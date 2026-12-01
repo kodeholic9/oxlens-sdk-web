@@ -128,11 +128,11 @@ async function stopRestart(label: string, user: string, simulcast: boolean, brow
   report(label, rows)
 }
 
-test('BOT-ECHO-CAM ① 시뮬캐스트 카메라 stop → 다시 켬', async ({ browser }) => {
+test('BOT-ECHO-CAM ① 시뮬캐스트 카메라 stop → 다시 켬', { annotation: { type: 'spec', description: '정:IMPL-OPS-BOT-UNIT' } }, async ({ browser }) => {
   await stopRestart('① 시뮬캐스트 stop → enableCamera({simulcast:true})', 'U01', true, browser)
 })
 
-test('BOT-ECHO-CAM ② 카메라 음소거 → 풀기(봇 트랙 muted 옮김)', async ({ browser }) => {
+test('BOT-ECHO-CAM ② 카메라 음소거 → 풀기(봇 트랙 muted 옮김)', { annotation: { type: 'spec', description: 'S-sym-IMPL-OPS-BOT-UNIT-11 · 정:IMPL-OPS-BOT-UNIT' } }, async ({ browser }) => {
   test.setTimeout(240_000)
   const me = await S.open(await browser.newContext(), { userId: S.user('U02') })
   const { room, bot } = await enterBotRoom(me)
@@ -160,7 +160,7 @@ test('BOT-ECHO-CAM ② 카메라 음소거 → 풀기(봇 트랙 muted 옮김)',
   report('② setMuted(true) → setMuted(false)', rows)
 })
 
-test('BOT-ECHO-CAM ③ 카메라 전환(switchDevice)', async ({ browser }) => {
+test('BOT-ECHO-CAM ③ 카메라 전환(switchDevice)', { annotation: { type: 'spec', description: '정:IMPL-OPS-BOT-UNIT' } }, async ({ browser }) => {
   test.setTimeout(240_000)
   const me = await S.open(await browser.newContext(), { userId: S.user('U03') })
   const { room, bot } = await enterBotRoom(me)
@@ -193,6 +193,6 @@ test('BOT-ECHO-CAM ③ 카메라 전환(switchDevice)', async ({ browser }) => {
   report('③ switchDevice(videoinput)', rows)
 })
 
-test('BOT-ECHO-CAM ④ 홑 층 카메라 stop → 다시 켬', async ({ browser }) => {
+test('BOT-ECHO-CAM ④ 홑 층 카메라 stop → 다시 켬', { annotation: { type: 'spec', description: '정:IMPL-OPS-BOT-UNIT' } }, async ({ browser }) => {
   await stopRestart('④ 홑 층 stop → enableCamera({simulcast:false})', 'U04', false, browser)
 })
