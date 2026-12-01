@@ -46,15 +46,20 @@ function note(kind, detail) {
  */
 const frames = []
 let tapWorker = null
-function startFrameTap(rxShiftMs = 0) {
+function startFrameTap(rxShiftMs = 0, txJitter = null) {
   if (tapWorker) return
+  // ★탐침 전용 손잡이 txJitter { p, min, max, small } — 보내는 영상 프레임을 망 흔들림처럼 늦춘다(RTP 시각은 찍은 때 그대로 · 보내는 때만 · 차례 그대로 묶인다):
+  //   프레임마다 확률 p 로 min~max ms · 아니면 0~small ms 를 더하되 앞 프레임보다 먼저 내보내지 않는다(와이파이 업링크 묶임 · 폰 실기 202612/20261201a J99)
+  const J = txJitter && typeof txJitter === 'object' ? { p: Number(txJitter.p) || 0, min: Number(txJitter.min) || 0, max: Number(txJitter.max) || 0, small: Number(txJitter.small) || 0 } : null
   // ★탐침 전용 손잡이 rxShiftMs — 받은 음성 프레임을 지터 버퍼에 넣는 때를 옮긴다(받는 쪽 끝 A/B · 202612/20261201a D-C2):
   //   양수 = 그 스트림 첫 프레임은 곧바로 · 나머지는 그만큼 늦게(첫 프레임이 이르게 온 꼴) · 음수 = 첫 프레임만 그만큼 붙잡고 그사이 온 것은 뒤에 줄 세운다(첫 프레임이 늦게 온 꼴)
   const src = `const SHIFT = ${Number(rxShiftMs) || 0}
+  const JIT = ${JSON.stringify(J)}
   onrtctransform = (e) => {
     const t = e.transformer
     let first = true
     let held = null
+    let release = 0
     t.readable.pipeThrough(new TransformStream({ transform(f, c) {
       const video = typeof RTCEncodedVideoFrame !== 'undefined' && f instanceof RTCEncodedVideoFrame
       const m = f.getMetadata()
@@ -62,6 +67,13 @@ function startFrameTap(rxShiftMs = 0) {
       let h = 2166136261
       for (let i = Math.max(0, b.length - 128); i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 16777619) >>> 0 }
       postMessage({ dir: t.options.dir, kind: video ? 'video' : 'audio', ssrc: m.synchronizationSource ?? null, ts: m.rtpTimestamp ?? f.timestamp ?? null, seq: m.sequenceNumber ?? null, bytes: b.length, b0: b.length ? b[0] : null, key: video ? f.type === 'key' : null, h, at: performance.timeOrigin + performance.now() })
+      if (JIT && video && t.options.dir === 'tx') {
+        const now = performance.now()
+        const d = Math.random() < JIT.p ? JIT.min + Math.random() * (JIT.max - JIT.min) : Math.random() * JIT.small
+        release = Math.max(release, now + d)
+        setTimeout(() => c.enqueue(f), release - now)
+        return
+      }
       if (SHIFT === 0 || video || t.options.dir !== 'rx') { c.enqueue(f); return }
       if (SHIFT > 0) { if (first) { first = false; c.enqueue(f) } else setTimeout(() => c.enqueue(f), SHIFT); return }
       if (first) { first = false; held = []; setTimeout(() => { c.enqueue(f); for (const x of held) c.enqueue(x); held = null }, -SHIFT); return }
@@ -89,7 +101,7 @@ function tapPc(pc) {
 
 const qa = {
   async connect({ base, token, pcMode, iceTcp, dropUdpCandidate, publishDefaults, adaptiveStream, frameTap }) {
-    if (frameTap) startFrameTap(typeof frameTap === 'object' ? frameTap.rxShiftMs : 0)
+    if (frameTap) startFrameTap(typeof frameTap === 'object' ? frameTap.rxShiftMs : 0, typeof frameTap === 'object' ? frameTap.txJitter : null)
     // ★QA 전용 실험 손잡이 — 브라우저가 ICE-TCP 를 할 수 있는지 가른다.
     qaUdp(!dropUdpCandidate)
     qaTcp(Boolean(iceTcp))
@@ -196,7 +208,7 @@ const qa = {
           framesEncoded: row.framesEncoded ?? null, keyFramesEncoded: row.keyFramesEncoded ?? null,
           pliCount: row.pliCount ?? null, nackCount: row.nackCount ?? null, frameWidth: row.frameWidth ?? null,
           active: row.active ?? null, limit: row.qualityLimitationReason ?? null, bytesSent: row.bytesSent ?? null, packetsSent: row.packetsSent ?? null,
-          scalabilityMode: row.scalabilityMode ?? null, framesPerSecond: row.framesPerSecond ?? null,
+          scalabilityMode: row.scalabilityMode ?? null, framesPerSecond: row.framesPerSecond ?? null, framesSent: row.framesSent ?? null,
         })
       }
     }
@@ -354,6 +366,22 @@ const qa = {
     if (!el) return null
     const t = el.srcObject?.getVideoTracks?.()[0] ?? null
     return { hidden: el.style.display === 'none', track: t ? t.id : null, readyState: t?.readyState ?? null, videoWidth: el.videoWidth ?? 0 }
+  },
+  /** ★계측 — 받는 영상 요소의 그려진 프레임(requestVideoFrameCallback)을 ms 동안 모은다: 부른 때 · mediaTime(RTP 시각 · 초) · presentedFrames(부장님 폰 실기 잼과 같은 꼴 · 202612/20261201a J99) */
+  frameTimes(trackId, ms) {
+    const el = state.elements.get(trackId)
+    if (!el || typeof el.requestVideoFrameCallback !== 'function') return Promise.resolve(null)
+    return new Promise((resolve) => {
+      const out = []
+      const end = performance.now() + ms
+      const step = (now, m) => {
+        out.push({ now, mediaTime: m.mediaTime, presented: m.presentedFrames })
+        if (performance.now() < end) el.requestVideoFrameCallback(step)
+        else resolve(out)
+      }
+      el.requestVideoFrameCallback(step)
+      setTimeout(() => resolve(out), ms + 2000)
+    })
   },
   remoteTracks() {
     return [...state.tracks.values()].map(({ track: t, roomId }) => ({ id: t.id, roomId, kind: t.kind, userId: t.userId ?? null, active: t.active, muted: t.muted ?? null, receiving: t.receiving }))
