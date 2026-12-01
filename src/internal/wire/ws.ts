@@ -160,6 +160,7 @@ export const Endpoint = {
   CREATE_ROOM: { method: 'POST', path: '/rooms', status: 201 },
   GET_ROOM: { method: 'GET', path: '/rooms/{room_id}', status: 200 },
   BOT_COMMAND: { method: 'POST', path: '/rooms/{room_id}/bot', status: 200 },
+  BOT_PROBE: { method: 'GET', path: '/rooms/{room_id}/probe/{user_id}', status: 200 },
   TOKEN: { method: 'POST', path: '/auth/token', status: 200 },
 } as const
 
@@ -179,6 +180,7 @@ export interface ProbeResult {
   readonly permissions?: unknown
   readonly state?: unknown
   readonly network?: unknown
+  readonly transitions?: unknown[]
 }
 
 /** CHAT.type.ChatMessage — 메시지 한 건 (§[CHAT.op.MESSAGE]) */
@@ -448,6 +450,18 @@ export interface BotCommandReq {
 /** ROOM.http.BOT_COMMAND.res — POST /rooms/{room_id}/bot 봇 명령 */
 export interface BotCommandRes {
   readonly result?: unknown
+}
+
+/** ROOM.http.BOT_PROBE.params — GET /rooms/{room_id}/probe/{user_id} 봇 방 진단 */
+export interface BotProbeParams {
+  readonly room_id: string
+  readonly user_id: string
+}
+
+/** ROOM.http.BOT_PROBE.res — GET /rooms/{room_id}/probe/{user_id} 봇 방 진단 */
+export interface BotProbeRes {
+  readonly user_id: string
+  readonly sessions: { readonly session: string; readonly result?: ProbeResult; readonly timeout?: boolean }[]
 }
 
 /** SES.http.TOKEN.req — POST /auth/token 토큰 발급 */

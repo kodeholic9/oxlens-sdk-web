@@ -5,7 +5,7 @@ import { defineConfig } from '@playwright/test'
 const PORT = 5599
 
 /** 가짜 장치·자동재생 — 브라우저마다 손잡이가 다르다. */
-const CHROMIUM_MEDIA = [
+export const CHROMIUM_MEDIA = [
   '--use-fake-ui-for-media-stream',
   '--use-fake-device-for-media-stream',
   '--autoplay-policy=no-user-gesture-required',

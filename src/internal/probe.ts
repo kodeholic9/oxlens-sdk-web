@@ -10,7 +10,7 @@ function rows(r: RTCStatsReport): Row[] {
 }
 
 const PICK_OUT = ['ssrc', 'kind', 'mid', 'rid', 'packetsSent', 'bytesSent', 'framesEncoded', 'framesSent', 'frameWidth', 'frameHeight', 'framesPerSecond', 'qualityLimitationReason', 'retransmittedPacketsSent', 'nackCount', 'pliCount', 'targetBitrate', 'active'] as const
-const PICK_IN = ['ssrc', 'kind', 'mid', 'packetsReceived', 'packetsLost', 'bytesReceived', 'jitter', 'framesDecoded', 'framesReceived', 'framesDropped', 'frameWidth', 'frameHeight', 'freezeCount', 'pliCount', 'nackCount', 'jitterBufferDelay', 'jitterBufferEmittedCount', 'concealedSamples', 'totalSamplesReceived', 'lastPacketReceivedTimestamp'] as const
+const PICK_IN = ['ssrc', 'kind', 'mid', 'packetsReceived', 'packetsLost', 'bytesReceived', 'jitter', 'framesDecoded', 'framesReceived', 'framesDropped', 'frameWidth', 'frameHeight', 'freezeCount', 'pliCount', 'nackCount', 'jitterBufferDelay', 'jitterBufferEmittedCount', 'concealedSamples', 'silentConcealedSamples', 'concealmentEvents', 'audioLevel', 'totalAudioEnergy', 'totalSamplesDuration', 'totalSamplesReceived', 'lastPacketReceivedTimestamp'] as const
 
 function pick(r: Row, keys: readonly string[]): Record<string, unknown> {
   const o: Record<string, unknown> = {}
@@ -18,9 +18,19 @@ function pick(r: Row, keys: readonly string[]): Record<string, unknown> {
   return o
 }
 
-/** 자기 쪽 값을 그대로 — 가공 · 평균 금지(SDK:RULE-DIAG-STATS) */
+const PICK_SOURCE = ['audioLevel', 'totalAudioEnergy', 'totalSamplesDuration'] as const
+
+/** 자기 쪽 값을 그대로 — 가공 · 평균 금지(SDK:RULE-DIAG-STATS) · 음성이면 그 줄의 media-source(보내는 소리 크기)를 `media_source` 로 곁들인다 */
 export function outbound(reports: RTCStatsReport[]): Record<string, unknown>[] {
-  return reports.flatMap((r) => rows(r).filter((x) => x.type === 'outbound-rtp').map((x) => pick(x, PICK_OUT)))
+  return reports.flatMap((r) => {
+    const all = rows(r)
+    return all.filter((x) => x.type === 'outbound-rtp').map((x) => {
+      const o = pick(x, PICK_OUT)
+      const src = all.find((m) => m.type === 'media-source' && m.id === x['mediaSourceId'] && m['kind'] === 'audio')
+      if (src) { const sp = pick(src, PICK_SOURCE); if (Object.keys(sp).length) o['media_source'] = sp }
+      return o
+    })
+  })
 }
 
 export function inbound(reports: RTCStatsReport[]): Record<string, unknown>[] {

@@ -329,6 +329,25 @@ const qa = {
     el.style.display = hidden ? 'none' : ''
     return true
   },
+  /** 받는 영상 타일을 화면 밖으로 민다(요소는 붙은 채 — 폰에서 칸이 화면 아래로 밀린 꼴 · adaptiveStream 이 안 보임으로 읽는다) */
+  tileOffscreen(trackId, off) {
+    const el = state.elements.get(trackId)
+    if (!el) return false
+    el.style.position = off ? 'absolute' : ''
+    el.style.top = off ? '5000px' : ''
+    return true
+  },
+  /** ★결함 주입 — SDK 가 그 수신 트랙을 재생하는 audio 요소(data-oxlens-track)를 멈추거나 소리를 끈다 · 재생 단계 고장을 데스크톱에서 만든다 */
+  playbackFault(trackId, how) {
+    const el = document.querySelector(`audio[data-oxlens-track="${trackId}"]`)
+    if (!el) return false
+    if (how === 'pause') el.pause()
+    if (how === 'mute') el.muted = true
+    if (how === 'clear') { el.muted = false; void el.play().catch(() => undefined) }
+    return true
+  },
+  /** 진단 probe 한 번(TASK 와 같은 조립 — client.diagnostics.probe) */
+  async probe() { return state.client.diagnostics.probe() },
   /** ★진단 — 받는 영상 타일이 지금 비추는 것(srcObject 의 트랙 · 크기). 판정하지 않는다 */
   tile(trackId) {
     const el = state.elements.get(trackId)

@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-PUB-API · SDK:RULE-PUB-DUPLEX-SWITCH · SDK:RULE-PUB-DENIED · SDK:RULE-PUB-FMTP · SDK:RULE-SRC-PROFILE · SDK:IMPL-SRC-BLOCKS Source · Encoder · SDK:RULE-FLR-MIC-POWER · SDK:RULE-SRC-CAMERA-MUTE · SDK:RULE-MOD-TEARDOWN · SDK:RULE-MOD-AREA-MIRROR domain/pub · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-PUB-API · SDK:RULE-PUB-DUPLEX-SWITCH · SDK:RULE-PUB-DENIED · SDK:RULE-PUB-FMTP · SDK:RULE-SRC-PROFILE · SDK:IMPL-SRC-BLOCKS Source · Encoder · SDK:RULE-FLR-MIC-POWER · SDK:IMPL-DIAG-PROBE · SDK:RULE-SRC-CAMERA-MUTE · SDK:RULE-MOD-TEARDOWN · SDK:RULE-MOD-AREA-MIRROR domain/pub · model: claude-opus-5-5
 import * as PUB from '../gen/publish_client.js'
 import * as PBn from '../gen/pub_binding.js'
 import type { PublishTrack, TrackSetRes } from '../../internal/wire/ws.js'
@@ -9,7 +9,7 @@ import { expired, REQ_EXPIRED } from '../../internal/ses/signaling.js'
 import { Emitter } from '../../platform/emitter.js'
 import { Fault, fromFailure, stateFault, closedFault, negotiationFault } from '../../platform/fault.js'
 import { capture } from '../../platform/env.js'
-import { Timer, sleep } from '../../platform/clock.js'
+import { Timer, sleep, wall } from '../../platform/clock.js'
 import type { Layer } from '../defaults.js'
 import { DEFAULTS } from '../gen/sdk_defaults.js'
 import type { LinkCore } from '../link/core.js'
@@ -141,6 +141,10 @@ export class LocalCore {
   /** 지금 넣는 사건이 실어 온 실패 — 위가 app.publish_failed 를 내면 이것으로 알린다 */
   private lastFault: Fault | null = null
   private readonly coldTimer: Timer
+  /** 쉬게 한 시계의 까닭 — 무발화 30초(idle) · keepWarm 이 늦춘 시계(keep_warm) — 진단 전이 기록의 까닭(SDK:IMPL-DIAG-PROBE) */
+  private coldWhy: 'idle' | 'keep_warm' = 'idle'
+  /** 마지막 데우기 — 시각 · 걸린 ms · 그때 잡힌 장치(SDK:IMPL-DIAG-PROBE pub_tracks warm) */
+  lastWarm: { readonly at: number; readonly ms: number; readonly label: string; readonly deviceId: string | null } | null = null
 
   constructor(readonly media: MediaRegistry, kind: 'audio' | 'video', source: Source, track: MediaStreamTrack, owner: Owner, opts: TrackOptions) {
     this.kind = kind
@@ -503,6 +507,7 @@ export class LocalCore {
     this.gate = true
     const sender = this.sender
     if (!sender) return
+    this.media.book.record('PUB', this.key, 'closed', 'open', 'SDK.gate', 'mic.open')
     const on = (): void => {
       if (!this.gate) return
       void sender.replaceTrack(this.track).catch((e) => this.media.log.warn('replaceTrack 실패', { err: String(e) }))
@@ -511,7 +516,7 @@ export class LocalCore {
         this.checkSilence()
       }
     }
-    if (this.cold) void this.warm().then(on, () => undefined)
+    if (this.cold) void this.warm('gate').then(on, () => undefined)
     else on()
   }
 
@@ -519,6 +524,7 @@ export class LocalCore {
   private closeGate(): void {
     if (!this.gate) return
     this.gate = false
+    this.media.book.record('PUB', this.key, 'open', 'closed', 'SDK.gate', 'mic.close')
     const sender = this.sender
     if (sender) this.gateClosed = sender.replaceTrack(null).catch((e) => this.media.log.warn('replaceTrack 실패', { err: String(e) }))
   }
@@ -763,11 +769,13 @@ export class LocalCore {
 
   private armCold(): void {
     if (this.duplex !== 'half' || this.kind !== 'audio' || this.owner !== 'sdk' || this.ended) return
+    this.coldWhy = 'idle'
     this.coldTimer.start(this.media.coldAfter, () => this.goCold())
   }
 
   keepWarm(ms: number): void {
     if (this.duplex !== 'half') return
+    this.coldWhy = 'keep_warm'
     this.coldTimer.start(ms > 0 ? ms : this.media.cfg.micColdAfterMs, () => this.goCold())
   }
 
@@ -777,18 +785,21 @@ export class LocalCore {
     if (this.media.floorsOn(this.sfuId).some((f) => f.wantsFloor)) { this.armCold(); return }
     this.capture = 'cold'
     this.track.stop()
-    this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.cold', 'mic_power')
+    this.media.book.record('PUB', this.key, 'hot_standby', 'cold', 'SDK.cold', this.coldWhy)
     for (const f of this.media.floorsOn(this.sfuId)) f.surface()
   }
 
-  /** 데우기 — 저장 제약으로 다시 획득 · source 만 보관(게이트가 열려 있을 때만 sender) */
-  warm(): Promise<void> {
+  /** 데우기 — 저장 제약으로 다시 획득 · source 만 보관(게이트가 열려 있을 때만 sender) · 걸린 시간과 잡힌 장치를 남긴다(진단) */
+  warm(why: 'press' | 'gate' = 'press'): Promise<void> {
     if (!this.cold) return Promise.resolve()
+    const t0 = wall()
     return this.acquireAgain().then((t) => {
       this.track = t
       this.capture = 'live'
       this.watchTrack(t)
-      this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.warm', 'mic_power')
+      const set = typeof t.getSettings === 'function' ? t.getSettings() : {}
+      this.lastWarm = { at: wall(), ms: wall() - t0, label: t.label, deviceId: set.deviceId ?? null }
+      this.media.book.record('PUB', this.key, 'cold', this.gate ? 'hot' : 'hot_standby', 'SDK.warm', why)
       const sender = this.sender
       if (sender && this.gate) void sender.replaceTrack(t)
       this.armCold()

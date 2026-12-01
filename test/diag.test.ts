@@ -156,3 +156,41 @@ test('PL-SDK-STATS-INTERVAL-MS — 기본 5,000ms · 값만큼마다 stats · 0 
   assert.ok(seen.on >= 3 && seen.on <= 6, `PL-SDK-STATS-INTERVAL-MS — 40ms 주기면 220ms 에 3 ~ 6 번(${seen.on})`)
   assert.equal(seen.off, 0, 'PL-SDK-STATS-INTERVAL-MS — 0 이면 끔(stats 0)')
 })
+
+// ══ 에코 방 진단 칸(202612/20261201b) — 지난 probe 뒤 전이 · 송신 상태 · adaptiveStream 까닭 ══════════
+
+test('SD-FIELD-TRANSITIONS — 지난 probe 뒤 전이 기록만 · seq 는 하나씩 오름 · 없으면 칸 없음(null 0)', async () => {
+  navWith()
+  const r = await rig()
+  await r.c.diagnostics.probe()
+  r.core.record('PUB', 'audio:mic', 'hot_standby', 'cold', 'SDK.cold', 'idle')
+  r.core.record('TRK', 'r1/t2', 'shown', 'hidden', 'SDK.adaptive', 'hidden')
+  const a = await r.c.diagnostics.probe() as { transitions?: { seq: number; label: string; cause: string; from: string; to: string; ts: number }[] }
+  const tr = a.transitions ?? []
+  assert.deepEqual(tr.map((t) => [t.label, t.cause, t.from, t.to]), [['SDK.cold', 'idle', 'hot_standby', 'cold'], ['SDK.adaptive', 'hidden', 'shown', 'hidden']], 'SD-FIELD-TRANSITIONS — 지난 probe 뒤 판단 · 사건(주기 사이를 놓치지 않는다)')
+  assert.equal(tr[1]!.seq, tr[0]!.seq + 1, 'SD-FIELD-TRANSITIONS — seq 는 하나씩 오른다(건너뜀이 빠진 것을 드러낸다)')
+  assert.ok(tr.every((t) => typeof t.ts === 'number') && noNull(tr), 'null 0')
+  const b = await r.c.diagnostics.probe() as Record<string, unknown>
+  assert.equal('transitions' in b, false, 'SD-FIELD-TRANSITIONS — 지난 probe 뒤 전이가 없으면 칸이 없다(빈 목록 0)')
+})
+
+test('SDK:IMPL-DIAG-PROBE adaptiveStream 까닭 — 요소 없음 · 문서 숨김 · 안 보임 · 작은 타일 · 보임(순수 함수)', async () => {
+  const { adaptWhy } = await import('../src/domain/trk/remote.js')
+  assert.equal(adaptWhy({ elements: 0, docHidden: false, anyVisible: false }), 'no_element')
+  assert.equal(adaptWhy({ elements: 1, docHidden: true, anyVisible: true }), 'document', '문서 숨김이 보임보다 앞선다')
+  assert.equal(adaptWhy({ elements: 1, docHidden: false, anyVisible: false }), 'hidden', '20261201 결함 — 요소가 화면 밖')
+  assert.equal(adaptWhy({ elements: 1, docHidden: false, anyVisible: true, spatial: 0, top: 2 }), 'size')
+  assert.equal(adaptWhy({ elements: 2, docHidden: false, anyVisible: true, spatial: 2, top: 2 }), 'shown')
+})
+
+test('SDK:IMPL-DIAG-PROBE 송신 상태 — 게이트 · 캡처 · 마이크 전원 · 잡힌 장치 · 마지막 데우기(모르는 칸은 뺀다)', async () => {
+  const { sendState } = await import('../src/domain/diag.js')
+  const track = { label: 'Mic A', readyState: 'live', muted: false, enabled: true, getSettings: () => ({ deviceId: 'mic-a' }) }
+  const base = { kind: 'audio', source: 'microphone', duplex: 'half', gateOpen: false, capture: 'cold', cold: true, trackId: 't1', sfuId: 'sfu-a', mediaStreamTrack: track, lastWarm: null, media: { floorsOn: () => [] } }
+  const a = sendState(base as never)
+  assert.deepEqual(a, { kind: 'audio', source: 'microphone', duplex: 'half', gate: 'closed', capture: 'cold', track_id: 't1', mic: 'cold', device_label: 'Mic A', device_id: 'mic-a', track_state: { ready_state: 'live', muted: false, enabled: true } }, '쉬는 마이크 — 발언권이 없어도 cold 는 안다')
+  const b = sendState({ ...base, gateOpen: true, capture: 'live', cold: false, lastWarm: { at: 5, ms: 412, label: 'Mic B', deviceId: 'mic-b' }, media: { floorsOn: () => [{ mic: 'hot' }] } } as never)
+  assert.deepEqual([b['gate'], b['mic'], b['warm']], ['open', 'hot', { at: 5, ms: 412, device_label: 'Mic B', device_id: 'mic-b' }], 'SDK:RULE-FLR-MIC-POWER 발언권의 mic · 다시 잡은 때 · 걸린 ms · 그때 장치')
+  const c = sendState({ ...base, duplex: 'full', kind: 'video', source: 'camera', trackId: null, cold: false, capture: 'live', mediaStreamTrack: { label: '', readyState: 'live', muted: false, enabled: true, getSettings: () => ({}) } } as never)
+  assert.equal('mic' in c || 'track_id' in c || 'device_label' in c || 'device_id' in c, false, '전이중 영상 · 모르는 칸은 뺀다(null 0)')
+})

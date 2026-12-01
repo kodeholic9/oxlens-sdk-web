@@ -1,10 +1,10 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-TRK-RECEIVE RemoteTrack · attach · adaptiveStream · room.audio · SDK:RULE-TRK-RECV-PAUSE · 연:RULE-SUB-LAYER-PROC · SDK:IMPL-SRC-BLOCKS Playback · SDK:RULE-MOD-TEST-SEAM · SDK:RULE-MOD-AREA-MIRROR domain/trk · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-TRK-RECEIVE RemoteTrack · attach · adaptiveStream · room.audio · SDK:RULE-TRK-RECV-PAUSE · 연:RULE-SUB-LAYER-PROC · SDK:IMPL-SRC-BLOCKS Playback · SDK:IMPL-DIAG-PROBE · SDK:RULE-MOD-TEST-SEAM · SDK:RULE-MOD-AREA-MIRROR domain/trk · model: claude-opus-5-5
 import type { TrackEntry, MlineEntry } from '../../internal/wire/ws.js'
 import { Emitter } from '../../platform/emitter.js'
 import { documentTarget, pixelRatio, intersectionObserver, resizeObserver } from '../../platform/env.js'
 import { setPlayoutDelay, streamOf } from '../../platform/webrtc.js'
-import { Timer, nextTick } from '../../platform/clock.js'
+import { Timer, nextTick, wall } from '../../platform/clock.js'
 import { bugFault } from '../../platform/fault.js'
 import type { RoomCore } from '../room/core.js'
 import type { RoomTracks } from './tracks.js'
@@ -28,6 +28,19 @@ export interface RemoteEvents extends Record<string, unknown[]> {
 }
 
 export interface LayerAsk { spatial?: number; temporal?: number; paused?: boolean; priority?: number }
+
+/** 마지막 레이어 요청을 낸 주체 · 까닭 — 진단(SDK:IMPL-DIAG-PROBE sub_tracks ask) */
+export type AskWhy = 'shown' | 'hidden' | 'size' | 'document' | 'no_element'
+export interface LayerAskBy { readonly by: 'app' | 'adaptive'; readonly why?: AskWhy; readonly at: number }
+
+/** adaptiveStream 의 까닭 — 붙인 요소 없음 · 문서 숨김 · 보이는 요소 없음 · 작은 타일 · 보임(순수 함수) */
+export function adaptWhy(o: { elements: number; docHidden: boolean; anyVisible: boolean; spatial?: number; top?: number }): AskWhy {
+  if (o.elements === 0) return 'no_element'
+  if (o.docHidden) return 'document'
+  if (!o.anyVisible) return 'hidden'
+  if (o.spatial !== undefined && o.top !== undefined && o.spatial < o.top) return 'size'
+  return 'shown'
+}
 
 /** adaptiveStream — 보이는 트랙 200 · 안 보이는 트랙 1(SDK:IMPL-TRK-RECEIVE) */
 const PRIO_VISIBLE = 200
@@ -103,6 +116,8 @@ export class RemoteCore {
   private readonly seenAt = new Map<HTMLMediaElement, { visible: boolean; width: number; height: number }>()
   private readonly settle: Timer
   private lastLayer = ''
+  /** 마지막 레이어 요청의 주체 · 까닭(진단) */
+  lastAsk: LayerAskBy | null = null
   private docWatched = false
   private readonly docSeen = (): void => this.adapt()
 
@@ -219,6 +234,12 @@ export class RemoteCore {
       el.autoplay = true
       el.setAttribute('data-oxlens-room', this.room.id)
       el.setAttribute('data-oxlens-track', this.id)
+      // 재생 요소의 멈춤 · 재생을 누가 했든 그 순간을 전이 기록으로(진단 — SDK:IMPL-DIAG-PROBE · 재생 단계 고장의 시각)
+      const key = `${this.room.id}/${this.id}`
+      if (typeof el.addEventListener === 'function') {
+        el.addEventListener('pause', () => { if (!this.ended) this.room.record('TRK', key, 'playing', 'paused', 'SDK.playout', 'element') })
+        el.addEventListener('playing', () => { if (!this.ended) this.room.record('TRK', key, 'paused', 'playing', 'SDK.playout', 'element') })
+      }
       this.audioEl = el
       playback.add(el)
     }
@@ -233,9 +254,39 @@ export class RemoteCore {
 
   setVolume(v: number): void { this.volume = Math.max(0, Math.min(1, v)); this.applyPlayback() }
 
-  /** 받을 레이어 상한 — 범위는 scalability 로 자른다 · 입구 layer 는 구독이 넣는다 */
+  /** 받을 레이어 상한 — 범위는 scalability 로 자른다 · 입구 layer 는 구독이 넣는다 · 앱이 부르면 주체 app */
   setLayer(v: LayerAsk): Promise<void> {
+    return this.askLayer(v, { by: 'app', at: wall() })
+  }
+
+  private askLayer(v: LayerAsk, by: LayerAskBy): Promise<void> {
+    this.lastAsk = by
     return this.trk.sub.setLayer(layerTarget(this.id, this.scalability, v))
+  }
+
+  /** 진단 — 줄이 없는 까닭(줄이 있으면 null — SDK:RULE-TRK-RECV-PAUSE) */
+  get rowGoneWhy(): RowGone | null { return this.row ? null : this.gone }
+
+  /** 진단 — 붙인 요소 · 관찰된 보임 · 크기(adaptiveStream 이 관찰한 것만 · 모르면 칸을 뺀다) */
+  view(): { elements: number; items: Record<string, unknown>[] } | null {
+    if (this.kind !== 'video' || this.attached.size === 0) return null
+    const items = [...this.attached].map((el) => {
+      const o: Record<string, unknown> = { src: el.srcObject !== null, paused: el.paused }
+      const seen = this.seenAt.get(el)
+      if (seen) { o['visible'] = seen.visible; o['width'] = Math.round(seen.width); o['height'] = Math.round(seen.height) }
+      return o
+    })
+    return { elements: this.attached.size, items }
+  }
+
+  /** 진단 — 그 트랙을 재생하는 SDK 재생 요소(음성만 · 없으면 null) */
+  playout(): { paused: boolean; muted: boolean; volume: number; ready_state: number; current_time: number; sink_id?: string } | null {
+    const el = this.audioEl
+    if (!el) return null
+    const o: { paused: boolean; muted: boolean; volume: number; ready_state: number; current_time: number; sink_id?: string } = { paused: el.paused, muted: el.muted, volume: el.volume, ready_state: el.readyState, current_time: el.currentTime }
+    const sink = (el as HTMLAudioElement & { sinkId?: string }).sinkId
+    if (typeof sink === 'string') o.sink_id = sink
+    return o
   }
 
   setReceive(o: { playoutDelayMs: number | null }): boolean {
@@ -307,8 +358,11 @@ export class RemoteCore {
       if (L) v.spatial = tileLayer(need * pixelRatio(), Number(L[1]) - 1)
       const key = JSON.stringify(v)
       if (key === this.lastLayer) return
+      const was = this.lastAsk?.by === 'adaptive' ? (this.lastAsk.why === 'shown' || this.lastAsk.why === 'size' ? 'shown' : 'hidden') : 'none'
+      const why = adaptWhy({ elements: this.seenAt.size, docHidden: hiddenDoc, anyVisible: any, ...(L && v.spatial !== undefined ? { spatial: v.spatial, top: Number(L[1]) - 1 } : {}) })
       this.lastLayer = key
-      this.setLayer(v).catch(() => undefined)
+      this.room.record('TRK', `${this.room.id}/${this.id}`, was, shown ? 'shown' : 'hidden', 'SDK.adaptive', why)
+      this.askLayer(v, { by: 'adaptive', why, at: wall() }).catch(() => undefined)
     })
   }
 
