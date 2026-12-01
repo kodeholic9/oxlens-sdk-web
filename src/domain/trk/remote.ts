@@ -10,6 +10,7 @@ import type { RoomCore } from '../room/core.js'
 import type { RoomTracks } from './tracks.js'
 import type { LayerTarget } from './sub.js'
 import { DEFAULTS } from '../gen/sdk_defaults.js'
+import { renderSummary, type Paint } from '../../internal/probe.js'
 
 /** 받는 트랙의 정체만 — trackUnreachable 의 페이로드(핸들이 아니다) */
 export interface RemoteInfo {
@@ -114,6 +115,8 @@ export class RemoteCore {
   private io: IntersectionObserver | null = null
   private ro: ResizeObserver | null = null
   private readonly seenAt = new Map<HTMLMediaElement, { visible: boolean; width: number; height: number }>()
+  /** 붙인 요소마다 그려진 프레임(requestVideoFrameCallback — 최근 60초 · 진단) */
+  private readonly paints = new Map<HTMLMediaElement, Paint[]>()
   private readonly settle: Timer
   private lastLayer = ''
   /** 마지막 레이어 요청의 주체 · 까닭(진단) */
@@ -267,13 +270,31 @@ export class RemoteCore {
   /** 진단 — 줄이 없는 까닭(줄이 있으면 null — SDK:RULE-TRK-RECV-PAUSE) */
   get rowGoneWhy(): RowGone | null { return this.row ? null : this.gone }
 
-  /** 진단 — 붙인 요소 · 관찰된 보임 · 크기(adaptiveStream 이 관찰한 것만 · 모르면 칸을 뺀다) */
-  view(): { elements: number; items: Record<string, unknown>[] } | null {
+  /** 붙인 요소의 그려진 프레임을 적는다 — 요소가 붙어 있는 동안만 · `frameTap` 끔이거나 API 가 없으면 적지 않는다(SDK:IMPL-DIAG-PROBE render · SDK:RULE-DIAG-FRAMES 켬) */
+  private watchPaint(el: HTMLMediaElement): void {
+    const v = el as HTMLVideoElement & { requestVideoFrameCallback?: (cb: (now: number, m: { mediaTime: number; presentedFrames: number }) => void) => number }
+    if (!this.trk.cfg.frameTap || typeof v.requestVideoFrameCallback !== 'function' || this.paints.has(el)) return
+    const list: Paint[] = []
+    this.paints.set(el, list)
+    const step = (now: number, m: { mediaTime: number; presentedFrames: number }): void => {
+      if (!this.attached.has(el) || this.ended) { this.paints.delete(el); return }
+      const at = performance.timeOrigin + now
+      list.push({ now: at, mediaTime: m.mediaTime, presented: m.presentedFrames })
+      while (list.length && (list[0]?.now ?? 0) < at - 60_000) list.shift()
+      v.requestVideoFrameCallback?.(step)
+    }
+    v.requestVideoFrameCallback(step)
+  }
+
+  /** 진단 — 붙인 요소 · 관찰된 보임 · 크기(adaptiveStream 이 관찰한 것만 · 모르면 칸을 뺀다) · 그려진 프레임(since 뒤) */
+  view(since?: number): { elements: number; items: Record<string, unknown>[] } | null {
     if (this.kind !== 'video' || this.attached.size === 0) return null
     const items = [...this.attached].map((el) => {
       const o: Record<string, unknown> = { src: el.srcObject !== null, paused: el.paused }
       const seen = this.seenAt.get(el)
       if (seen) { o['visible'] = seen.visible; o['width'] = Math.round(seen.width); o['height'] = Math.round(seen.height) }
+      const p = this.paints.get(el)
+      if (p) o['render'] = renderSummary(since === undefined ? p : p.filter((x) => x.now >= since))
       return o
     })
     return { elements: this.attached.size, items }
@@ -309,6 +330,7 @@ export class RemoteCore {
     ;(el as HTMLVideoElement).playsInline = true
     el.muted = true
     this.attached.add(el)
+    this.watchPaint(el)
     if (this.trk.cfg.adaptiveStream) this.observe(el)
     void el.play?.().catch(() => undefined)
   }
@@ -318,6 +340,7 @@ export class RemoteCore {
     for (const e of list) {
       this.attached.delete(e)
       this.seenAt.delete(e)
+      this.paints.delete(e)
       this.io?.unobserve(e)
       this.ro?.unobserve(e)
       if (e.srcObject) e.srcObject = null

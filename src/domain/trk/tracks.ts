@@ -16,7 +16,7 @@ export type Entry = keyof typeof TB.ENTRY
 type Args<K extends Entry> = (typeof TB.ENTRY)[K] extends (s: TRK.St, ...a: infer A) => unknown ? A : never
 
 /** 받는 쪽이 읽는 createClient 설정(정책:sdk) */
-export type TrkSettings = Pick<Settings, 'adaptiveStream' | 'adaptiveStreamSettleMs' | 'wakeDetectMs'>
+export type TrkSettings = Pick<Settings, 'adaptiveStream' | 'adaptiveStreamSettleMs' | 'wakeDetectMs' | 'frameTap'>
 
 /** 트랙 자리 — 생성 코드의 키 형은 모형 자리라 실제 track_id 로 넓혀 부른다(SDK:RULE-MOD-BINDING-VALUES) */
 const at = (id: string): TRK.TrackId => id as TRK.TrackId

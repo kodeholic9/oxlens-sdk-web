@@ -42,6 +42,8 @@ export interface ClientOptions {
   readonly adaptiveStream?: boolean | null
   readonly deviceAcquireTimeoutMs?: number | null
   readonly statsIntervalMs?: number | null
+  /** 프레임 단위 측정(SDK:RULE-DIAG-FRAMES) — 송수신 인코딩 프레임 통과 변환 · 그려진 프레임 */
+  readonly frameTap?: boolean | null
   readonly dcReopen?: { readonly tries?: number; readonly intervalMs?: number } | null
   readonly opusFmtpDefault?: OpusFmtp | null
   readonly wobblyGraceMs?: number | null
@@ -69,6 +71,7 @@ export interface Settings {
   readonly adaptiveStream: boolean
   readonly deviceAcquireTimeoutMs: number
   readonly statsIntervalMs: number
+  readonly frameTap: boolean
   readonly dcReopen: { readonly tries: number; readonly intervalMs: number }
   readonly opusFmtpDefault: OpusFmtp
   readonly wobblyGraceMs: number
@@ -105,6 +108,7 @@ export function settle(o: ClientOptions): Settings {
     adaptiveStream: pick(o.adaptiveStream, true),
     deviceAcquireTimeoutMs: pick(o.deviceAcquireTimeoutMs, DEFAULTS.deviceAcquireTimeoutMs),
     statsIntervalMs: pick(o.statsIntervalMs, DEFAULTS.statsIntervalMs),
+    frameTap: pick(o.frameTap, DEFAULTS.frameTap),
     dcReopen: { tries: pick(o.dcReopen?.tries, DEFAULTS.dcReopen.tries), intervalMs: pick(o.dcReopen?.intervalMs, DEFAULTS.dcReopen.intervalMs) },
     opusFmtpDefault: { ...DEFAULTS.opusFmtpDefault, ...(o.opusFmtpDefault ?? {}) },
     wobblyGraceMs: pick(o.wobblyGraceMs, DEFAULTS.wobblyGraceMs),

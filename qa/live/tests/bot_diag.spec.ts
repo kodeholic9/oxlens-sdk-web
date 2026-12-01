@@ -6,6 +6,7 @@
 //   ②받는 음성: SDK 재생 요소를 멈추는 결함을 넣고 말하면 → 파일에 「받음(패킷 · 디코딩 소리 크기) · 재생 요소 paused · current_time 안 나아감」
 //   ③마이크 전원: keepWarm 으로 쉬게(cold) 한 뒤 누르면 → 파일에 SDK.cold(keep_warm) · SDK.warm(press) · 다시 잡은 ms · 잡힌 장치
 //   ④방 한 판: 여는 줄 · 사건 줄 · 닫는 줄(사람이 나가면 room_closed) · 무거운 칸은 사건 · 5초 장만
+//   ⑤진단 보강(SDK:RULE-DIAG-FRAMES): 말 단위(보낸 말 · 받은 말 · 되울림 맞대기) · 프레임 단위 칸 · 그려진 프레임 · 후보 쌍 · 하드웨어는 한 번 · 동작 이력은 seq 겹침 없이
 // ★판정은 파일(운영 GET /admin/rooms/{room}/bot-diag)에서 한다 — 브라우저 probe 를 바로 읽지 않는다(봇 → 게이트웨이 → 클라 → 파일 전 길).
 import { test } from '@playwright/test'
 import { Participant, Scope, createBotRoom, expect } from '../fixtures/scope.js'
@@ -51,7 +52,7 @@ async function talk(me: Participant, room: string, bot: string, ms: number): Pro
   await expect.poll(() => me.call<string | null>('speaker', room), { timeout: 15_000, intervals: [50] }).toBeNull()
 }
 
-test('BOT-DIAG-01 에코 방 진단 파일 — 폰 꼴에서 영상 멈춤의 주체 · 까닭 · 재생 요소 고장 · 마이크 전원 바뀜이 봇의 파일에 남는다', { annotation: { type: 'spec', description: 'SD-FIELD-TRANSITIONS · SD-FIELD-SUB-TRACKS · SD-FIELD-PUB-TRACKS · S-sym-IMPL-OPS-BOT-UNIT-16 · S-sym-IMPL-OPS-BOT-UNIT-17 · O-sym-RULE-READ-BOT-DIAG-1 · C-sym-R-ROOM-BOT-PROBE-SYMPTOMS-2' } }, async ({ browser }) => {
+test('BOT-DIAG-01 에코 방 진단 파일 — 폰 꼴에서 영상 멈춤의 주체 · 까닭 · 재생 요소 고장 · 마이크 전원 바뀜이 봇의 파일에 남는다', { annotation: { type: 'spec', description: 'SD-FIELD-TRANSITIONS · SD-FIELD-SUB-TRACKS · SD-FIELD-PUB-TRACKS · SD-FIELD-NETWORK-PATHS · SD-FIELD-TALKS · SD-FIELD-HARDWARE · SD-FIELD-ACTIONS · S-sym-IMPL-OPS-BOT-UNIT-16 · S-sym-IMPL-OPS-BOT-UNIT-17 · S-sym-IMPL-OPS-BOT-UNIT-21 · O-sym-RULE-READ-BOT-DIAG-1 · C-sym-R-ROOM-BOT-PROBE-SYMPTOMS-2' } }, async ({ browser }) => {
   test.setTimeout(180_000)
   const ctx = await browser.newContext()
   const me = await S.open(ctx, { userId: S.user('U01') })
@@ -166,5 +167,31 @@ test('BOT-DIAG-01 에코 방 진단 파일 — 폰 꼴에서 영상 멈춤의 �
   expect(typeof w?.['ms'] === 'number' && typeof w?.['device_label'] === 'string', '다시 잡은 ms · 그때 잡힌 장치 라벨').toBe(true)
   const seqs = tr.map((t) => Number(t['seq']))
   expect(seqs.every((s, i) => i === 0 || s > seqs[i - 1]!), '전이 seq 는 오른다').toBe(true)
+
+  // ⑤ 진단 보강 — SDK 가 잰 프레임 단위 · 말 단위가 파일에 실린다
+  const results = answered.map((l) => resultOf(l, user)!)
+  const talks = results.flatMap((r) => (r['talks'] as J[] | undefined) ?? [])
+  const lb = talks.filter((t) => t['dir'] === 'rx' && t['loopback']).map((t) => t['loopback'] as J)
+  report('⑤ 말 단위', talks.map((t) => ({ dir: t['dir'], n: (t['frames'] as J)['n'], ms: (t['frames'] as J)['ms'], loopback: t['loopback'] ?? null })))
+  expect(talks.filter((t) => t['dir'] === 'tx').length, 'SD-FIELD-TALKS 보낸 말 셋').toBe(3)
+  expect(lb.length, 'SD-FIELD-TALKS 받은 말의 되울림 맞대기(내용 지문)').toBeGreaterThan(0)
+  expect(lb.every((x) => typeof x['start_loss_ms'] === 'number' && typeof x['end_loss_ms'] === 'number' && Number(x['got_frames']) > 0), '앞 · 끝 손실 ms · 돌아온 프레임').toBe(true)
+  const slotF = results.map((r) => subOf(r, (t) => t['track_id'] === slot)?.['frames'] as J | undefined).filter((x) => x && Number(x['n']) > 0)
+  const txF = results.map((r) => pubAudio(r)?.['frames'] as J | undefined).filter((x) => x && Number(x['n']) > 0)
+  report('⑤ 프레임 단위', { rx: slotF[0], tx: txF[0] })
+  expect([slotF.length > 0, txF.length > 0], '받는 · 보내는 음성 frames 칸(지난 probe 뒤)').toEqual([true, true])
+  const paints = results.flatMap((r) => ((subOf(r, (t) => t['track_id'] === botVideo)?.['view'] as { items?: J[] } | undefined)?.items ?? []).map((i) => i['render'] as J | undefined)).filter((x) => x && Number(x['n']) > 1)
+  report('⑤ 그려진 프레임', paints.at(-1))
+  expect(paints.length, '되돌린 영상 요소의 requestVideoFrameCallback 칸').toBeGreaterThan(0)
+  const paths = results.flatMap((r) => ((r['network'] as J | undefined)?.['paths'] as J[] | undefined) ?? [])
+  expect(paths.length > 0 && paths.every((p) => !('address' in ((p['local'] as J | undefined) ?? {}))), 'SD-FIELD-NETWORK-PATHS 후보 쌍 · 내 쪽 주소 0').toBe(true)
+  const hw = results.filter((r) => r['hardware'])
+  report('⑤ 하드웨어', hw[0]?.['hardware'])
+  expect([hw.length, typeof (hw[0]?.['hardware'] as J | undefined)?.['cores']], 'SD-FIELD-HARDWARE · S-sym-IMPL-OPS-BOT-UNIT-21 — 세션에서 한 번만 적힌다').toEqual([1, 'number'])
+  const acts = results.flatMap((r) => (r['actions'] as J[] | undefined) ?? [])
+  const aseq = acts.map((a) => Number(a['seq']))
+  report('⑤ 동작 이력', acts.map((a) => `${a['seq']} ${a['method']} ${a['result'] ?? '-'}`).join(' · '))
+  expect(aseq.every((q, i) => i === 0 || q > aseq[i - 1]!), 'S-sym-IMPL-OPS-BOT-UNIT-21 — 파일 안에서 seq 겹침 0 · 오름').toBe(true)
+  for (const m of ['client.join', 'ptt.enable', 'ptt.press', 'ptt.release', 'ptt.keepWarm']) expect(acts.map((a) => a['method']), `SD-FIELD-ACTIONS ${m}`).toContain(m)
   await ctx.close()
 })

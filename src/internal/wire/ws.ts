@@ -181,6 +181,10 @@ export interface ProbeResult {
   readonly state?: unknown
   readonly network?: unknown
   readonly transitions?: unknown[]
+  readonly talks?: unknown[]
+  readonly page_events?: unknown[]
+  readonly actions?: unknown[]
+  readonly hardware?: unknown
 }
 
 /** CHAT.type.ChatMessage — 메시지 한 건 (§[CHAT.op.MESSAGE]) */

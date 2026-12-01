@@ -49,6 +49,7 @@ export interface CoreEvents extends Record<string, unknown[]> {
   /** 받는 트랙 핸들은 방 이벤트가 든 그 형(SES 는 TRK 를 부르지 않는다 · tools/sdk_deps.json may_use) */
   track: [RoomCore, RoomEvents['track'][0]]
   probe: [unknown]
+  talk: [unknown]
   stats: [unknown]
 }
 
@@ -131,7 +132,7 @@ export class Core {
   }
 
   /** 클라이언트를 붙잡는 전역 리스너(pagehide · 재생 visibilitychange · 핫플러그 devicechange)는 connect() 에 달고 close() 에 뗀다 — 닫힌 클라이언트가 남지 않는다(SDK:RULE-API-HANDLES) */
-  private readonly onPageHide = (): void => { if (this.ses.cs !== 'DISCONNECTED') void this.close() }
+  private readonly onPageHide = (): void => { this.diag.pageEvent('pagehide'); if (this.ses.cs !== 'DISCONNECTED') void this.close() }
   /** 브라우저 `online` — 망이 바뀌었다 · 그 세션의 모든 연결에 넣는다(위 입구 `online` · 연:RULE-LINK-RECOVERY-WS-FIRST · SDK:IMPL-LINK-PROJECTION) */
   private readonly onOnline = (): void => { for (const l of this.links.values()) l.online() }
   private watchPage(on: boolean): void {
@@ -142,6 +143,7 @@ export class Core {
     if (on) n?.addEventListener('online', this.onOnline)
     else n?.removeEventListener('online', this.onOnline)
     this.rooms.playback.watch(on)
+    this.diag.watchPage(on)
     this.media.watchDevices(on)
   }
 
@@ -205,7 +207,7 @@ export class Core {
     this.failure = null
     for (const l of this.links.values()) l.closeForApp()
     this.enter('disconnect', 'app', [], true)
-    this.diag.stop()
+    this.diag.close()
     this.chatInbox.push({ t: 'closed' })
     this.media.closeForApp()
     this.watchPage(false)

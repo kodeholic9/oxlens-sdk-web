@@ -100,7 +100,7 @@ function tapPc(pc) {
 // 시험에서는 하니스(node)가 그 자리를 맡아 토큰을 넣어 준다.
 
 const qa = {
-  async connect({ base, token, pcMode, iceTcp, dropUdpCandidate, publishDefaults, adaptiveStream, frameTap }) {
+  async connect({ base, token, pcMode, iceTcp, dropUdpCandidate, publishDefaults, adaptiveStream, frameTap, pttTailMs, sdkFrameTap }) {
     if (frameTap) startFrameTap(typeof frameTap === 'object' ? frameTap.rxShiftMs : 0, typeof frameTap === 'object' ? frameTap.txJitter : null)
     // ★QA 전용 실험 손잡이 — 브라우저가 ICE-TCP 를 할 수 있는지 가른다.
     qaUdp(!dropUdpCandidate)
@@ -109,7 +109,8 @@ const qa = {
     state.token = token
     // 연:RULE-LINK-SDP-1PC-MODE — `pc_mode` 는 붙기 전에 정해진다. 시험이 모드를 지정하는 자리가 여기다.
     // ★`iceTcp` 는 QA 스위치(__qaSetTcpCandidate) — 서버가 알린 tcp_port 를 후보로 낼지.
-    const client = createClient({ base, token, ...(pcMode ? { pcMode } : {}), ...(publishDefaults ? { publishDefaults } : {}), ...(adaptiveStream === false ? { adaptiveStream: false } : {}) })
+    // ★`pttTailMs` · `sdkFrameTap` 는 SDK 옵션 그대로(말끝 길이 · SDK 프레임 통과 변환 켬/끔 — 결함 주입 · 부하 A/B) · `frameTap` 은 이 하네스의 시험 계측(위)
+    const client = createClient({ base, token, ...(pcMode ? { pcMode } : {}), ...(publishDefaults ? { publishDefaults } : {}), ...(adaptiveStream === false ? { adaptiveStream: false } : {}), ...(typeof pttTailMs === 'number' ? { pttTailMs } : {}), ...(typeof sdkFrameTap === 'boolean' ? { frameTap: sdkFrameTap } : {}) })
     state.client = client
     client.on('track', (room, t) => {
       state.tracks.set(t.id, { track: t, roomId: room.id })

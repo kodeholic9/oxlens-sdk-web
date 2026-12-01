@@ -18,6 +18,7 @@ export const DEFAULTS = {
   massJitterMs: 5000,   // 재구축 칸 첫 `ROOM_JOIN` 분산 창
   unreachableAfter: 3,   // 경로 불가 표시 문턱(회)
   wakeDetectMs: 2000,   // 깨어남 판정 문턱
+  frameTap: true,   // 프레임 단위 측정(진단 — 송수신 인코딩 프레임 통과 변환 · 그려진 프레임)
   statsIntervalMs: 5000,   // `diagnostics.stats` 주기
   quality: {"excellent":{"lossPct":2,"rttMs":150},"good":{"lossPct":5,"rttMs":400}},   // 4단 문턱
   adaptiveStream: {"tolerance":0.9,"shortSides":[180,360]},   // 타일 크기 문턱 — 엘리먼트의 짧은 변 쪽 길이(가로 영상은 높이 · 세로 영상은 폭 · 물리 픽셀 = CSS × DPR)

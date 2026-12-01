@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-MOD-TABLE internal/transport · PeerLink · SDK:RULE-MOD-AREA-MIRROR internal/link · SDK:RULE-LINK-LAYERS 2pc 합성 · 연:RULE-LINK-SDP-RENEGOTIATE · 연:RULE-LINK-SDP-1PC-PROC · 연:RULE-LINK-SDP-DC-OPENER · 연:RULE-LINK-SDP-COMMON 재시작 조립 · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-MOD-TABLE internal/transport · PeerLink · SDK:RULE-MOD-AREA-MIRROR internal/link · SDK:RULE-LINK-LAYERS 2pc 합성 · 연:RULE-LINK-SDP-RENEGOTIATE · 연:RULE-LINK-SDP-1PC-PROC · 연:RULE-LINK-SDP-DC-OPENER · 연:RULE-LINK-SDP-COMMON 재시작 조립 · SDK:RULE-DIAG-FRAMES · model: claude-opus-5-5
 import type { ServerConfig, MlineEntry, ExtMap, PublishTrack } from '../wire/ws.js'
 import * as Sdp from './sdp.js'
 import { createPeerConnection, udpCandidateOn, tcpCandidateOn, enableDependencyDescriptor } from '../../platform/webrtc.js'
@@ -7,6 +7,7 @@ import { negotiationFault, type Fault } from '../../platform/fault.js'
 import { Queue } from '../../platform/queue.js'
 import { wall } from '../../platform/clock.js'
 import type { Logger } from '../../platform/log.js'
+import type { FrameTap } from '../../platform/frametap.js'
 
 export type PcMode = '1pc' | '2pc'
 
@@ -90,7 +91,7 @@ export class PeerLink {
   private lastIce: RTCIceConnectionState = 'new'
   private closed = false
 
-  constructor(readonly mode: PcMode, public sc: ServerConfig | null, private readonly opusDefault: string, private readonly log: Logger) {
+  constructor(readonly mode: PcMode, public sc: ServerConfig | null, private readonly opusDefault: string, private readonly log: Logger, private readonly tap: FrameTap | null = null) {
     this.pub = createPeerConnection()
     this.pubCreds = sc ? { ufrag: sc.ice.publish_ufrag, pwd: sc.ice.publish_pwd } : { ufrag: '', pwd: '' }
     this.subCreds = sc ? { ufrag: sc.ice.subscribe_ufrag, pwd: sc.ice.subscribe_pwd } : { ufrag: '', pwd: '' }
@@ -107,6 +108,7 @@ export class PeerLink {
   private watch(pc: RTCPeerConnection): void {
     pc.oniceconnectionstatechange = () => this.iceChanged()
     pc.ontrack = (ev) => {
+      this.tap?.attach(ev.receiver, 'rx')
       const mid = ev.transceiver.mid
       if (mid !== null) this.facts.push({ t: 'track', mid, track: ev.track, receiver: ev.receiver })
     }
@@ -172,6 +174,7 @@ export class PeerLink {
     return this.queued(async () => {
       this.pub.addTransceiver('audio', { direction: 'inactive' })
       enableDependencyDescriptor(this.pub.addTransceiver('video', { direction: 'inactive' }))
+      this.tap?.sweep(this.pub)
       const offer = await this.pub.createOffer()
       await this.pub.setLocalDescription(offer)
       const tags = Sdp.numberTags(offer.sdp ?? '')
@@ -249,6 +252,7 @@ export class PeerLink {
       const init: RTCRtpTransceiverInit = { direction: 'sendonly' }
       if (simulcast) init.sendEncodings = encodings.map((e) => ({ ...e }))
       slot.transceiver = this.pub.addTransceiver(kind, init)
+      this.tap?.attach(slot.transceiver.sender, 'tx')
       if (kind === 'video') enableDependencyDescriptor(slot.transceiver)
     } else {
       slot.mid = this.freeMid()
@@ -339,6 +343,7 @@ export class PeerLink {
     this.sess.version += 1
     const offer = Sdp.subOffer(this.wire(this.subCreds), this.sess, this.rows)
     await sub.setRemoteDescription({ type: 'offer', sdp: offer })
+    this.tap?.sweep(sub)
     const ans = await sub.createAnswer()
     await sub.setLocalDescription(ans)
   }
@@ -359,6 +364,7 @@ export class PeerLink {
     this.sess.version += 1
     const offer = Sdp.onePcOffer(this.wire(this.pubCreds), this.sess, sections, this.mine)
     await pc.setRemoteDescription({ type: 'offer', sdp: offer })
+    this.tap?.sweep(pc)
     for (const slot of this.slots) {
       const tr = pc.getTransceivers().find((t) => t.mid === slot.mid) ?? null
       if (!tr) continue

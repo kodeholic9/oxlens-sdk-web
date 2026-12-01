@@ -42,6 +42,24 @@ export function act<T>(fn: () => Promise<T>): Promise<T> {
   return wrap(inHandler() ? nextTick().then(fn) : fn())
 }
 
+/** 동작 이력에 남기는 앱 조작 — 결과(ok · 코드 이름)까지(SDK:IMPL-DIAG-PROBE actions) */
+export function logged<T>(book: Actions | undefined, method: string, args: Record<string, unknown> | undefined, fn: () => Promise<T>): Promise<T> {
+  const p = act(fn)
+  if (!book) return p
+  const done = book.act(method, args)
+  p.then(() => done('ok'), (e: unknown) => { const x = toError(e); done(`${x.code} ${x.name}`) })
+  return p
+}
+
+type Actions = { act(method: string, args?: Record<string, unknown>): (r: string) => void }
+
+/** 동작 이력에 남기는 동기 조작 */
+export function loggedSync<T>(book: Actions | undefined, method: string, args: Record<string, unknown> | undefined, fn: () => T): T {
+  if (!book) return fn()
+  const done = book.act(method, args)
+  try { const v = fn(); done('ok'); return v } catch (e) { const x = toError(e); done(`${x.code} ${x.name}`); throw x }
+}
+
 /** 요청 API — 실패는 OxLensError 로 reject */
 export async function wrap<T>(p: Promise<T>): Promise<T> {
   try { return await p } catch (e) { throw toError(e) }

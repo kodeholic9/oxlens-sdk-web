@@ -9,7 +9,7 @@ import type { LinkState } from '../domain/link/core.js'
 import type { Core } from '../domain/ses/core.js'
 import type { BotCommandRes } from '../internal/wire/ws.js'
 import { Fault, stateFault, closedFault } from '../platform/fault.js'
-import { OxLensError, toError, wrap, act } from './errors.js'
+import { OxLensError, toError, wrap, act, logged, loggedSync } from './errors.js'
 import { inHandler } from '../platform/emitter.js'
 import { nextTick } from '../platform/clock.js'
 
@@ -58,12 +58,12 @@ export class Room {
   get tracks(): RemoteTrack[] { return [...this.core.trk.remotes.values()].filter((r) => r.listed).map(remoteOf) }
   get mediaCodecs(): { audio?: string; video?: string } { return { ...this.core.store.mediaCodecs } }
 
-  leave(): Promise<void> { return act(() => this.core.leave()) }
+  leave(): Promise<void> { return logged(this.core.core?.book, 'room.leave', { room: this.core.id }, () => this.core.leave()) }
 
   /** 봇 방의 봇에게 메서드 하나 — 뜻은 그 방 봇 종류의 메서드 표가 정한다(SDK 는 모른다) · 판정은 서버 · 응답의 result 로 resolve(SDK:IMPL-ROOM-API · 연:ROOM.http.BOT_COMMAND) */
   async botCommand(method: string, params?: Record<string, unknown>): Promise<unknown> {
     const body = params === undefined ? { method } : { method, params }
-    const res = (await act(() => this.core.core.http('POST', `/rooms/${encodeURIComponent(this.core.id)}/bot`, body))) as BotCommandRes | null
+    const res = (await logged(this.core.core?.book, 'room.botCommand', { room: this.core.id, method, ...(params ? { params } : {}) }, () => this.core.core.http('POST', `/rooms/${encodeURIComponent(this.core.id)}/bot`, body))) as BotCommandRes | null
     return res?.result
   }
 
@@ -110,19 +110,20 @@ export class Ptt {
   get priority(): number { return this.core.priority }
   set priority(v: number) { this.core.priority = Math.max(0, Math.min(255, Math.floor(v))) }
 
-  press(o?: { source?: PressSource }): Promise<void> { return act(() => this.core.press(o)) }
+  press(o?: { source?: PressSource }): Promise<void> { return logged(this.room.core?.book, 'ptt.press', { room: this.room.id, ...(o?.source ? { source: o.source } : {}) }, () => this.core.press(o)) }
   /**
    * 발언 끝 · 대기 철회 · 허가 전에 뗌. resolve = 위 입구에 닿았다 또는 말끝이 거둬졌다(다시 누름 · 회수 · 퇴장 — 확인은 `state`).
    * 발언 중(`has_permission`)이면 말끝(`pttTailMs`)을 보낸 뒤 입구에 닿는다 — ★그동안 마이크는 열려 있고 소리가 나간다(SDK:RULE-FLR-TALK-TAIL).
    */
-  release(): Promise<void> { return act(() => this.core.release()) }
+  release(): Promise<void> { return logged(this.room.core?.book, 'ptt.release', { room: this.room.id }, () => this.core.release()) }
 
   /** 반이중 마이크 미리 발행(미리 데우기) — 부르지 않아도 press 의 첫 단계가 한다 */
-  async enable(o: TrackOptions & { track?: MediaStreamTrack } = {}): Promise<void> {
-    if (this.room.closed) throw toError(closedFault('CLOSED'))
-    if (inHandler()) await nextTick()
-    await wrap(this.room.core.untilActive())
-    await wrap(this.room.core.media.enableHalf(this.room.id, o))
+  enable(o: TrackOptions & { track?: MediaStreamTrack } = {}): Promise<void> {
+    return logged(this.room.core?.book, 'ptt.enable', { room: this.room.id, ...(o.track ? { track: 'app' } : {}), ...(o.deviceId ? { device: o.deviceId.slice(0, 12) } : {}) }, async () => {
+      if (this.room.closed) throw toError(closedFault('CLOSED'))
+      await wrap(this.room.core.untilActive())
+      await wrap(this.room.core.media.enableHalf(this.room.id, o))
+    })
   }
 
   /** 반이중 영상 — 이 방의 미디어 코덱으로 · 송출은 발언권 게이트를 따른다 */
@@ -141,7 +142,7 @@ export class Ptt {
   }
 
   /** cold 를 미룬다(정책:sdk.micColdAfterMs) */
-  keepWarm(ms = 0): void { this.room.core.media.halfMic(this.room.sfuId)?.keepWarm(ms) }
+  keepWarm(ms = 0): void { loggedSync(this.room.core?.book, 'ptt.keepWarm', { room: this.room.id, ms }, () => this.room.core.media.halfMic(this.room.sfuId)?.keepWarm(ms)) }
 
   on(name: 'state' | 'granted' | 'denied' | 'revoked' | 'queued' | 'released', fn: Fn<[PttState]>): Off
   on(name: 'speaker', fn: Fn<[{ userId: string | null; trackIds: string[]; talkId?: string }]>): Off
@@ -169,9 +170,9 @@ export class LocalTrack {
   get mediaStreamTrack(): MediaStreamTrack { return this.core.mediaStreamTrack }
   get simulcast(): boolean { return this.core.simulcast }
 
-  stop(): Promise<void> { return act(() => this.core.stop()) }
-  setMuted(m: boolean): Promise<void> { return act(() => this.core.setMuted(m)) }
-  setDuplex(d: 'full' | 'half'): Promise<void> { return act(() => this.core.setDuplex(d)) }
+  stop(): Promise<void> { return logged(this.core.media?.book, 'track.stop', { kind: this.core.kind, source: this.core.source }, () => this.core.stop()) }
+  setMuted(m: boolean): Promise<void> { return logged(this.core.media?.book, 'track.setMuted', { kind: this.core.kind, source: this.core.source, muted: m }, () => this.core.setMuted(m)) }
+  setDuplex(d: 'full' | 'half'): Promise<void> { return logged(this.core.media?.book, 'track.setDuplex', { kind: this.core.kind, duplex: d }, () => this.core.setDuplex(d)) }
   setEncoding(e: VideoEncoding & AudioEncoding): Promise<void> { return act(() => this.core.setEncoding(e)) }
   replaceSource(t: MediaStreamTrack | null): Promise<void> { return act(() => this.core.replaceSource(t)) }
   getStats(): Promise<RTCStatsReport> { return this.core.getStats() }
@@ -205,9 +206,9 @@ export class RemoteTrack {
   get volume(): number { return this.core.volume }
   set volume(v: number) { this.core.setVolume(v) }
 
-  attach(el: HTMLMediaElement): void { try { this.core.attach(el) } catch (e) { throw toError(e) } }
-  detach(el?: HTMLMediaElement): void { this.core.detach(el) }
-  setLayer(v: { spatial?: number; temporal?: number; paused?: boolean; priority?: number }): Promise<void> { return act(() => this.core.setLayer(v)) }
+  attach(el: HTMLMediaElement): void { loggedSync(this.core.room?.core?.book, 'remote.attach', { track: this.core.id }, () => { try { this.core.attach(el) } catch (e) { throw toError(e) } }) }
+  detach(el?: HTMLMediaElement): void { loggedSync(this.core.room?.core?.book, 'remote.detach', { track: this.core.id }, () => this.core.detach(el)) }
+  setLayer(v: { spatial?: number; temporal?: number; paused?: boolean; priority?: number }): Promise<void> { return logged(this.core.room?.core?.book, 'remote.setLayer', { track: this.core.id, ...v }, () => this.core.setLayer(v)) }
   setReceive(o: { playoutDelayMs: number | null }): void { this.core.setReceive(o) }
   getStats(): Promise<RTCStatsReport> { return this.core.getStats() }
 

@@ -12,7 +12,13 @@ export class Playback {
   readonly events = new Emitter<{ audioPlayback: [boolean] }>()
   private readonly els = new Set<HTMLAudioElement>()
   /** 탭이 다시 보이면 막혔던 재생을 다시 — 세션 동안만 단다(close() 뒤 클라이언트를 붙잡지 않는다 · SDK:RULE-API-HANDLES) */
-  private readonly onVisible = (): void => { if (documentTarget()?.visibilityState === 'visible' && !this.allowed) void this.start() }
+  private readonly onVisible = (): void => {
+    const v = documentTarget()?.visibilityState
+    this.onVisibility?.(v ?? 'unknown')
+    if (v === 'visible' && !this.allowed) void this.start()
+  }
+  /** 문서 보임이 바뀔 때 — 진단 문서 사건(같은 리스너 하나를 함께 쓴다 · SDK:IMPL-DIAG-PROBE page_events) */
+  onVisibility: ((state: string) => void) | null = null
   private watching = false
 
   constructor(private readonly log: Logger) {}

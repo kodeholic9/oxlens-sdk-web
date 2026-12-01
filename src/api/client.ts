@@ -11,9 +11,10 @@ import { ChatCore, type ChatMessage, type Space, type MessageSource, type Histor
 import type { RoomSummary, GetRoomRes } from '../internal/wire/ws.js'
 import type { PermState } from '../platform/env.js'
 import type { Level, LogEntry } from '../platform/log.js'
+import type { Talk } from '../domain/diag.js'
 import { stateFault, Fault } from '../platform/fault.js'
 import { Code } from '../internal/wire/ws.js'
-import { OxLensError, toError, wrap, act } from './errors.js'
+import { OxLensError, toError, wrap, act, logged } from './errors.js'
 import { inHandler } from '../platform/emitter.js'
 import { nextTick } from '../platform/clock.js'
 import { Room, LocalTrack, RemoteTrack, roomOf, remoteOf, localOf, speakingRoomCore } from './handles.js'
@@ -101,8 +102,11 @@ export class Media {
     return localOf(c)
   }
 
-  private async enable(kind: 'audio' | 'video', source: 'microphone' | 'camera' | 'screen', o: TrackOptions): Promise<LocalTrack> {
-    if (inHandler()) await nextTick()
+  private enable(kind: 'audio' | 'video', source: 'microphone' | 'camera' | 'screen', o: TrackOptions): Promise<LocalTrack> {
+    return logged(this.core.book, `media.enable_${source}`, { ...(o.deviceId ? { device: o.deviceId.slice(0, 12) } : {}), ...(o.simulcast !== undefined ? { simulcast: o.simulcast } : {}) }, () => this.enableNow(kind, source, o))
+  }
+
+  private async enableNow(kind: 'audio' | 'video', source: 'microphone' | 'camera' | 'screen', o: TrackOptions): Promise<LocalTrack> {
     await wrap(this.core.untilActive())
     const room = speakingRoomCore(this.core)
     const bit = kind === 'audio' ? room.permission.publishAudio : source === 'screen' ? room.permission.publishScreen : room.permission.publishVideo
@@ -117,8 +121,11 @@ export class Media {
   enableScreen(o: TrackOptions = {}): Promise<LocalTrack> { return this.enable('video', 'screen', { ...o, simulcast: false }) }
 
   /** 산 트랙에 즉시 적용 — owner:'sdk' 만 · id 를 주면 명시 선택 · null 이면 자동 */
-  async switchDevice(kind: 'audioinput' | 'videoinput' | 'audiooutput', deviceId: string | null): Promise<void> {
-    if (inHandler()) await nextTick()
+  switchDevice(kind: 'audioinput' | 'videoinput' | 'audiooutput', deviceId: string | null): Promise<void> {
+    return logged(this.core.book, 'media.switchDevice', { kind, device: deviceId ? deviceId.slice(0, 12) : null }, () => this.switchNow(kind, deviceId))
+  }
+
+  private async switchNow(kind: 'audioinput' | 'videoinput' | 'audiooutput', deviceId: string | null): Promise<void> {
     const pref = this.core.media.preferred
     if (deviceId) pref[kind] = deviceId
     else delete pref[kind]
@@ -129,10 +136,10 @@ export class Media {
 
   audioOutput(deviceId: string | null): Promise<void> { return this.switchDevice('audiooutput', deviceId) }
   permissions(): Promise<{ microphone: PermState; camera: PermState }> { return this.core.media.permissions() }
-  startAudio(): Promise<void> { return this.core.rooms.playback.start() }
+  startAudio(): Promise<void> { return logged(this.core.book, 'media.startAudio', undefined, () => this.core.rooms.playback.start()) }
 }
 
-/** 진단 — log · probe · stats · transition */
+/** 진단 — log · probe · stats · transition · talk(말 단위 — SDK:RULE-DIAG-FRAMES) */
 export class Diagnostics {
   constructor(private readonly core: Core) {}
   probe(): Promise<unknown> { return this.core.diag.probe() }
@@ -140,6 +147,7 @@ export class Diagnostics {
   logs(): readonly LogEntry[] { return this.core.book.entries() }
   on(name: 'log', fn: Fn<[LogEntry]>): Off
   on(name: 'probe' | 'stats', fn: Fn<[unknown]>): Off
+  on(name: 'talk', fn: Fn<[Talk]>): Off
   on(name: 'transition', fn: Fn<[Transition]>): Off
   on(name: string, fn: Fn<never[]>): Off {
     if (name === 'log' || name === 'transition') return this.core.book.events.on(name, fn as never)
@@ -243,16 +251,15 @@ export class OxLensClient {
 
   get health(): Health { return this.core.health }
 
-  connect(): Promise<void> { return act(() => this.core.connect()) }
-  close(): Promise<void> { return act(() => this.core.close()) }
+  connect(): Promise<void> { return logged(this.core.book, 'client.connect', undefined, () => this.core.connect()) }
+  close(): Promise<void> { return logged(this.core.book, 'client.close', undefined, () => this.core.close()) }
   setToken(token: string): void { this.core.setToken(token) }
 
-  async join(roomId: string, opts: { mode?: 'listen' | 'talk'; role?: number } = {}): Promise<Room> {
-    if (inHandler()) await nextTick()
-    return roomOf(await wrap(this.core.rooms.join(roomId, opts)))
+  join(roomId: string, opts: { mode?: 'listen' | 'talk'; role?: number } = {}): Promise<Room> {
+    return logged(this.core.book, 'client.join', { room: roomId, ...(opts.mode ? { mode: opts.mode } : {}) }, async () => roomOf(await wrap(this.core.rooms.join(roomId, opts))))
   }
 
-  setSpeakingRoom(roomId: string | null): Promise<void> { return act(() => this.core.rooms.aff.setSpeakingRoom(roomId)) }
+  setSpeakingRoom(roomId: string | null): Promise<void> { return logged(this.core.book, 'client.setSpeakingRoom', { room: roomId }, () => this.core.rooms.aff.setSpeakingRoom(roomId)) }
 
   /** 입장 전 미리보기 — 401 은 auth reject + tokenRequired */
   async preview(roomId: string): Promise<RoomPreview> {

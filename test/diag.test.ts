@@ -194,3 +194,121 @@ test('SDK:IMPL-DIAG-PROBE 송신 상태 — 게이트 · 캡처 · 마이크 전
   const c = sendState({ ...base, duplex: 'full', kind: 'video', source: 'camera', trackId: null, cold: false, capture: 'live', mediaStreamTrack: { label: '', readyState: 'live', muted: false, enabled: true, getSettings: () => ({}) } } as never)
   assert.equal('mic' in c || 'track_id' in c || 'device_label' in c || 'device_id' in c, false, '전이중 영상 · 모르는 칸은 뺀다(null 0)')
 })
+
+// ══ 진단 보강(202612/20261201b §보강) — 후보 쌍 · 말 단위 · 하드웨어 · 문서 사건 · 동작 이력 · 프레임 통과 변환 손잡이 ══════════
+
+test('SD-FIELD-NETWORK-PATHS — 서버마다 선택된 후보 쌍(내 쪽 주소 0) · 쌍이 없으면 칸 부재', async () => {
+  navWith()
+  const local = { id: 'lc', type: 'local-candidate', candidateType: 'srflx', protocol: 'udp', networkType: 'wifi', address: '10.0.0.2', port: 5000 }
+  const remote = { id: 'rc', type: 'remote-candidate', candidateType: 'host', protocol: 'udp', address: '1.2.3.4', port: 19745 }
+  const pair = { ...PAIR[1], localCandidateId: 'lc', remoteCandidateId: 'rc' }
+  const r = await joined(async () => [report(IN, PAIR[0]!, pair, local, remote)])
+  const a = await r.c.diagnostics.probe() as { network?: { paths?: Record<string, unknown>[] } }
+  assert.deepEqual(a.network?.paths, [{ currentRoundTripTime: 0.02, availableOutgoingBitrate: 900000, local: { candidateType: 'srflx', protocol: 'udp', networkType: 'wifi' }, remote: { candidateType: 'host', protocol: 'udp', address: '1.2.3.4', port: 19745 } }], 'SD-FIELD-NETWORK-PATHS — 종류 · 프로토콜 · 망 종류 · 내 쪽 주소 · 포트는 뺀다')
+  ;(r.peers.get('sfu-a') as unknown as { stats: () => Promise<RTCStatsReport[]> }).stats = async () => [report(IN)]
+  const b = await r.c.diagnostics.probe() as { network?: Record<string, unknown> }
+  assert.equal('paths' in (b.network ?? {}), false, 'SD-FIELD-NETWORK-PATHS — 쌍이 없으면 칸이 없다(빈 목록 0)')
+})
+
+/** 20ms 음성 프레임 — 내용 지문 h 는 i(되울림은 같은 내용이 돌아온다) */
+const fr = (i: number, at: number, o: Partial<{ seq: number; h: number; bytes: number }> = {}): import('../src/platform/frametap.js').FrameRec =>
+  ({ kind: 'audio', ts: 1000 + i * 960, seq: o.seq ?? i, ssrc: 7, bytes: o.bytes ?? 80, key: null, at, h: o.h ?? i })
+
+test('SD-FIELD-TALKS — 되울림 맞대기(내용 지문) · 앞 · 끝 손실 · 가운데 빠짐 · 맞은 범위 뒤 끝맺음 · 말 단위는 talk 사건과 talks[] 로 한 번', async () => {
+  const { loopback, framesSummary } = await import('../src/internal/probe.js')
+  const sent = Array.from({ length: 50 }, (_, i) => fr(i, i * 20))
+  const got = [...sent.slice(3, 20), ...sent.slice(21, 45)].map((f, k) => ({ ...f, seq: 500 + k, at: 2000 + k * 20 }))
+  const tail = [fr(900, 3000, { seq: 541, h: 99999 }), fr(901, 3020, { seq: 542, h: 99998 })]
+  assert.deepEqual(loopback(sent, [...got, ...tail]), { sent_frames: 50, got_frames: 41, sent_ms: 1000, got_ms: 840, start_loss_ms: 60, end_loss_ms: 100, mid_lost_frames: 1, extra_after: 2 }, '앞 3 · 끝 5 프레임 · 가운데 1 · 되돌린 쪽 끝맺음 2 — 봇을 모르고 내용으로만')
+  assert.equal(loopback(sent, tail), null, '맞는 내용이 없으면 잴 수 없음(null — 칸을 뺀다)')
+  const quiet = (i: number, at: number, o: Partial<{ seq: number }> = {}) => fr(i, at, { ...o, h: 7, bytes: 3 })
+  const sentQ = Array.from({ length: 30 }, (_, i) => (i % 3 === 2 ? quiet(i, i * 20) : fr(i, i * 20)))
+  const gotQ = [...sentQ.map((f, k) => ({ ...f, seq: 800 + k, at: 1000 + k * 20 })), ...[0, 1, 2, 3, 4].map((k) => quiet(990 + k, 1600 + k * 20, { seq: 830 + k }))]
+  assert.deepEqual(loopback(sentQ, gotQ), { sent_frames: 30, got_frames: 30, sent_ms: 600, got_ms: 600, start_loss_ms: 0, end_loss_ms: 0, mid_lost_frames: 0, extra_after: 5 }, '같은 내용(무음)이 되풀이되고 되돌린 쪽 끝맺음도 같은 무음이어도 — 차례대로 맞대 끝 손실 0 · 끝맺음 5(20261202 3층 실측 — 모아 맞대면 끝 손실 220ms 로 잘못 나왔다)')
+  const s = framesSummary([fr(0, 0), fr(1, 20), fr(2, 90), fr(4, 110, { bytes: 0 })])
+  assert.deepEqual([s['n'], s['ms'], s['seq_breaks'], s['ts_gaps'], s['empty'], (s['arrival'] as Record<string, number>)['over']], [4, 100, 1, 0, 1, 1], '수 · RTP 길이 · seq 끊김 · 빈 프레임 · 40ms 넘는 도착 간격')
+  navWith()
+  const r = await rig()
+  const talks: unknown[] = []
+  r.c.diagnostics.on('talk', (t) => talks.push(t))
+  const t = { dir: 'rx', room_id: 'r1', from: 1, to: 2, speaker: 'u2', frames: { n: 0 } }
+  ;(r.core.diag as unknown as { pushTalk: (x: unknown) => void }).pushTalk(t)
+  const a = await r.c.diagnostics.probe() as { talks?: unknown[] }
+  assert.deepEqual([talks, a.talks], [[t], [t]], 'SD-FIELD-TALKS — 끝난 말 하나 = talk 사건 하나 · 다음 probe 의 talks[] 하나')
+  const b = await r.c.diagnostics.probe() as Record<string, unknown>
+  assert.equal('talks' in b, false, 'SD-FIELD-TALKS — 지난 probe 뒤 끝난 말이 없으면 칸 부재')
+})
+
+test('SD-FIELD-HARDWARE — 세션에서 한 번 모아 probe 마다 싣는다 · 못 모은 칸은 뺀다 · GPU 문자열 0', async () => {
+  let asked = 0
+  navNow = {
+    userAgent: 'TestAgent/1.0', hardwareConcurrency: 8, deviceMemory: 4, connection: { effectiveType: '4g', rtt: 50, type: undefined },
+    userAgentData: { getHighEntropyValues: async (h: string[]) => { asked += 1; return { platform: 'Android', mobile: true, model: 'SM-S918N', platformVersion: '14.0.0', architecture: '', bitness: '64', fullVersionList: [{ brand: 'Chromium', version: '131.0.0.0' }], wanted: h } } },
+  }
+  const r = await rig()
+  const a = await r.c.diagnostics.probe() as { hardware?: Record<string, unknown> }
+  assert.deepEqual(a.hardware, { device: { platform: 'Android', mobile: true, model: 'SM-S918N', platformVersion: '14.0.0', bitness: '64', fullVersionList: [{ brand: 'Chromium', version: '131.0.0.0' }] }, cores: 8, memory_gb: 4, connection: { effectiveType: '4g', rtt: 50 } }, 'SD-FIELD-HARDWARE — 빈 architecture · 없는 type · 화면 · 코덱 · 하드웨어 디코딩은 뺀다(null 0)')
+  const b = await r.c.diagnostics.probe() as { hardware?: unknown }
+  assert.deepEqual([b.hardware, asked], [a.hardware, 1], 'SD-FIELD-HARDWARE — 다음 probe 에도 같은 값 · 고엔트로피 질의는 세션에서 한 번')
+  assert.equal(JSON.stringify(a.hardware).includes('renderer'), false, 'GPU 문자열 0')
+  navNow = undefined
+  const s = await rig()
+  const c = await s.c.diagnostics.probe() as Record<string, unknown>
+  assert.equal('hardware' in c, false, 'SD-FIELD-HARDWARE — 못 모으면 칸 부재')
+})
+
+test('SD-FIELD-PAGE-EVENTS — 지난 probe 뒤 문서 사건 · seq 하나씩 · 세션 리스너가 넘긴 pagehide · 연결 동안만 듣는다', async () => {
+  const { PageWatch } = await import('../src/platform/device.js')
+  const g = globalThis as Record<string, unknown>
+  const [w0, d0] = [g['window'], g['document']]
+  const win = new EventTarget()
+  const doc = new EventTarget()
+  g['window'] = win; g['document'] = doc
+  try {
+    const pw = new PageWatch()
+    pw.start(); pw.start()
+    doc.dispatchEvent(new Event('freeze'))
+    win.dispatchEvent(Object.assign(new Event('error'), { message: 'x is not a function', filename: 'https://a/b/app.js', lineno: 12 }))
+    pw.note('pagehide')
+    const a = pw.take()
+    assert.deepEqual(a.map((e) => [e.seq, e.type, e.detail ?? null]), [[1, 'freeze', null], [2, 'error', { message: 'x is not a function', source: 'https://a/b/app.js', line: 12 }], [3, 'pagehide', null]], '사건 · 자리 · seq')
+    assert.deepEqual(pw.take(), [], '꺼내면 비운다(지난 probe 뒤 것만)')
+    pw.stop()
+    doc.dispatchEvent(new Event('freeze'))
+    assert.deepEqual(pw.take(), [], '닫은 뒤엔 듣지 않는다(리스너 0) · start 두 번에도 하나')
+  } finally { g['window'] = w0; g['document'] = d0 }
+  navWith()
+  const r = await rig()
+  r.core.diag.pageEvent('pagehide')
+  const p = await r.c.diagnostics.probe() as { page_events?: { type: string }[] }
+  assert.deepEqual(p.page_events?.map((e) => e.type), ['pagehide'], 'SD-FIELD-PAGE-EVENTS — probe 에 실린다')
+  const q = await r.c.diagnostics.probe() as Record<string, unknown>
+  assert.equal('page_events' in q, false, 'SD-FIELD-PAGE-EVENTS — 없으면 칸 부재')
+})
+
+test('SD-FIELD-ACTIONS — 앱이 부른 공개 API 최근 15건 · probe 마다 통째로 · seq 하나씩 · 결과(ok · 실패 코드)', async () => {
+  navWith()
+  const r = await rig()
+  const a = await r.c.diagnostics.probe() as { actions?: { seq: number; method: string; result?: string }[] }
+  assert.deepEqual(a.actions?.map((x) => [x.method, x.result]), [['client.connect', 'ok']], '연결 하나')
+  for (let i = 0; i < 20; i++) await r.c.setSpeakingRoom(`nope-${i}`).catch(() => undefined)
+  const b = await r.c.diagnostics.probe() as { actions?: { seq: number; method: string; args?: Record<string, unknown>; result?: string }[] }
+  const acts = b.actions ?? []
+  assert.equal(acts.length, 15, 'SD-FIELD-ACTIONS — 상한 15')
+  assert.deepEqual([acts[0]!.seq, acts[14]!.seq], [7, 21], 'SD-FIELD-ACTIONS — 넘친 앞쪽은 버리고 seq 는 하나씩')
+  assert.deepEqual([acts[14]!.method, acts[14]!.args], ['client.setSpeakingRoom', { room: 'nope-19' }], '메서드 · 짧은 인자')
+  assert.ok(acts.every((x) => typeof x.result === 'string' && x.result !== 'ok'), `실패면 코드 · 이름(${acts[0]!.result})`)
+  const c = await r.c.diagnostics.probe() as { actions?: unknown[] }
+  assert.deepEqual(c.actions, b.actions, 'SD-FIELD-ACTIONS — 지난 probe 와 겹쳐도 통째로(받는 쪽이 seq 로 거른다)')
+})
+
+test('PL-SDK-FRAME-TAP — 기본 켬 · false 면 통과 변환을 걸지 않는다 · 엔진에 없으면 칸을 뺀다', async () => {
+  assert.equal(DEFAULTS.frameTap, true, 'PL-SDK-FRAME-TAP — 기본 켬')
+  const on = await up({ statsIntervalMs: 0 }); rigs.push(on)
+  const off = await up({ statsIntervalMs: 0, frameTap: false }); rigs.push(off)
+  assert.deepEqual([on.core.diag.frames.on, off.core.diag.frames.on], [true, false], 'createClient({ frameTap }) 가 이긴다')
+  const port = {} as RTCRtpSender
+  off.core.diag.frames.attach(port, 'tx')
+  on.core.diag.frames.attach(port, 'tx')
+  assert.deepEqual([off.core.diag.frames.tapped(port), on.core.diag.frames.tapped(port), 'transform' in port], [false, false, false], '끔 · 통과 변환이 없는 엔진(node) — 아무것도 걸지 않는다')
+})
