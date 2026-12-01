@@ -56,7 +56,7 @@ function startFrameTap() {
       const b = new Uint8Array(f.data)
       let h = 2166136261
       for (let i = Math.max(0, b.length - 128); i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 16777619) >>> 0 }
-      postMessage({ dir: t.options.dir, kind: video ? 'video' : 'audio', ssrc: m.synchronizationSource ?? null, ts: m.rtpTimestamp ?? f.timestamp ?? null, seq: m.sequenceNumber ?? null, bytes: b.length, key: video ? f.type === 'key' : null, h, at: performance.timeOrigin + performance.now() })
+      postMessage({ dir: t.options.dir, kind: video ? 'video' : 'audio', ssrc: m.synchronizationSource ?? null, ts: m.rtpTimestamp ?? f.timestamp ?? null, seq: m.sequenceNumber ?? null, bytes: b.length, b0: b.length ? b[0] : null, key: video ? f.type === 'key' : null, h, at: performance.timeOrigin + performance.now() })
       c.enqueue(f)
     } })).pipeTo(t.writable)
   }`
@@ -605,6 +605,8 @@ const qa = {
       let jbTarget = null
       let jbMinimum = null
       let jbEmitted = null
+      let energy = null
+      let energyDur = null
       for (const row of (await track.getStats()).values()) {
         if (row.type !== 'inbound-rtp') continue
         packets = row.packetsReceived ?? null
@@ -626,6 +628,8 @@ const qa = {
         jbTarget = row.jitterBufferTargetDelay ?? null
         jbMinimum = row.jitterBufferMinimumDelay ?? null
         jbEmitted = row.jitterBufferEmittedCount ?? null
+        energy = row.totalAudioEnergy ?? null
+        energyDur = row.totalSamplesDuration ?? null
       }
       out.push({
         id, roomId, kind: track.kind, active: track.active,
@@ -634,7 +638,7 @@ const qa = {
         readyState: track.mediaStreamTrack?.readyState ?? null,
         packets, bytes, framesDecoded, freezeCount, pauseCount,
         concealed, silentConcealed, inserted, removed, samplesReceived, freezeMs, keyFramesDecoded, pliCount, nackCount, frameWidth,
-        jbDelay, jbTarget, jbMinimum, jbEmitted,
+        jbDelay, jbTarget, jbMinimum, jbEmitted, energy, energyDur,
         ...(el ? { videoWidth: el.videoWidth, videoHeight: el.videoHeight, currentTime: el.currentTime } : {}),
       })
     }

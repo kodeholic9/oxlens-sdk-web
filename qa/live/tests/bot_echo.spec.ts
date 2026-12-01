@@ -2,7 +2,8 @@
 // spec: v1.14 · 연:RULE-ROOM-BOT-ROOM · 연:RULE-ROOM-BOT-COMMAND · 연:RULE-ROOM-BOT-METHODS · SDK:IMPL-ROOM-API · 정:IMPL-OPS-BOT-UNIT · model: claude-opus-5-5
 // 에코 봇 방 — 3층의 몫: 실 인코더 · 실 디코더 · 브라우저 대역 probe 가 낀 말을 봇이 되돌릴 때 ★듣는 쪽 끝에서 판정한다.
 //   음성: 보낸 프레임(인코더가 낸 것)과 돌아온 되울림 프레임을 페이지의 프레임 계측(qa connect `frameTap` — 인코딩 프레임 통과 변환)으로 맞댄다
-//         — 수 · 길이(RTP 시각 범위) · 쉼 · 빈 프레임 · 끝 무음 다섯 · 소리 있는 메움(getStats 은닉 표본).
+//         — 수 · 길이(RTP 시각 범위) · 쉼 · 빈 프레임 · 끝맺음(무음 다섯 · DTX 표지 하나) · 되울림이 멎은 뒤 소리 있는 메움 0(getStats 은닉 표본).
+//         말 도중 손을 떼는 말도 친다 — 말끝(SDK:RULE-FLR-TALK-TAIL) 동안의 소리까지 되울림에 다 들어오고 · 소리 한가운데서 끝난 되울림도 끝맺음 뒤 메움이 0 이다.
 //   영상: 봇이 되돌린 카메라 트랙을 같은 연결이 받는다(한 사람 = user_id 하나) · 보낸 프레임과 돌아온 프레임을 내용 지문으로 맞대 지연 · 층을 잰다(봇은 다시 인코딩하지 않는다).
 //   층: 봇 명령 `set_layer`(SDK `room.botCommand`)로 봇이 받는 층의 상한을 바꾸면 돌아온 영상이 그 층이 된다.
 // ★봇 방 id 는 서버가 짓는다 — 고정 이름(가이드 §3-1)을 못 쓴다. user id 는 고정이고, 방은 사람이 나가면 서버가 닫는다(그것이 이 시험의 판정이기도 하다).
@@ -15,6 +16,10 @@ const FRAME_MS = 20
 const TS_PER_MS = 48
 const GAP_MS = 40
 const TAIL_SILENCE = 5
+const TAIL_DTX = 1
+// ★소리 있는 메움의 바닥 — 은닉 계수는 사람끼리 말에서도 DTX 쉼 뒤 다시 말할 때 · 끝맺음 뒤 보정으로 몇 ms 오르내린다(대조군 실측 20261201 쉼 낀 말 10 번: 본문 0~3.9ms · 끝 −2.5~0ms).
+//   한도는 ONEPC-04 와 같은 480 표본(10ms — 평시 바닥 0~6ms) — 고칠 결함(끝 27~35ms · 첫 되울림 본문 13.6ms · 끝맺음 없는 소리 도중 끝 438ms)은 다 넘는다.
+const FILL_FLOOR_MS = 10
 const MAX_GAP_MS = 1_000
 
 test.afterEach(async () => { await S.teardown() })
@@ -45,6 +50,13 @@ function unwrap(vals: number[], mod: number): number[] {
     prev = v
   }
   return out
+}
+
+/** 받은 프레임을 seq 차례로 — 도착 차례로 놓고 seq 를 펼친 값으로 줄 세운다(생값으로 세우면 seq 가 65535 → 0 을 넘는 판에서 끝맺음이 맨 끝에 안 온다 — 데모 check-echo 실측 20261201) */
+function inSeqOrder(frames: Frame[]): Frame[] {
+  const list = [...frames].sort((a, b) => a.at - b.at)
+  const seqs = unwrap(list.map((f) => f.seq ?? 0), 65_536)
+  return seqs.map((q, i) => [q, i] as const).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([, i]) => list[i]!)
 }
 
 /** 음성 프레임 묶음 → 수 · 길이(RTP 시각 범위 + 한 프레임) · 쉼(> 40ms) · 빠짐 — 받은 쪽은 seq 차례로 놓는다(데모 check-echo 와 같은 셈) */
@@ -87,7 +99,7 @@ async function enterBotRoom(p: Participant): Promise<{ room: string; bot: string
   return { room, bot: (await botOf(p, room))!, botAfterMs: Date.now() - t0 }
 }
 
-test('BOT-ECHO-01 음성 되울림 — 듣는 쪽 끝에서 보낸 길이 = 받은 길이 · 빈틈 0 · 쉼 그대로 · 끝 무음 다섯 · 브라우저 probe 패딩이 낀 말', { annotation: { type: 'spec', description: 'S-sym-IMPL-OPS-BOT-UNIT-6①② · S-sym-IMPL-OPS-BOT-UNIT-7 · C-sym-R-ROOM-BOT-ROOM-SYMPTOMS-7②' } }, async ({ browser }) => {
+test('BOT-ECHO-01 음성 되울림 — 듣는 쪽 끝에서 보낸 길이 = 받은 길이 · 빈틈 0 · 쉼 그대로 · 끝맺음 뒤 소리 있는 메움 0 · 말 도중 뗌 · 브라우저 probe 패딩이 낀 말', { annotation: { type: 'spec', description: 'S-sym-IMPL-OPS-BOT-UNIT-6①②③ · S-sym-IMPL-OPS-BOT-UNIT-7 · S-sym-IMPL-OPS-BOT-UNIT-8①②③ · S-sym-IMPL-OPS-BOT-UNIT-14 · C-sym-R-ROOM-BOT-ROOM-SYMPTOMS-7②' } }, async ({ browser }) => {
   test.setTimeout(150_000)
   const ctx = await browser.newContext()
   const me = await S.open(ctx, { userId: S.user('U01'), frameTap: true })
@@ -95,8 +107,10 @@ test('BOT-ECHO-01 음성 되울림 — 듣는 쪽 끝에서 보낸 길이 = 받�
   await me.call('pttEnableTone', room)
   process.stdout.write(`\n  [bot_echo] 입장 → 명단에 봇 ${botAfterMs}ms(${bot})\n`)
 
-  // 말 셋(1 · 3 · 8초 — 연속 음)과 쉼이 낀 말 하나(1초 · 쉼 600ms · 1초)
-  const plans: { name: string; parts: number[] }[] = [{ name: '1s', parts: [1_000] }, { name: '3s', parts: [3_000] }, { name: '8s', parts: [8_000] }, { name: '1s+쉼+1s', parts: [1_000, -600, 1_000] }]
+  // 말 셋(1 · 3 · 8초 — 연속 음)과 쉼이 낀 말 하나(1초 · 쉼 600ms · 1초) — 소리를 끄는 같은 걸음에 손을 뗀다(말끝은 무음)
+  // ★말 도중 뗌(1초 · `cut`) — 소리를 켠 채 손을 떼고 놓인 뒤에 끈다: 말끝(pttTailMs) 동안의 소리까지 봇이 받아 되울림이 소리 한가운데서 끝난다
+  //   (데모 실기에서 말끝 없이 놓던 폰과 같은 꼴 — 그때 끝맺음 없는 되울림은 듣는 쪽이 430ms 를 소리로 메웠다 · context 202611/20261129a)
+  const plans: { name: string; parts: number[]; cut?: boolean }[] = [{ name: '1s', parts: [1_000] }, { name: '3s', parts: [3_000] }, { name: '8s', parts: [8_000] }, { name: '1s+쉼+1s', parts: [1_000, -600, 1_000] }, { name: '1s 말 도중 뗌', parts: [1_000], cut: true }]
   const rows: Record<string, unknown>[] = []
   const bad: string[] = []
   let padding = 0
@@ -111,8 +125,10 @@ test('BOT-ECHO-01 음성 되울림 — 듣는 쪽 끝에서 보낸 길이 = 받�
       if (part > 0) { await me.call('toneOn'); await wait(part) } else { await me.call('toneOff'); await wait(-part) }
     }
     const liftAt = await me.call<number>('now')
-    await me.call('toneOffRelease', room)
+    if (plan.cut) await me.call('release', room)
+    else await me.call('toneOffRelease', room)
     await expect.poll(() => phase(me, room), { timeout: 5_000 }).toBe('no_permission')
+    if (plan.cut) await me.call('toneOff')
     const releaseAt = await me.call<number>('now')
     await expect.poll(() => me.call<string | null>('speaker', room), { timeout: 10_000, intervals: [50], message: `${plan.name} 봇이 되돌리기 시작한다` }).toBe(bot)
     const s0 = await slotStat(me)
@@ -134,8 +150,10 @@ test('BOT-ECHO-01 음성 되울림 — 듣는 쪽 끝에서 보낸 길이 = 받�
     const dRtx = (o1[0]?.retransmittedPacketsSent ?? 0) - (o0[0]?.retransmittedPacketsSent ?? 0)
     const pad = Math.max(0, dPk - dRtx - frames.filter((f) => f.dir === 'tx' && f.kind === 'audio' && f.bytes > 0).length)
     padding += pad
-    // 받은 쪽 — 손을 뗀 뒤 돌아온 되울림 · 끝의 Opus 무음(3 바이트) 다섯을 떼어 센다
-    const rx = frames.filter((f) => f.dir === 'rx' && f.kind === 'audio' && f.at > liftAt && f.at <= endAt + 1_000).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at - b.at)
+    // 받은 쪽 — 손을 뗀 뒤 돌아온 되울림 · 봇의 끝맺음(맨 끝 DTX 표지 1 바이트 · 그 앞 Opus 무음 3 바이트 다섯)을 떼어 센다
+    const rx = inSeqOrder(frames.filter((f) => f.dir === 'rx' && f.kind === 'audio' && f.at > liftAt && f.at <= endAt + 1_000))
+    let dtx = 0
+    if (rx.length && rx[rx.length - 1]!.bytes === 1) { rx.pop(); dtx++ }
     let tail = 0
     while (tail < TAIL_SILENCE && rx.length && rx[rx.length - 1]!.bytes === 3) { rx.pop(); tail++ }
     const got = measure(rx, true)
@@ -147,18 +165,20 @@ test('BOT-ECHO-01 음성 되울림 — 듣는 쪽 끝에서 보낸 길이 = 받�
     if (got.n !== sent.n) why.push(`프레임 수 ${got.n}/${sent.n}`)
     if (got.empty) why.push(`빈 프레임 ${got.empty}`)
     if (got.seqBreaks || got.back) why.push(`seq 끊김 ${got.seqBreaks} · 시각 역행 ${got.back}`)
-    if (tail !== TAIL_SILENCE) why.push(`끝 무음 ${tail}/${TAIL_SILENCE}`)
+    if (tail !== TAIL_SILENCE || dtx !== TAIL_DTX) why.push(`끝맺음 무음 ${tail}/${TAIL_SILENCE} · DTX 표지 ${dtx}/${TAIL_DTX}`)
+    // ★듣는 쪽 끝 — 되울림이 멎은 뒤 소리 있는 메움 0(S-sym-IMPL-OPS-BOT-UNIT-8 · 은닉 계수 바닥 안)
+    if (tailVoiced > FILL_FLOOR_MS) why.push(`되울림이 멎은 뒤 소리 있는 메움 ${tailVoiced}ms(바닥 ${FILL_FLOOR_MS}ms)`)
     const sp = sent.pauses.map((x) => Math.min(x, MAX_GAP_MS))
     if (sp.length !== got.pauses.length || sp.some((x, i) => Math.abs(x - got.pauses[i]!) > FRAME_MS)) why.push(`쉼 ${JSON.stringify(got.pauses)}/${JSON.stringify(sent.pauses)}`)
-    // ★듣는 쪽 NetEQ 의 소리 있는 메움은 재기만 한다 — 3층에서 처음 본 것 둘(설계서 context 202612/20261201a §6 단계 C 기록 · 고친 뒤 판정으로 올린다):
-    //   끝(S-sym-IMPL-OPS-BOT-UNIT-8) — 되울림이 멎은 뒤 27~35ms(사람끼리 대조군 0) · 본문 — 세션 첫 되울림에서 가끔 13.6ms(5 판 중 2 · 사람끼리 대조군 0)
+    // ★되울림 본문의 소리 있는 메움 0 — 같은 기계 · 손실 0 이라 빈틈이 없어야 한다(은닉 계수 바닥 안 · 202612/20261201a D-C2: 수리 전 첫 되울림 13.6ms 5 판 중 2 → 수리 뒤 다시 잰 판 0)
+    if (bodyVoiced > FILL_FLOOR_MS) why.push(`되울림 본문 소리 있는 메움 ${bodyVoiced}ms(바닥 ${FILL_FLOOR_MS}ms)`)
     conceal.push(`${bodyVoiced}/${tailVoiced}`)
     if (why.length) bad.push(`${plan.name}: ${why.join(' · ')}`)
-    rows.push({ 말: plan.name, 보낸: `${sent.n} · ${sent.ms}ms`, 받은: `${got.n} · ${got.ms}ms`, 쉼: `${got.pauses.length}/${sent.pauses.length}`, 끝무음: tail, 메움: `본문 ${bodyVoiced} · 끝 ${tailVoiced}ms`, 패딩: pad, 돌아오기: `${Math.round((rx[0]?.at ?? NaN) - releaseAt)}ms` })
+    rows.push({ 말: plan.name, 보낸: `${sent.n} · ${sent.ms}ms`, 받은: `${got.n} · ${got.ms}ms`, 쉼: `${got.pauses.length}/${sent.pauses.length}`, 끝맺음: `${tail}+${dtx}`, 메움: `본문 ${bodyVoiced} · 끝 ${tailVoiced}ms`, 패딩: pad, 돌아오기: `${Math.round((rx[0]?.at ?? NaN) - releaseAt)}ms` })
     await wait(300)
   }
-  process.stdout.write(`\n  [bot_echo] ${JSON.stringify(rows)}\n  [bot_echo] 브라우저 패딩만 든 오디오 패킷 합 ${padding} · 소리 있는 메움 본문/끝(기록만) ${JSON.stringify(conceal)}ms\n`)
-  test.info().annotations.push({ type: 'measure', description: `${JSON.stringify(rows)} · 패딩 ${padding} · 메움 본문/끝(기록만) ${JSON.stringify(conceal)}` })
+  process.stdout.write(`\n  [bot_echo] ${JSON.stringify(rows)}\n  [bot_echo] 브라우저 패딩만 든 오디오 패킷 합 ${padding} · 소리 있는 메움 본문/끝 ${JSON.stringify(conceal)}ms\n`)
+  test.info().annotations.push({ type: 'measure', description: `${JSON.stringify(rows)} · 패딩 ${padding} · 메움 본문/끝 ${JSON.stringify(conceal)}` })
   expect(padding, '브라우저가 패딩만 든 오디오 패킷을 한 번도 안 냈다 — 「probe 패딩이 낀 말」 전제가 서지 않았다(판정 불가)').toBeGreaterThan(0)
   expect(bad, '듣는 쪽 되울림이 보낸 말과 다르다').toEqual([])
 })

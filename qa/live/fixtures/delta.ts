@@ -36,6 +36,9 @@ export interface TrackStat {
   readonly jbTarget?: number | null
   readonly jbMinimum?: number | null
   readonly jbEmitted?: number | null
+  /** 내보낸 소리의 에너지 누계(W3C `totalAudioEnergy` — 표본마다 audioLevel² × 길이)와 그 길이 누계(`totalSamplesDuration` · 초) — 두 번 읽은 차가 그 창의 실제 소리 크기다(은닉 분류와 따로) */
+  readonly energy?: number | null
+  readonly energyDur?: number | null
 }
 
 /** 48kHz 샘플 → ms. 오디오 계수는 전부 이 눈금이다. */
