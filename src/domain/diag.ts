@@ -4,7 +4,7 @@
 // 세션 · 방 · 연결 · 발행을 읽기만 하고 소유는 세션(Core.diag)이 한다 — 세션이 만들고 세션 active 동안만 주기를 돌린다.
 import type { ProbeResult } from '../internal/wire/ws.js'
 import * as Probe from '../internal/probe.js'
-import { describe, listDevices, permission, documentTarget } from '../platform/env.js'
+import { describe, documentTarget, DeviceCache } from '../platform/env.js'
 import type { Transition } from '../platform/log.js'
 import { RING } from '../platform/log.js'
 import type { Core } from './ses/core.js'
@@ -14,8 +14,38 @@ import type { RoomCore } from './room/core.js'
 import type { RemoteCore } from './trk/remote.js'
 import { Every, wall, sleep } from '../platform/clock.js'
 import { FrameTap, type FrameRec } from '../platform/frametap.js'
-import { hardwareInfo, PageWatch } from '../platform/device.js'
+import { hardwareInfo, PageWatch, type PageEvent } from '../platform/device.js'
 import { framesSummary, loopback } from '../internal/probe.js'
+
+/** 부르는 쪽 커서(연:RULE-AUX-PROBE-PARAMS) — 앞서 받은 결과의 last_seq · clock.start */
+export interface ProbeSince { readonly seq?: number; readonly at?: number }
+
+/** 커서 없이 부르면 사건 칸은 최근 이만큼 · 구간 칸은 최근 이만큼(SDK:IMPL-DIAG-PROBE) */
+export const RECENT = 50
+export const RECENT_MS = 5000
+const TALK_KEEP = 50
+const PAGE_KEEP = 200
+const PLAYOUT_SAMPLES = 16
+
+type Seq<T> = T & { readonly seq: number }
+
+/** 부르는 쪽 커서로 고른다 — 커서 뒤 것 · 커서가 없으면 최근 RECENT */
+export function afterCursor<T extends { readonly seq: number }>(list: readonly T[], seq: number | undefined): T[] {
+  return seq === undefined ? list.slice(-RECENT) : list.filter((x) => x.seq > seq)
+}
+
+/** 커서를 지금 값에 맞춘다 — 클라 지금보다 앞선 커서(다른 세션 · 다시 지은 클라)는 없는 것으로(연:RULE-AUX-PROBE-PARAMS 맞지 않는 커서) */
+export function cursor(p: ProbeSince | undefined, lastSeq: number, now: number): { seq: number | undefined; from: number; at: number | undefined } {
+  const seq = typeof p?.seq === 'number' && p.seq >= 0 && p.seq <= lastSeq ? p.seq : undefined
+  const at = typeof p?.at === 'number' && p.at <= now ? p.at : undefined
+  return { seq, from: at ?? now - RECENT_MS, at }
+}
+
+/** 재생 요소가 나아갔나 — 구간 시작 무렵(그 시각 이전의 마지막) 표본과 견준다 · 커서가 없으면 마지막 표본 */
+export function advanced(samples: readonly { at: number; t: number }[], at: number | undefined, cur: number): boolean | undefined {
+  const base = at === undefined ? samples[samples.length - 1] : [...samples].reverse().find((x) => x.at <= at) ?? samples[0]
+  return base === undefined ? undefined : cur > base.t
+}
 
 /** 말 단위 결과 하나(SDK:RULE-DIAG-FRAMES — talks[] · talk 사건) */
 export interface Talk { readonly dir: 'tx' | 'rx'; readonly room_id: string; readonly from: number; readonly to: number; readonly speaker?: string; readonly frames: Record<string, unknown>; readonly dtx_frames?: number; readonly loopback?: ReturnType<typeof loopback> }
@@ -29,18 +59,22 @@ const SETTLE_MS = 1200
 export class Diag {
   private readonly statsTimer = new Every()
   private prevNet = new Map<string, Probe.NetSample>()
-  /** 지난 probe 뒤 전이 기록 — seq 는 하나씩 오른다 · 링 버퍼와 같은 상한 · 넘친 것은 seq 건너뜀으로 드러난다(SDK:IMPL-DIAG-PROBE transitions) */
+  /** 사건 차례 하나 — 전이 · 말 · 문서 사건이 나눠 쓴다 · 하나씩 오른다(연:AUX.type.ProbeResult last_seq) · ★probe 가 비우지 않는다(부르는 쪽마다 커서가 따로다) */
   private seq = 0
-  private sinceProbe: (Transition & { readonly seq: number })[] = []
-  /** 지난 probe 의 재생 요소 current_time — 나아갔나(advancing) 판정 재료 */
-  private lastPlayout = new Map<string, number>()
+  private trans: Seq<Transition>[] = []
+  private talks: Seq<Talk>[] = []
+  private pageEvents: PageEvent[] = []
+  /** 재생 요소 current_time 표본 — probe 마다 하나 · 최근 16(advancing 은 부르는 쪽 구간 시작 무렵 표본과 견준다) */
+  private readonly playoutAt = new Map<string, { at: number; t: number }[]>()
   /** 프레임 통과 변환(SDK:RULE-DIAG-FRAMES) — 세션이 쥔다 · 연결이 송수신을 건다 */
   readonly frames: FrameTap
-  private readonly page = new PageWatch()
+  private readonly page = new PageWatch((type, detail) => this.pagePush(type, detail))
+  /** 장치 목록 · 권한 — 모아 둔 값(장치 바뀜 · 권한 바뀜 때만 다시 묻는다) */
+  private readonly devs = new DeviceCache()
+  /** 보내는 장치 트랙의 적용 설정 — 앞서 본 값(바뀌면 SDK.settings 전이) */
+  private readonly lastSettings = new WeakMap<MediaStreamTrack, Record<string, unknown>>()
   private hardware: Record<string, unknown> | null = null
   private hardwareAsked = false
-  private talks: Talk[] = []
-  private lastProbeAt: number | undefined
   private readonly watched = new WeakSet<RoomCore>()
   private readonly lastTx = new Map<string, FrameRec[]>()
 
@@ -58,10 +92,16 @@ export class Diag {
 
   pageEvent(type: string): void { this.page.note(type) }
 
+  private pagePush(type: string, detail?: Record<string, unknown>): void {
+    this.seq += 1
+    this.pageEvents.push(detail ? { seq: this.seq, at: wall(), type, detail } : { seq: this.seq, at: wall(), type })
+    if (this.pageEvents.length > PAGE_KEEP) this.pageEvents.shift()
+  }
+
   private keep(t: Transition): void {
     this.seq += 1
-    this.sinceProbe.push({ ...t, seq: this.seq })
-    if (this.sinceProbe.length > RING) this.sinceProbe.shift()
+    this.trans.push({ ...t, seq: this.seq })
+    if (this.trans.length > RING) this.trans.shift()
     if (t.layer === 'ROOM' && t.to === 'JOINED') { const r = this.core.rooms.get(t.key); if (r) this.watchRoom(r) }
   }
 
@@ -115,9 +155,11 @@ export class Diag {
   }
 
   private pushTalk(t: Talk): void {
-    this.talks.push(t)
-    if (this.talks.length > 50) this.talks.shift()
-    this.core.events.emit('talk', t)
+    this.seq += 1
+    const x = { ...t, seq: this.seq }
+    this.talks.push(x)
+    if (this.talks.length > TALK_KEEP) this.talks.shift()
+    this.core.events.emit('talk', x)
   }
 
   /** getStats 주기는 세션이 active 인 동안만 돈다 */
@@ -136,11 +178,13 @@ export class Diag {
     this.stop()
     this.frames.close()
     this.page.stop()
+    this.devs.stop()
   }
 
-  /** probe — TASK{request} 를 ACK 한 뒤 조립해 report 로 보낸다 · 모르는 값은 null 로 채우지 않는다 */
-  async probeTask(reqId: number): Promise<void> {
-    const result = await this.probe()
+  /** probe — TASK{request} 를 ACK 한 뒤 조립해 report 로 보낸다 · params 의 커서는 부르는 쪽 것(연:RULE-AUX-PROBE-PARAMS) · 모르는 값은 null 로 채우지 않는다 */
+  async probeTask(reqId: number, params?: unknown): Promise<void> {
+    const p = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>
+    const result = await this.probe({ ...(typeof p['since_seq'] === 'number' ? { seq: p['since_seq'] } : {}), ...(typeof p['since_at'] === 'number' ? { at: p['since_at'] } : {}) })
     this.core.events.emit('probe', result)
     this.core.sig.request('TASK', { phase: 'report', req_id: reqId, type: 'probe', result }).catch(() => undefined)
   }
@@ -149,10 +193,11 @@ export class Diag {
    * probe result 조립(SDK:IMPL-DIAG-PROBE 분담 표) — 못 모은 칸은 뺀다 · state 는 늘 싣는다 ·
    * ★수집 자체가 던지면 그것만(error 하나 — 반쯤 모은 칸을 섞지 않는다).
    */
-  async probe(): Promise<ProbeResult> {
+  async probe(by?: ProbeSince): Promise<ProbeResult> {
     const core = this.core
-    const since = this.lastProbeAt
     const now = wall()
+    const cur = cursor(by, this.seq, now)
+    const since = cur.from
     for (const room of core.rooms.values()) this.watchRoom(room)
     try {
       const r: { -readonly [K in keyof ProbeResult]: ProbeResult[K] } = {}
@@ -164,19 +209,18 @@ export class Diag {
         if (!l.peer) continue
         const mine = await l.peer.stats()
         reports.push(...mine)
-        sub.push(...this.subTracks(l, mine, since, now))
+        sub.push(...this.subTracks(l, mine, since, now, cur.at))
         pub.push(...Probe.outbound(mine).map((row) => this.pubRow(l.server, row, matched, since, now)))
       }
-      for (const t of core.media.tracks) if (!matched.has(t) && !t.ended) pub.push(sendState(t))
+      for (const t of core.media.tracks) if (!matched.has(t) && !t.ended) pub.push(this.sendRow(t))
       const seen = new Set(sub.map((x) => x['track_id']).filter((x) => typeof x === 'string'))
-      for (const room of core.rooms.values()) for (const remote of room.trk.remotes.values()) if (!remote.ended && !seen.has(remote.id)) sub.push(this.recvState(room, remote, since))
+      for (const room of core.rooms.values()) for (const remote of room.trk.remotes.values()) if (!remote.ended && !seen.has(remote.id)) sub.push(this.recvState(room, remote, since, now, cur.at))
       if (pub.length) r.pub_tracks = pub
       if (sub.length) r.sub_tracks = sub
       const env = describe()
       if (env) r.env = env
-      const devices = await listDevices()
-      if (devices) r.devices = devices.map((d) => ({ kind: d.kind, label: d.label, groupId: d.groupId }))
-      const perms = { microphone: await permission('microphone'), camera: await permission('camera') }
+      const { devices, perms } = await this.devs.get()
+      if (devices) r.devices = devices
       if (perms.microphone !== 'unknown' || perms.camera !== 'unknown') r.permissions = perms
       const play = core.rooms.playback
       const audio: Record<string, unknown> = { playback_allowed: play.allowed }
@@ -197,15 +241,20 @@ export class Diag {
         if (p.length) net['paths'] = p
         r.network = net
       }
-      if (this.sinceProbe.length) { r.transitions = this.sinceProbe; this.sinceProbe = [] }
-      if (this.talks.length) { r.talks = this.talks; this.talks = [] }
-      const page = this.page.take()
+      // ★사건 칸 · last_seq 는 같은 순간에 자른다 — 조립(await) 동안 든 사건을 싣고 last_seq 가 그 앞이면 다음 커서가 그것을 다시 싣는다(3층 BOT-DIAG-01 실측 · 20261202)
+      const lastSeq = this.seq
+      const tr = afterCursor(this.trans, cur.seq)
+      if (tr.length) r.transitions = tr
+      const tk = afterCursor(this.talks, cur.seq)
+      if (tk.length) r.talks = tk
+      const page = afterCursor(this.pageEvents, cur.seq)
       if (page.length) r.page_events = page
       const acts = this.core.book.actions()
       if (acts.length) r.actions = acts.map((a) => ({ ...a }))
       if (!this.hardwareAsked) { this.hardwareAsked = true; this.hardware = await hardwareInfo().catch(() => null) }
       if (this.hardware) r.hardware = this.hardware
-      this.lastProbeAt = now
+      r.last_seq = lastSeq
+      r.clock = { start: now, end: wall() }
       return r
     } catch (e) {
       return { error: String(e) }
@@ -213,7 +262,7 @@ export class Diag {
   }
 
   /** 받는 트랙 — 그 서버 수신 통계에 track_id(줄 mid 로 찾는다)와 ★마지막으로 요청한 레이어 상한(spatial · temporal · paused — 요청한 적 없으면 칸 없음)을 붙인다 */
-  private subTracks(l: LinkCore, reports: RTCStatsReport[], since: number | undefined, now: number): Record<string, unknown>[] {
+  private subTracks(l: LinkCore, reports: RTCStatsReport[], since: number, now: number, at: number | undefined): Record<string, unknown>[] {
     const rooms = this.core.roomsOn(l.server)
     return Probe.inbound(reports).map((row) => {
       const out: Record<string, unknown> = { ...row }
@@ -223,8 +272,9 @@ export class Diag {
         const remote = [...room.trk.remotes.values()].find((x) => x.row?.mid === mid)
         if (!remote) continue
         out['track_id'] = remote.id
-        Object.assign(out, this.recvState(room, remote, since))
-        if (this.frames.tapped(remote.receiver)) out['frames'] = framesSummary(this.frames.framesOf(remote.receiver, since ?? now - 5000, now), remote.kind)
+        Object.assign(out, this.recvState(room, remote, since, now, at))
+        if (this.frames.tapped(remote.receiver)) out['frames'] = framesSummary(this.frames.framesOf(remote.receiver, since, now), remote.kind)
+        else { const off = this.frames.offWhy(remote.receiver); if (off) out['frames_off'] = off }
         break
       }
       return out
@@ -232,7 +282,7 @@ export class Diag {
   }
 
   /** 받는 트랙 하나의 SDK 쪽 상태 — 마지막 요청값 · 요청의 주체 · 까닭 · 붙인 요소 · 재생 요소 · ★줄이 없으면(멈춤 · 쉼 · 밀림) 그 까닭(getStats 줄이 없어도 낸다 — 멈춘 동안이 진단의 자리다) */
-  private recvState(room: RoomCore, remote: RemoteCore, since?: number): Record<string, unknown> {
+  private recvState(room: RoomCore, remote: RemoteCore, since: number, now: number, at: number | undefined): Record<string, unknown> {
     const out: Record<string, unknown> = { track_id: remote.id, kind: remote.kind }
     if (remote.userId !== undefined) out['user_id'] = remote.userId
     const asked = room.trk.sub.asked.get(remote.id)
@@ -246,28 +296,45 @@ export class Diag {
     if (view) out['view'] = view
     const pl = remote.playout()
     if (pl) {
-      const before = this.lastPlayout.get(remote.id)
-      this.lastPlayout.set(remote.id, pl.current_time)
-      out['playout'] = before === undefined ? pl : { ...pl, advancing: pl.current_time > before }
+      const list = this.playoutAt.get(remote.id) ?? []
+      const adv = advanced(list, at, pl.current_time)
+      list.push({ at: now, t: pl.current_time })
+      if (list.length > PLAYOUT_SAMPLES) list.shift()
+      this.playoutAt.set(remote.id, list)
+      out['playout'] = adv === undefined ? pl : { ...pl, advancing: adv }
     }
     return out
   }
 
   /** 보내는 줄 하나에 그 발행의 송신 상태 — 줄 mid 로 그 서버의 발행을 찾는다(못 찾으면 줄 그대로) */
-  private pubRow(server: string, row: Record<string, unknown>, matched: Set<LocalCore>, since: number | undefined, now: number): Record<string, unknown> {
+  private pubRow(server: string, row: Record<string, unknown>, matched: Set<LocalCore>, since: number, now: number): Record<string, unknown> {
     const mid = row['mid']
     if (typeof mid !== 'string') return row
     const t = [...this.core.media.tracks].find((x) => x.sfuId === server && x.slot?.transceiver?.mid === mid)
     if (!t) return row
     matched.add(t)
-    const out = { ...row, ...sendState(t) }
+    const out = { ...row, ...this.sendRow(t) }
     const sender = t.slot?.transceiver?.sender
     if (this.frames.tapped(sender) && !('frames' in out)) {
-      const fs = this.frames.framesOf(sender, since ?? now - 5000, now)
+      const fs = this.frames.framesOf(sender, since, now)
       const own = fs.filter((f) => f.ssrc !== null && f.ssrc === row['ssrc'])
       out['frames'] = framesSummary(own.length ? own : fs, t.kind)
-    }
+    } else if (!('frames' in out)) { const off = this.frames.offWhy(sender); if (off) out['frames_off'] = off }
     return out
+  }
+
+  /** 송신 상태 + 적용 설정이 앞서 본 값과 다르면 SDK.settings 전이(바뀐 칸 이름) */
+  private sendRow(t: LocalCore): Record<string, unknown> {
+    const o = sendState(t)
+    const st = o['settings'] as Record<string, unknown> | undefined
+    const m = t.mediaStreamTrack
+    if (st && m) {
+      const before = this.lastSettings.get(m)
+      this.lastSettings.set(m, st)
+      const changed = before ? Object.keys({ ...before, ...st }).filter((k) => before[k] !== st[k]) : []
+      if (changed.length) this.core.book.record('PUB', `${t.kind}:${t.source}`, changed.map((k) => `${k}=${String(before?.[k])}`).join(','), changed.map((k) => `${k}=${String(st[k])}`).join(','), 'SDK.settings', 'changed')
+    }
+    return o
   }
 
   /** getStats 주기 — diagnostics.stats · session.quality(여러 서버면 최악값) */
@@ -289,6 +356,9 @@ export class Diag {
   }
 }
 
+/** 보내는 음성 장치 트랙의 적용 설정 — getSettings() 이름 그대로(SDK:IMPL-DIAG-PROBE settings) */
+const AUDIO_SETTINGS = ['echoCancellation', 'noiseSuppression', 'autoGainControl', 'voiceIsolation', 'sampleRate', 'sampleSize', 'channelCount', 'latency'] as const
+
 /** 발행 하나의 송신 상태(SDK:IMPL-DIAG-PROBE pub_tracks 송신 상태) — 모르는 칸은 뺀다 */
 export function sendState(t: LocalCore): Record<string, unknown> {
   const o: Record<string, unknown> = { kind: t.kind, source: t.source, duplex: t.duplex, gate: t.gateOpen ? 'open' : 'closed', capture: t.capture }
@@ -301,8 +371,13 @@ export function sendState(t: LocalCore): Record<string, unknown> {
   const m = t.mediaStreamTrack
   if (m) {
     if (m.label) o['device_label'] = m.label
-    const set = typeof m.getSettings === 'function' ? m.getSettings() : {}
-    if (set.deviceId) o['device_id'] = set.deviceId
+    const set = (typeof m.getSettings === 'function' ? m.getSettings() : {}) as Record<string, unknown>
+    if (set['deviceId']) o['device_id'] = set['deviceId']
+    if (t.kind === 'audio') {
+      const applied: Record<string, unknown> = {}
+      for (const k of AUDIO_SETTINGS) if (set[k] !== undefined && set[k] !== null) applied[k] = set[k]
+      if (Object.keys(applied).length) o['settings'] = applied
+    }
     o['track_state'] = { ready_state: m.readyState, muted: m.muted, enabled: m.enabled }
   }
   if (t.lastWarm) {

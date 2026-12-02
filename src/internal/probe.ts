@@ -20,6 +20,8 @@ function pick(r: Row, keys: readonly string[]): Record<string, unknown> {
 }
 
 const PICK_SOURCE = ['audioLevel', 'totalAudioEnergy', 'totalSamplesDuration'] as const
+const PICK_REMOTE_IN = ['roundTripTime', 'totalRoundTripTime', 'roundTripTimeMeasurements', 'fractionLost', 'packetsLost', 'jitter'] as const
+const PICK_PLAYOUT = ['totalPlayoutDelay', 'totalSamplesCount', 'synthesizedSamplesDuration', 'synthesizedSamplesEvents'] as const
 
 /** 자기 쪽 값을 그대로 — 가공 · 평균 금지(SDK:RULE-DIAG-STATS) · 음성이면 그 줄의 media-source(보내는 소리 크기)를 `media_source` 로 곁들인다 */
 export function outbound(reports: RTCStatsReport[]): Record<string, unknown>[] {
@@ -29,13 +31,24 @@ export function outbound(reports: RTCStatsReport[]): Record<string, unknown>[] {
       const o = pick(x, PICK_OUT)
       const src = all.find((m) => m.type === 'media-source' && m.id === x['mediaSourceId'] && m['kind'] === 'audio')
       if (src) { const sp = pick(src, PICK_SOURCE); if (Object.keys(sp).length) o['media_source'] = sp }
+      const ri = all.find((m) => m.type === 'remote-inbound-rtp' && m['localId'] === x.id)
+      if (ri) { const rp = pick(ri, PICK_REMOTE_IN); if (Object.keys(rp).length) o['remote_inbound'] = rp }
       return o
     })
   })
 }
 
+/** 받는 줄 — 음성이면 그 줄의 media-playout(재생 지연 · 합성한 소리)을 `playout_stats` 로 곁들인다(playoutId 로 묶음) */
 export function inbound(reports: RTCStatsReport[]): Record<string, unknown>[] {
-  return reports.flatMap((r) => rows(r).filter((x) => x.type === 'inbound-rtp').map((x) => pick(x, PICK_IN)))
+  return reports.flatMap((r) => {
+    const all = rows(r)
+    return all.filter((x) => x.type === 'inbound-rtp').map((x) => {
+      const o = pick(x, PICK_IN)
+      const po = x['playoutId'] === undefined ? undefined : all.find((m) => m.type === 'media-playout' && m.id === x['playoutId'])
+      if (po) { const pp = pick(po, PICK_PLAYOUT); if (Object.keys(pp).length) o['playout_stats'] = pp }
+      return o
+    })
+  })
 }
 
 export interface NetSample {

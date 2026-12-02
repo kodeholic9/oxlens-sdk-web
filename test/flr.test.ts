@@ -1105,6 +1105,29 @@ test('SD-EFFECT-FLR-MEDIA-RENDER — 위 효과 media.render 에 playback.render
   await r.c.close()
 }))
 
+test('SDK:IMPL-DIAG-PROBE SDK.playout — 재생 요소의 waiting · stalled · suspend · emptied · error(코드) · 재생 거절(이름)을 전이로', async () => {
+  const r = await up()
+  const a = rxSlot(r, '0', 'audio')
+  await enter(r, 'r1', { tracks: [slotOf('r1', 'audio')], mlines: [row('0', 'ptt-r1-audio', 'audio')] })
+  await tick()
+  type El = EventTarget & { error: { code: number } | null; muted: boolean; volume: number; srcObject: unknown; autoplay: boolean; isConnected: boolean; setAttribute(): void; pause(): void; remove(): void; play(): Promise<void> }
+  const els: El[] = []
+  const g = globalThis as unknown as Record<string, unknown>
+  g['document'] = { createElement: () => { const el = Object.assign(new EventTarget(), { error: null, muted: false, volume: 1, srcObject: null as unknown, autoplay: false, isConnected: false, setAttribute() { /* 없다 */ }, pause() { /* 없다 */ }, remove() { /* 없다 */ }, play: () => Promise.reject(Object.assign(new Error('x'), { name: 'AbortError' })) }) as El; els.push(el); return el } }
+  g['MediaStream'] = class { constructor(readonly ts: unknown[]) {} getAudioTracks(): unknown[] { return this.ts } }
+  try {
+    a.unmute()
+    await tick()
+    const el = els[0]!
+    for (const ev of ['playing', 'waiting', 'stalled', 'suspend', 'emptied']) el.dispatchEvent(new Event(ev))
+    el.error = { code: 3 }
+    el.dispatchEvent(new Event('error'))
+    const pl = r.trace.filter((t) => t.label === 'SDK.playout').map((t) => `${t.from}→${t.to}(${t.cause})`)
+    assert.deepEqual(pl, ['new→rejected:AbortError(play)', 'rejected:AbortError→playing(element)', 'playing→waiting(element)', 'waiting→stalled(element)', 'stalled→suspend(element)', 'suspend→emptied(element)', 'emptied→error:3(element)'], 'SDK:IMPL-DIAG-PROBE SDK.playout — 요소 사건 그대로 · MediaError 코드 · 재생 거절은 DOMException 이름 그대로(NotAllowedError 밖 사유도)')
+  } finally { delete g['document']; delete g['MediaStream'] }
+  await r.c.close()
+})
+
 test('SD-EVENT-SPEAKER — 화자는 방마다 갈린다 · 슬롯 트랙이 늦게 오면 trackIds 를 채워 다시 낸다', async () => {
   const r = await up()
   const h1 = await enter(r, 'r1')

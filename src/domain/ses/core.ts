@@ -348,7 +348,7 @@ export class Core {
         return
       }
       case 'TASK': {
-        if (b['phase'] === 'request' && b['type'] === 'probe') void this.diag.probeTask(Number(b['req_id'] ?? 0))
+        if (b['phase'] === 'request' && b['type'] === 'probe') void this.diag.probeTask(Number(b['req_id'] ?? 0), b['params'])
         return
       }
       default:

@@ -111,6 +111,55 @@ export async function listDevices(): Promise<MediaDeviceInfo[] | null> {
   try { return await md.enumerateDevices() } catch { return null }
 }
 
+/**
+ * 장치 목록 · 권한 — 모아 둔 값(SDK:IMPL-DIAG-PROBE devices · permissions). 처음 물을 때 묻고 그 뒤로는
+ * 장치 바뀜(devicechange) · 권한 바뀜(PermissionStatus change) 때만 다시 묻는다 — probe 마다 열거 · 조회하지 않는다.
+ * 못 모은 것(null · unknown)은 쥐지 않는다(다음에 다시 묻는다).
+ */
+export class DeviceCache {
+  private devices: { kind: MediaDeviceKind; label: string; groupId: string }[] | null = null
+  private perms: Record<'microphone' | 'camera', PermState> | null = null
+  private readonly offs: (() => void)[] = []
+  private listening = false
+
+  async get(): Promise<{ devices: { kind: MediaDeviceKind; label: string; groupId: string }[] | null; perms: Record<'microphone' | 'camera', PermState> }> {
+    if (!this.listening) this.listen()
+    if (!this.devices) { const d = await listDevices(); if (d) this.devices = d.map((x) => ({ kind: x.kind, label: x.label, groupId: x.groupId })) }
+    if (!this.perms) {
+      const p = { microphone: await permission('microphone'), camera: await permission('camera') }
+      if (p.microphone !== 'unknown' || p.camera !== 'unknown') this.perms = p
+      return { devices: this.devices, perms: p }
+    }
+    return { devices: this.devices, perms: this.perms }
+  }
+
+  private listen(): void {
+    this.listening = true
+    const md = media()
+    if (md && typeof md.addEventListener === 'function') {
+      const fn = (): void => { this.devices = null }
+      md.addEventListener('devicechange', fn)
+      this.offs.push(() => md.removeEventListener('devicechange', fn))
+    }
+    if (typeof navigator === 'undefined' || !navigator.permissions) return
+    for (const name of ['microphone', 'camera'] as const) {
+      void navigator.permissions.query({ name: name as PermissionName }).then((st) => {
+        if (!st || typeof st.addEventListener !== 'function' || !this.listening) return
+        const fn = (): void => { this.perms = null; this.devices = null }
+        st.addEventListener('change', fn)
+        this.offs.push(() => st.removeEventListener('change', fn))
+      }, () => undefined)
+    }
+  }
+
+  stop(): void {
+    this.listening = false
+    for (const f of this.offs.splice(0)) f()
+    this.devices = null
+    this.perms = null
+  }
+}
+
 export async function enumerate(): Promise<MediaDeviceInfo[]> {
   return (await listDevices()) ?? []
 }

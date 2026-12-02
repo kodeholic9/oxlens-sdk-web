@@ -159,19 +159,20 @@ test('PL-SDK-STATS-INTERVAL-MS — 기본 5,000ms · 값만큼마다 stats · 0 
 
 // ══ 에코 방 진단 칸(202612/20261201b) — 지난 probe 뒤 전이 · 송신 상태 · adaptiveStream 까닭 ══════════
 
-test('SD-FIELD-TRANSITIONS — 지난 probe 뒤 전이 기록만 · seq 는 하나씩 오름 · 없으면 칸 없음(null 0)', async () => {
+test('SD-FIELD-TRANSITIONS — 부르는 쪽 커서 뒤 전이 기록만 · seq 는 하나씩 오름 · 없으면 칸 없음(null 0)', async () => {
   navWith()
   const r = await rig()
-  await r.c.diagnostics.probe()
+  const p0 = await r.core.diag.probe() as { last_seq: number; clock: { start: number } }
+  const by = { seq: p0.last_seq, at: p0.clock.start }
   r.core.record('PUB', 'audio:mic', 'hot_standby', 'cold', 'SDK.cold', 'idle')
   r.core.record('TRK', 'r1/t2', 'shown', 'hidden', 'SDK.adaptive', 'hidden')
-  const a = await r.c.diagnostics.probe() as { transitions?: { seq: number; label: string; cause: string; from: string; to: string; ts: number }[] }
+  const a = await r.core.diag.probe(by) as { last_seq: number; clock: { start: number }; transitions?: { seq: number; label: string; cause: string; from: string; to: string; ts: number }[] }
   const tr = a.transitions ?? []
   assert.deepEqual(tr.map((t) => [t.label, t.cause, t.from, t.to]), [['SDK.cold', 'idle', 'hot_standby', 'cold'], ['SDK.adaptive', 'hidden', 'shown', 'hidden']], 'SD-FIELD-TRANSITIONS — 지난 probe 뒤 판단 · 사건(주기 사이를 놓치지 않는다)')
   assert.equal(tr[1]!.seq, tr[0]!.seq + 1, 'SD-FIELD-TRANSITIONS — seq 는 하나씩 오른다(건너뜀이 빠진 것을 드러낸다)')
   assert.ok(tr.every((t) => typeof t.ts === 'number') && noNull(tr), 'null 0')
-  const b = await r.c.diagnostics.probe() as Record<string, unknown>
-  assert.equal('transitions' in b, false, 'SD-FIELD-TRANSITIONS — 지난 probe 뒤 전이가 없으면 칸이 없다(빈 목록 0)')
+  const b = await r.core.diag.probe({ seq: a.last_seq, at: a.clock.start }) as Record<string, unknown>
+  assert.equal('transitions' in b, false, 'SD-FIELD-TRANSITIONS — 커서 뒤 전이가 없으면 칸이 없다(빈 목록 0)')
 })
 
 test('SDK:IMPL-DIAG-PROBE adaptiveStream 까닭 — 요소 없음 · 문서 숨김 · 안 보임 · 작은 타일 · 보임(순수 함수)', async () => {
@@ -231,12 +232,14 @@ test('SD-FIELD-TALKS — 되울림 맞대기(내용 지문) · 앞 · 끝 손실
   const r = await rig()
   const talks: unknown[] = []
   r.c.diagnostics.on('talk', (t) => talks.push(t))
+  const p0 = await r.core.diag.probe() as { last_seq: number; clock: { start: number } }
   const t = { dir: 'rx', room_id: 'r1', from: 1, to: 2, speaker: 'u2', frames: { n: 0 } }
   ;(r.core.diag as unknown as { pushTalk: (x: unknown) => void }).pushTalk(t)
-  const a = await r.c.diagnostics.probe() as { talks?: unknown[] }
-  assert.deepEqual([talks, a.talks], [[t], [t]], 'SD-FIELD-TALKS — 끝난 말 하나 = talk 사건 하나 · 다음 probe 의 talks[] 하나')
-  const b = await r.c.diagnostics.probe() as Record<string, unknown>
-  assert.equal('talks' in b, false, 'SD-FIELD-TALKS — 지난 probe 뒤 끝난 말이 없으면 칸 부재')
+  const a = await r.core.diag.probe({ seq: p0.last_seq, at: p0.clock.start }) as { last_seq: number; clock: { start: number }; talks?: unknown[] }
+  const tq = { ...t, seq: p0.last_seq + 1 }
+  assert.deepEqual([talks, a.talks], [[tq], [tq]], 'SD-FIELD-TALKS — 끝난 말 하나 = talk 사건 하나 · 커서 뒤 probe 의 talks[] 하나(사건 차례 seq)')
+  const b = await r.core.diag.probe({ seq: a.last_seq, at: a.clock.start }) as Record<string, unknown>
+  assert.equal('talks' in b, false, 'SD-FIELD-TALKS — 커서 뒤 끝난 말이 없으면 칸 부재')
 })
 
 test('SD-FIELD-HARDWARE — 세션에서 한 번 모아 probe 마다 싣는다 · 못 모은 칸은 뺀다 · GPU 문자열 0', async () => {
@@ -265,25 +268,25 @@ test('SD-FIELD-PAGE-EVENTS — 지난 probe 뒤 문서 사건 · seq 하나씩 �
   const doc = new EventTarget()
   g['window'] = win; g['document'] = doc
   try {
-    const pw = new PageWatch()
+    const got: [string, unknown][] = []
+    const pw = new PageWatch((type, detail) => got.push([type, detail ?? null]))
     pw.start(); pw.start()
     doc.dispatchEvent(new Event('freeze'))
     win.dispatchEvent(Object.assign(new Event('error'), { message: 'x is not a function', filename: 'https://a/b/app.js', lineno: 12 }))
     pw.note('pagehide')
-    const a = pw.take()
-    assert.deepEqual(a.map((e) => [e.seq, e.type, e.detail ?? null]), [[1, 'freeze', null], [2, 'error', { message: 'x is not a function', source: 'https://a/b/app.js', line: 12 }], [3, 'pagehide', null]], '사건 · 자리 · seq')
-    assert.deepEqual(pw.take(), [], '꺼내면 비운다(지난 probe 뒤 것만)')
+    assert.deepEqual(got, [['freeze', null], ['error', { message: 'x is not a function', source: 'https://a/b/app.js', line: 12 }], ['pagehide', null]], '사건 · 자리(차례는 진단이 매긴다)')
     pw.stop()
     doc.dispatchEvent(new Event('freeze'))
-    assert.deepEqual(pw.take(), [], '닫은 뒤엔 듣지 않는다(리스너 0) · start 두 번에도 하나')
+    assert.equal(got.length, 3, '닫은 뒤엔 듣지 않는다(리스너 0) · start 두 번에도 하나')
   } finally { g['window'] = w0; g['document'] = d0 }
   navWith()
   const r = await rig()
+  const p0 = await r.core.diag.probe() as { last_seq: number; clock: { start: number } }
   r.core.diag.pageEvent('pagehide')
-  const p = await r.c.diagnostics.probe() as { page_events?: { type: string }[] }
-  assert.deepEqual(p.page_events?.map((e) => e.type), ['pagehide'], 'SD-FIELD-PAGE-EVENTS — probe 에 실린다')
-  const q = await r.c.diagnostics.probe() as Record<string, unknown>
-  assert.equal('page_events' in q, false, 'SD-FIELD-PAGE-EVENTS — 없으면 칸 부재')
+  const p = await r.core.diag.probe({ seq: p0.last_seq, at: p0.clock.start }) as { last_seq: number; clock: { start: number }; page_events?: { type: string; seq: number }[] }
+  assert.deepEqual(p.page_events?.map((e) => [e.type, e.seq]), [['pagehide', p0.last_seq + 1]], 'SD-FIELD-PAGE-EVENTS SD-FIELD-LAST-SEQ② probe 에 실린다 · 사건 차례 하나(전이 · 말과 나눠 씀)')
+  const q = await r.core.diag.probe({ seq: p.last_seq, at: p.clock.start }) as Record<string, unknown>
+  assert.equal('page_events' in q, false, 'SD-FIELD-PAGE-EVENTS — 커서 뒤 없으면 칸 부재')
 })
 
 test('SD-FIELD-ACTIONS — 앱이 부른 공개 API 최근 15건 · probe 마다 통째로 · seq 하나씩 · 결과(ok · 실패 코드)', async () => {
@@ -311,4 +314,170 @@ test('PL-SDK-FRAME-TAP — 기본 켬 · false 면 통과 변환을 걸지 않�
   off.core.diag.frames.attach(port, 'tx')
   on.core.diag.frames.attach(port, 'tx')
   assert.deepEqual([off.core.diag.frames.tapped(port), on.core.diag.frames.tapped(port), 'transform' in port], [false, false, false], '끔 · 통과 변환이 없는 엔진(node) — 아무것도 걸지 않는다')
+})
+
+// ══ 검토 지적 수리(202612/20261201b §8) — 부르는 쪽 커서 · 프레임 칸 까닭 · 장치 모아 두기 · 봇 명령 인자 · 장치 설정 · 재생 사건 · 연결 원시 상태 · 시계 ══════════
+
+test('연:RULE-AUX-PROBE-PARAMS — 커서는 부르는 쪽마다 · 운영의 한 번 묻기가 봇의 구간을 지우지 않는다 · 맞지 않는 커서는 없는 것으로 · last_seq · clock', async () => {
+  navWith()
+  const r = await rig()
+  const bot0 = await r.core.diag.probe() as { last_seq: number; clock: { start: number; end: number } }
+  assert.ok(typeof bot0.last_seq === 'number' && bot0.clock.start <= bot0.clock.end, 'SD-FIELD-LAST-SEQ① last_seq · clock(start ≤ end) 늘 싣는다')
+  r.core.record('TRK', 'r1/t2', 'playing', 'paused', 'SDK.playout', 'element')
+  const ops = await r.c.diagnostics.probe() as { transitions?: { label: string }[] }
+  assert.ok(ops.transitions?.some((t) => t.label === 'SDK.playout'), 'C-sym-R-AUX-PROBE-CURSOR-SYMPTOM-1② 커서 없는 운영 probe — 최근 것을 받는다')
+  const bot1 = await r.core.diag.probe({ seq: bot0.last_seq, at: bot0.clock.start }) as { transitions?: { label: string; seq: number }[] }
+  assert.deepEqual(bot1.transitions?.map((t) => t.label), ['SDK.playout'], 'C-sym-R-AUX-PROBE-CURSOR-SYMPTOM-1① SD-FIELD-LAST-SEQ③ 운영 probe 뒤에도 봇 커서 뒤 사건은 그대로(probe 가 비우지 않는다)')
+  const { cursor, afterCursor, advanced, RECENT, RECENT_MS } = await import('../src/domain/diag.js')
+  assert.deepEqual(cursor({ seq: 9, at: 100 }, 5, 1000), { seq: undefined, from: 100, at: 100 }, 'C-sym-R-AUX-PROBE-CURSOR-SYMPTOM-1③ 맞지 않는 커서 — 지금 last_seq 보다 크면 그 칸은 없는 것으로')
+  assert.deepEqual(cursor({ seq: 3, at: 2000 }, 5, 1000), { seq: 3, from: 1000 - RECENT_MS, at: undefined }, 'C-sym-R-AUX-PROBE-CURSOR-SYMPTOM-1③ 맞지 않는 커서 — 지금보다 뒤 시각이면 최근 구간')
+  const list = Array.from({ length: 80 }, (_, i) => ({ seq: i + 1 }))
+  assert.deepEqual([afterCursor(list, undefined).length, afterCursor(list, 75).map((x) => x.seq)], [RECENT, [76, 77, 78, 79, 80]], 'SDK:IMPL-DIAG-PROBE 커서 없으면 최근 50 · 있으면 그 뒤만')
+  const samples = [{ at: 10, t: 1 }, { at: 20, t: 2 }, { at: 30, t: 2 }]
+  assert.deepEqual([advanced(samples, 20, 2.5), advanced(samples, 25, 2), advanced(samples, undefined, 2), advanced([], 5, 1)], [true, false, false, undefined], 'SDK:IMPL-DIAG-PROBE advancing — 구간 시작 무렵 표본과 견준다 · 표본 없으면 칸 없음')
+})
+
+test('SDK:IMPL-DIAG-PROBE frames_off — 끔 disabled · 엔진에 없음 unsupported · 다른 변환이 먼저 occupied · 모르면 칸 없음', async () => {
+  const { FrameTap } = await import('../src/platform/frametap.js')
+  const port = {} as RTCRtpSender
+  assert.equal(new FrameTap(false).offWhy(port), 'disabled', 'frameTap 끔')
+  assert.equal(new FrameTap(true).offWhy(port), 'unsupported', '통과 변환이 없는 엔진(node)')
+  const g = globalThis as Record<string, unknown>
+  const saved = [g['RTCRtpScriptTransform'], g['Worker'], URL.createObjectURL]
+  g['RTCRtpScriptTransform'] = class { constructor() { /* 가짜 */ } }
+  g['Worker'] = class { onmessage: unknown = null; terminate(): void { /* 가짜 */ } }
+  URL.createObjectURL = () => 'blob:x'
+  try {
+    const tap = new FrameTap(true)
+    const busy = { transform: {} } as unknown as RTCRtpSender
+    tap.attach(busy, 'tx')
+    const fresh = {} as RTCRtpSender
+    assert.equal(tap.offWhy(fresh), null, '아직 걸 자리에 안 온 송수신 — 모르는 것은 짓지 않는다')
+    tap.attach(fresh, 'tx')
+    assert.deepEqual([tap.offWhy(busy), tap.tapped(fresh), tap.offWhy(fresh)], ['occupied', true, null], '다른 변환이 먼저 · 걸렸으면 까닭 없음')
+    tap.close()
+  } finally { g['RTCRtpScriptTransform'] = saved[0]; g['Worker'] = saved[1]; URL.createObjectURL = saved[2] as typeof URL.createObjectURL }
+})
+
+test('SD-FIELD-DEVICES 모아 두기 — 처음 한 번 열거 · 권한 조회 · 장치 바뀜 · 권한 바뀜 때만 다시 묻는다', async () => {
+  let enumerated = 0
+  let queried = 0
+  const devFns: (() => void)[] = []
+  const permFns: (() => void)[] = []
+  navNow = {
+    mediaDevices: { enumerateDevices: async () => { enumerated++; return [devInfo('audioinput', `mic-${enumerated}`)] }, addEventListener: (_: string, f: () => void) => devFns.push(f), removeEventListener: () => undefined },
+    permissions: { query: async () => { queried++; return { state: 'granted', addEventListener: (_: string, f: () => void) => permFns.push(f), removeEventListener: () => undefined } } },
+  }
+  const r = await rig()
+  const probeCount = async (): Promise<[number, number, string | undefined]> => {
+    await tick()
+    const e = enumerated, q = queried
+    const p = await r.core.diag.probe() as { devices?: { label: string }[] }
+    return [enumerated - e, queried - q, p.devices?.[0]?.label]
+  }
+  const first = await probeCount()
+  assert.deepEqual([first[0], first[1] > 0], [1, true], 'SDK:IMPL-DIAG-PROBE devices · permissions — 처음 probe 에 묻는다')
+  assert.deepEqual([...(await probeCount()).slice(0, 2), ...(await probeCount()).slice(0, 2)], [0, 0, 0, 0], 'SDK:IMPL-DIAG-PROBE devices · permissions — 바뀜이 없으면 다시 묻지 않는다(probe 마다 열거 · 조회 0)')
+  for (const f of devFns) f()
+  const afterDev = await probeCount()
+  assert.deepEqual([afterDev[0], afterDev[1], afterDev[2]], [1, 0, `mic-${enumerated}`], '장치 바뀜(devicechange) 뒤 장치만 한 번 다시 · 새 목록')
+  for (const f of permFns) f()
+  const afterPerm = await probeCount()
+  assert.ok(afterPerm[0] === 1 && afterPerm[1] > 0, `권한 바뀜 뒤 권한 · 장치 다시(${afterPerm})`)
+})
+
+test('SD-FIELD-ACTIONS 봇 명령 인자 — 메서드 표의 허용 칸(set_layer spatial)만 값 · 나머지는 키 이름만(값 가림)', async () => {
+  const g = globalThis as Record<string, unknown>
+  const saved = g['fetch']
+  g['fetch'] = async () => ({ status: 200, text: async () => '{}' })
+  try {
+    navWith()
+    const r = await rig()
+    const room = await enter(r, 'echo-1')
+    await room.botCommand('set_layer', { spatial: 1, note: 'secret-ish' })
+    await room.botCommand('other', { spatial: 2, key: 'v' })
+    const a = await r.c.diagnostics.probe() as { actions?: { method: string; args?: Record<string, unknown> }[] }
+    const bot = (a.actions ?? []).filter((x) => x.method === 'room.botCommand').map((x) => x.args)
+    assert.deepEqual(bot, [{ room: 'echo-1', method: 'set_layer', params: { spatial: 1, note: '***' } }, { room: 'echo-1', method: 'other', params: { spatial: '***', key: '***' } }], 'SDK:IMPL-DIAG-PROBE actions — 앱이 준 값을 그대로 남기지 않는다')
+  } finally { g['fetch'] = saved }
+})
+
+test('SDK:IMPL-DIAG-PROBE settings · SDK.settings — 보내는 음성의 적용 설정 이름 그대로 · 바뀌면 전이(바뀐 칸)', async () => {
+  const { sendState } = await import('../src/domain/diag.js')
+  let set: Record<string, unknown> = { deviceId: 'mic-a', echoCancellation: true, noiseSuppression: true, autoGainControl: false, sampleRate: 48000, channelCount: 1, foo: 1 }
+  const track = { label: 'Mic A', readyState: 'live', muted: false, enabled: true, getSettings: () => set }
+  const base = { kind: 'audio', source: 'microphone', duplex: 'full', gateOpen: true, capture: 'live', cold: false, trackId: 't1', sfuId: 'sfu-a', mediaStreamTrack: track, lastWarm: null, media: { floorsOn: () => [] } }
+  assert.deepEqual(sendState(base as never)['settings'], { echoCancellation: true, noiseSuppression: true, autoGainControl: false, sampleRate: 48000, channelCount: 1 }, 'getSettings() 가운데 정한 이름만 · 그대로')
+  const v = sendState({ ...base, kind: 'video', source: 'camera' } as never)
+  assert.equal('settings' in v, false, '영상은 싣지 않는다')
+  navWith()
+  const r = await rig()
+  const row = (r.core.diag as unknown as { sendRow: (t: unknown) => Record<string, unknown> })
+  row.sendRow(base)
+  set = { ...set, echoCancellation: false }
+  row.sendRow(base)
+  const p = await r.c.diagnostics.probe() as { transitions?: { label: string; from: string; to: string }[] }
+  assert.deepEqual(p.transitions?.filter((t) => t.label === 'SDK.settings').map((t) => [t.from, t.to]), [['echoCancellation=true', 'echoCancellation=false']], 'SDK.settings — 앞서 본 값과 다를 때 바뀐 칸만')
+})
+
+test('SDK:IMPL-DIAG-PROBE remote_inbound · playout_stats — getStats remote-inbound-rtp · media-playout 를 그 줄에 이름 그대로 · 없으면 칸 없음', async () => {
+  const { outbound, inbound } = await import('../src/internal/probe.js')
+  const o = outbound([report({ ...OUT }, { id: 'ri', type: 'remote-inbound-rtp', localId: 'o1', roundTripTime: 0.02, fractionLost: 0, packetsLost: 2, jitter: 0.003, junk: 1 })])
+  assert.deepEqual(o[0]?.['remote_inbound'], { roundTripTime: 0.02, fractionLost: 0, packetsLost: 2, jitter: 0.003 }, '보내는 줄과 localId 로 묶음')
+  const i = inbound([report({ ...IN, kind: 'audio', playoutId: 'po' }, { id: 'po', type: 'media-playout', totalPlayoutDelay: 1.5, totalSamplesCount: 4800, synthesizedSamplesDuration: 0.04, synthesizedSamplesEvents: 1 })])
+  assert.deepEqual(i[0]?.['playout_stats'], { totalPlayoutDelay: 1.5, totalSamplesCount: 4800, synthesizedSamplesDuration: 0.04, synthesizedSamplesEvents: 1 }, '받는 줄과 playoutId 로 묶음')
+  assert.equal('remote_inbound' in (outbound([report({ ...OUT })])[0] ?? {}) || 'playout_stats' in (inbound([report({ ...IN })])[0] ?? {}), false, '없는 브라우저면 칸을 뺀다')
+})
+
+test('SDK:IMPL-DIAG-PROBE SDK.playout play — 재생 요청 거절은 DOMException 이름 그대로 · 자동 재생 거절만 재생 허락을 내린다', async () => {
+  const { Playback } = await import('../src/domain/trk/playback.js')
+  const log = { warn: () => undefined, info: () => undefined, debug: () => undefined, error: () => undefined, trace: () => undefined }
+  const pb = new Playback(log as never)
+  const got: string[] = []
+  const el = (name: string) => ({ play: () => Promise.reject(Object.assign(new Error(name), { name })) }) as unknown as HTMLAudioElement
+  const a = el('AbortError')
+  const b = el('NotAllowedError')
+  pb.add(a, (n) => got.push(`a:${n}`))
+  pb.add(b, (n) => got.push(`b:${n}`))
+  pb.play(a); await tick()
+  assert.deepEqual([got, pb.allowed], [['a:AbortError'], true], 'NotAllowedError 밖 사유도 남는다 · 허락은 그대로')
+  pb.play(b); await tick()
+  assert.deepEqual([got, pb.allowed], [['a:AbortError', 'b:NotAllowedError'], false], '자동 재생 거절 — 허락을 내린다')
+})
+
+test('SDK:IMPL-DIAG-PROBE SDK.pc — 상태기를 바꾸지 않는 연결 원시 상태 바뀜을 그대로', async () => {
+  const { PeerLink } = await import('../src/internal/link/transport.js')
+  const g = globalThis as Record<string, unknown>
+  const saved = g['RTCPeerConnection']
+  class FakePc extends EventTarget {
+    iceConnectionState = 'new'; connectionState = 'new'; signalingState = 'stable'; iceGatheringState = 'new'
+    oniceconnectionstatechange: (() => void) | null = null; ontrack: unknown = null; sctp = null
+    createDataChannel(): unknown { return { binaryType: '', onopen: null, onclose: null, onmessage: null } }
+    getTransceivers(): unknown[] { return [] }
+    close(): void { /* 가짜 */ }
+  }
+  g['RTCPeerConnection'] = FakePc
+  try {
+    const log = { warn: () => undefined, info: () => undefined, debug: () => undefined, error: () => undefined, trace: () => undefined }
+    const p = new PeerLink('1pc', null, 'minptime=10;useinbandfec=1', log as never)
+    const got: string[] = []
+    p.onRaw = (pc, prop, from, to) => got.push(`${pc}:${prop}:${from}→${to}`)
+    const pc = (p as unknown as { pub: FakePc }).pub
+    pc.connectionState = 'connecting'; pc.dispatchEvent(new Event('connectionstatechange'))
+    pc.signalingState = 'have-local-offer'; pc.iceGatheringState = 'gathering'; pc.dispatchEvent(new Event('signalingstatechange'))
+    pc.dispatchEvent(new Event('icegatheringstatechange'))
+    pc.iceConnectionState = 'checking'; pc.oniceconnectionstatechange?.()
+    assert.deepEqual(got, ['pub:connectionState:new→connecting', 'pub:signalingState:stable→have-local-offer', 'pub:iceGatheringState:new→gathering', 'pub:iceConnectionState:new→checking'], '바뀐 값만 한 번씩 · 사건 이름이 아니라 값으로')
+  } finally { g['RTCPeerConnection'] = saved }
+})
+
+test('SD-FIELD-LAST-SEQ 조립 중 든 사건 — 실린 사건 seq ≤ last_seq · 다음 커서가 같은 사건을 다시 싣지 않는다(3층 BOT-DIAG-01 실측 20261202)', async () => {
+  navWith()
+  let r: Rig | null = null
+  r = await joined(async () => { r!.core.record('LINK', 'sfu-a/pub', 'new', 'checking', 'SDK.pc', 'iceConnectionState'); await tick(); return [report(OUT, IN, ...PAIR)] })
+  const a = await r.core.diag.probe() as { last_seq: number; clock: { start: number }; transitions?: { seq: number }[] }
+  assert.ok((a.transitions ?? []).every((t) => t.seq <= a.last_seq), `SD-FIELD-LAST-SEQ③ 실린 사건은 last_seq 안(${(a.transitions ?? []).map((t) => t.seq)} ≤ ${a.last_seq})`)
+  const b = await r.core.diag.probe({ seq: a.last_seq, at: a.clock.start }) as { transitions?: { seq: number }[] }
+  const again = (b.transitions ?? []).filter((t) => (a.transitions ?? []).some((x) => x.seq === t.seq))
+  assert.deepEqual(again, [], 'SD-FIELD-LAST-SEQ③ 커서 뒤 물음에 앞 결과의 사건이 다시 실리지 않는다')
 })

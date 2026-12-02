@@ -282,6 +282,18 @@ test('SD-EVENT-MEDIA-DEVICES-CHANGE — 장치 핫플러그는 media.devices 의
   ], 'SD-EVENT-MEDIA-DEVICES-CHANGE — change{added,removed,list} 1 씩(늘어난 것 · 줄어든 것 · 전량) · SD-API-MEDIA-DEVICES-ON-CHANGE')
 })
 
+test('SDK:IMPL-DIAG-PROBE SDK.track — 보내는 장치 트랙의 mute · unmute · ended 를 그 순간 전이로(OS · 통화 모드가 강제로 끊은 순간)', async () => {
+  const x = await pubUp()
+  const t = await mic(x)
+  const f = t.mediaStreamTrack as unknown as FT
+  f.fire('mute'); f.fire('unmute'); f.fire('mute')
+  const tr = x.r.trace.filter((e) => e.label === 'SDK.track').map((e) => `${e.from}→${e.to}(${e.cause})`)
+  assert.deepEqual(tr, ['live→muted(mute)', 'muted→live(unmute)', 'live→muted(mute)'], 'SDK:IMPL-DIAG-PROBE SDK.track — 사건마다 하나 · 앞 상태에서')
+  nav.devices = nav.devices.filter((d) => d.kind !== 'audioinput')
+  f.fire('ended'); await tick(5)
+  assert.equal(x.r.trace.filter((e) => e.label === 'SDK.track').at(-1)?.to, 'ended', 'ended 도 전이로(장치 상실 처리와 함께)')
+})
+
 test('SD-EVENT-LOCAL-TRACK-ENDED — 장치 상실 · 대체 없음이면 ended{device_lost}(발행을 푼다 · idle) · 반이중이면 ptt.state.phase off', async () => {
   const x = await pubUp()
   const t = await mic(x)

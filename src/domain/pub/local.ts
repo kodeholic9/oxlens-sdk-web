@@ -203,7 +203,15 @@ export class LocalCore {
   }
 
   private watchTrack(t: MediaStreamTrack): void {
-    t.addEventListener('ended', () => { if (t === this.track && this.owner === 'sdk' && !this.ended && this.capture === 'live') void this.media.deviceLost(this) })
+    // 장치 트랙의 mute · unmute · ended 를 그 순간 전이 기록으로(진단 — SDK:IMPL-DIAG-PROBE SDK.track · OS · 통화 모드가 강제로 끊은 순간)
+    let st = t.muted ? 'muted' : 'live'
+    const note = (to: string, cause: string): void => { if (t === this.track && !this.ended) this.media.book.record('PUB', this.key, st, to, 'SDK.track', cause); st = to }
+    t.addEventListener('mute', () => note('muted', 'mute'))
+    t.addEventListener('unmute', () => note('live', 'unmute'))
+    t.addEventListener('ended', () => {
+      note('ended', 'ended')
+      if (t === this.track && this.owner === 'sdk' && !this.ended && this.capture === 'live') void this.media.deviceLost(this)
+    })
   }
 
   // ── 입구 표 — 위 결합 ENTRY 를 지나 한 걸음 ─────────────────────────────

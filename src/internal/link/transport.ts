@@ -70,6 +70,11 @@ export function worstIce(states: readonly RTCIceConnectionState[]): RTCIceConnec
  * 미디어 서버 하나에 대한 이 세션의 전송 묶음(SDK:IMPL-MOD-TABLE PeerLink) — 2pc 는 발행 PC(클라 answer · DC) + 구독 PC(클라 offer),
  * 1pc 는 하나에 둘 다 · 트랜시버 풀 · 협상 큐 · 그 서버 자격. ★negotiationneeded 를 듣지 않는다 — 협상은 큐가 시작한다.
  */
+/** 상태기를 바꾸지 않는 연결 원시 상태(SDK:IMPL-DIAG-PROBE SDK.pc) */
+type RawProp = 'iceConnectionState' | 'connectionState' | 'signalingState' | 'iceGatheringState'
+const RAW_PROPS: readonly RawProp[] = ['iceConnectionState', 'connectionState', 'signalingState', 'iceGatheringState']
+const RAW_EVENTS = ['connectionstatechange', 'signalingstatechange', 'icegatheringstatechange'] as const
+
 export class PeerLink {
   readonly facts = new Queue<LinkFact>()
   readonly slots: SendSlot[] = []
@@ -90,6 +95,8 @@ export class PeerLink {
   private rowsSet = false
   private lastIce: RTCIceConnectionState = 'new'
   private closed = false
+  /** 연결 원시 상태 바뀜(상태기를 바꾸지 않는 값 그대로 — SDK:IMPL-DIAG-PROBE SDK.pc) — 연결의 주인이 전이 기록으로 받는다 */
+  onRaw: ((pc: 'pub' | 'sub', prop: RawProp, from: string, to: string) => void) | null = null
 
   constructor(readonly mode: PcMode, public sc: ServerConfig | null, private readonly opusDefault: string, private readonly log: Logger, private readonly tap: FrameTap | null = null) {
     this.pub = createPeerConnection()
@@ -106,7 +113,19 @@ export class PeerLink {
   get pcs(): RTCPeerConnection[] { return this.sub ? [this.pub, this.sub] : [this.pub] }
 
   private watch(pc: RTCPeerConnection): void {
-    pc.oniceconnectionstatechange = () => this.iceChanged()
+    const which: 'pub' | 'sub' = pc === this.pub ? 'pub' : 'sub'
+    const seen = new Map<RawProp, string>(RAW_PROPS.map((k) => [k, String(pc[k] ?? '')]))
+    const raw = (): void => {
+      for (const k of RAW_PROPS) {
+        const now = String(pc[k] ?? '')
+        const was = seen.get(k) ?? ''
+        if (now === was) continue
+        seen.set(k, now)
+        this.onRaw?.(which, k, was, now)
+      }
+    }
+    if (typeof pc.addEventListener === 'function') for (const ev of RAW_EVENTS) pc.addEventListener(ev, raw)
+    pc.oniceconnectionstatechange = () => { raw(); this.iceChanged() }
     pc.ontrack = (ev) => {
       this.tap?.attach(ev.receiver, 'rx')
       const mid = ev.transceiver.mid

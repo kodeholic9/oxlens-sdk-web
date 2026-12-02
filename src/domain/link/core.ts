@@ -74,6 +74,7 @@ export class LinkCore {
 
   private constructor(readonly core: Core, public sc: ServerConfig | null, peer: PeerLink | null) {
     this.peer = peer
+    if (peer) this.bindRaw(peer)
     const w = core.cfg.wakeDetectMs
     this.grace = new Timer(w)
     this.applyTimer = new Timer(w)
@@ -85,6 +86,11 @@ export class LinkCore {
   }
 
   get server(): string { return this.sc?.sfu_id ?? '' }
+
+  /** 연결 원시 상태 바뀜을 전이 기록으로(SDK:IMPL-DIAG-PROBE SDK.pc — 상태기 전이와 따로) · 갈아 낀 연결의 것은 받지 않는다 */
+  private bindRaw(peer: PeerLink): void {
+    peer.onRaw = (pc, prop, from, to) => { if (this.peer === peer) this.core.record('LINK', `${this.server}/${pc}`, from, to, 'SDK.pc', prop) }
+  }
   get everUp(): boolean { return this.st.everUp }
 
   /** 1pc 입장마다 새 연결 — 응답의 sfu_id 를 모르는 동안의 연결이다(연:RULE-ROOM-JOIN-NUMBER-TAGS) */
@@ -114,6 +120,7 @@ export class LinkCore {
     if (have) {
       have.peer?.close()
       have.peer = peer
+      have.bindRaw(peer)
       have.sc = sc
       if (stale) have.replaced = have.gen(sc.ice.publish_ufrag)
       have.adoptPeer()

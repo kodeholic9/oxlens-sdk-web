@@ -49,6 +49,8 @@ export class FrameTap {
   private worker: Worker | null = null
   private readonly taps: Tap[] = []
   private readonly byPort = new Map<Port, Tap>()
+  /** 걸지 못한 까닭 — 다른 변환이 먼저 걸림 · 걸다 던짐(SDK:IMPL-DIAG-PROBE frames_off) */
+  private readonly notTapped = new WeakMap<Port, 'occupied' | 'unsupported'>()
 
   constructor(readonly on: boolean) {}
 
@@ -74,9 +76,9 @@ export class FrameTap {
     const w = this.ensureWorker()
     if (!w) return
     const holder = x as Port & { transform?: unknown }
-    if (holder.transform) return
+    if (holder.transform) { this.notTapped.set(x, 'occupied'); return }
     const tap: Tap = { id: this.taps.length, dir, x, frames: [] }
-    try { holder.transform = new RTCRtpScriptTransform(w, { id: tap.id }) } catch { return }
+    try { holder.transform = new RTCRtpScriptTransform(w, { id: tap.id }) } catch { this.notTapped.set(x, 'unsupported'); return }
     this.taps.push(tap)
     this.byPort.set(x, tap)
   }
@@ -92,6 +94,14 @@ export class FrameTap {
 
   /** 걸렸나 */
   tapped(x: Port | null | undefined): boolean { return !!x && this.byPort.has(x) }
+
+  /** 안 걸린 까닭 — 끔 · 엔진에 없음 · 다른 변환이 먼저 · 걸다 던짐 · 아직 걸 자리에 안 옴이면 null(모르는 것은 짓지 않는다) */
+  offWhy(x: Port | null | undefined): 'disabled' | 'unsupported' | 'occupied' | null {
+    if (x && this.byPort.has(x)) return null
+    if (!this.on) return 'disabled'
+    if (!canTap()) return 'unsupported'
+    return x ? this.notTapped.get(x) ?? null : null
+  }
 
   /** 그 송수신의 프레임 — at 이 [from, to] */
   framesOf(x: Port | null | undefined, from: number, to: number): FrameRec[] {

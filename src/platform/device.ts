@@ -75,11 +75,11 @@ export async function hardwareInfo(): Promise<Obj | null> {
 /** 문서 사건 하나 */
 export interface PageEvent { readonly seq: number; readonly at: number; readonly type: string; readonly detail?: Obj }
 
-/** 문서 사건 — visibility · pagehide/pageshow · freeze/resume · error · unhandledrejection(지난 probe 뒤 · 상한 200) */
+/** 문서 사건 — visibility · pagehide/pageshow · freeze/resume · error · unhandledrejection — 받은 사건을 넘긴다(차례 · 보관은 진단이 — 사건 차례 하나) */
 export class PageWatch {
-  private seq = 0
-  private list: PageEvent[] = []
   private readonly offs: (() => void)[] = []
+
+  constructor(private readonly sink: (type: string, detail?: Obj) => void) {}
 
   start(): void {
     if (this.offs.length || typeof window === 'undefined' || typeof document === 'undefined') return
@@ -87,31 +87,18 @@ export class PageWatch {
       target.addEventListener(type, fn)
       this.offs.push(() => target.removeEventListener(type, fn))
     }
-    on(document, 'freeze', () => this.push('freeze'))
-    on(document, 'resume', () => this.push('resume'))
-    on(window, 'pageshow', (e) => this.push('pageshow', { persisted: (e as PageTransitionEvent).persisted }))
+    on(document, 'freeze', () => this.sink('freeze'))
+    on(document, 'resume', () => this.sink('resume'))
+    on(window, 'pageshow', (e) => this.sink('pageshow', { persisted: (e as PageTransitionEvent).persisted }))
     on(window, 'error', (e) => {
       const x = e as ErrorEvent
-      this.push('error', { message: String(x.message ?? '').slice(0, 200), source: String(x.filename ?? '').slice(-120), line: x.lineno ?? null })
+      this.sink('error', { message: String(x.message ?? '').slice(0, 200), source: String(x.filename ?? '').slice(-120), line: x.lineno ?? null })
     })
-    on(window, 'unhandledrejection', (e) => this.push('unhandledrejection', { reason: String((e as PromiseRejectionEvent).reason ?? '').slice(0, 200) }))
+    on(window, 'unhandledrejection', (e) => this.sink('unhandledrejection', { reason: String((e as PromiseRejectionEvent).reason ?? '').slice(0, 200) }))
   }
 
   /** 다른 리스너가 넘긴 사건(visibilitychange · pagehide — 세션 리스너 하나를 함께 쓴다) */
-  note(type: string, detail?: Obj): void { this.push(type, detail) }
-
-  private push(type: string, detail?: Obj): void {
-    this.seq += 1
-    this.list.push(detail ? { seq: this.seq, at: Date.now(), type, detail } : { seq: this.seq, at: Date.now(), type })
-    if (this.list.length > 200) this.list.shift()
-  }
-
-  /** 지난 probe 뒤 것 — 꺼내면 비운다 */
-  take(): PageEvent[] {
-    const out = this.list
-    this.list = []
-    return out
-  }
+  note(type: string, detail?: Obj): void { this.sink(type, detail) }
 
   stop(): void {
     for (const f of this.offs.splice(0)) f()

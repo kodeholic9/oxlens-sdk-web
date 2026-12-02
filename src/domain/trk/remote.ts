@@ -45,6 +45,8 @@ export function adaptWhy(o: { elements: number; docHidden: boolean; anyVisible: 
 
 /** adaptiveStream — 보이는 트랙 200 · 안 보이는 트랙 1(SDK:IMPL-TRK-RECEIVE) */
 const PRIO_VISIBLE = 200
+/** 재생 요소의 멈칫 사건 — 그대로 전이로(SDK:IMPL-DIAG-PROBE SDK.playout) · pause · playing · error 는 따로 */
+const PLAYOUT_EVENTS = ['waiting', 'stalled', 'suspend', 'emptied'] as const
 const PRIO_HIDDEN = 1
 /** 타일 크기 → 공간 단 — 엘리먼트(짧은 변 쪽 물리 픽셀 × 허용)를 덮는 가장 작은 단 · 문턱을 넘으면 최고 단(정책:sdk.adaptiveStream — 선례 LiveKit GetQualityForDimension) */
 export function tileLayer(phys: number, top: number): number {
@@ -237,14 +239,18 @@ export class RemoteCore {
       el.autoplay = true
       el.setAttribute('data-oxlens-room', this.room.id)
       el.setAttribute('data-oxlens-track', this.id)
-      // 재생 요소의 멈춤 · 재생을 누가 했든 그 순간을 전이 기록으로(진단 — SDK:IMPL-DIAG-PROBE · 재생 단계 고장의 시각)
+      // 재생 요소의 사건을 누가 했든 그 순간을 전이 기록으로(진단 — SDK:IMPL-DIAG-PROBE · 재생 단계 고장의 시각) · 재생 요청 거절은 사유 이름 그대로
       const key = `${this.room.id}/${this.id}`
+      let st = 'new'
+      const to = (next: string, cause: string): void => { if (this.ended) return; this.room.record('TRK', key, st, next, 'SDK.playout', cause); st = next }
       if (typeof el.addEventListener === 'function') {
-        el.addEventListener('pause', () => { if (!this.ended) this.room.record('TRK', key, 'playing', 'paused', 'SDK.playout', 'element') })
-        el.addEventListener('playing', () => { if (!this.ended) this.room.record('TRK', key, 'paused', 'playing', 'SDK.playout', 'element') })
+        el.addEventListener('pause', () => to('paused', 'element'))
+        el.addEventListener('playing', () => to('playing', 'element'))
+        for (const ev of PLAYOUT_EVENTS) el.addEventListener(ev, () => to(ev, 'element'))
+        el.addEventListener('error', () => to(`error:${el.error?.code ?? 0}`, 'element'))
       }
       this.audioEl = el
-      playback.add(el)
+      playback.add(el, (name) => to(`rejected:${name}`, 'play'))
     }
     const el = this.audioEl
     const cur = el.srcObject as MediaStream | null

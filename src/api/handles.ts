@@ -38,6 +38,15 @@ function pttOut(s: CorePttState): PttState {
 }
 
 /** 방 핸들 — room_id 로만 식별 · 닫히면 client.rooms 에서 빠진다 · 다시 join 하면 새 핸들 */
+/** 봇 명령 인자 가운데 동작 이력에 값을 남길 칸 — 메서드 표(연:RULE-ROOM-BOT-METHODS)의 허용 칸만(SDK:IMPL-DIAG-PROBE actions) */
+const BOT_ARG_KEEP: Readonly<Record<string, readonly string[]>> = { set_layer: ['spatial'] }
+
+/** 동작 이력용 봇 명령 인자 — 허용 칸은 값 그대로 · 나머지는 키 이름만(값 가림) · 앱이 준 값을 그대로 남기지 않는다 */
+function botArgs(method: string, params: Record<string, unknown>): Record<string, unknown> {
+  const keep = BOT_ARG_KEEP[method] ?? []
+  return Object.fromEntries(Object.keys(params).map((k) => [k, keep.includes(k) ? params[k] : '***']))
+}
+
 export class Room {
   readonly ptt: Ptt
   readonly audio: RoomAudio
@@ -63,7 +72,7 @@ export class Room {
   /** 봇 방의 봇에게 메서드 하나 — 뜻은 그 방 봇 종류의 메서드 표가 정한다(SDK 는 모른다) · 판정은 서버 · 응답의 result 로 resolve(SDK:IMPL-ROOM-API · 연:ROOM.http.BOT_COMMAND) */
   async botCommand(method: string, params?: Record<string, unknown>): Promise<unknown> {
     const body = params === undefined ? { method } : { method, params }
-    const res = (await logged(this.core.core?.book, 'room.botCommand', { room: this.core.id, method, ...(params ? { params } : {}) }, () => this.core.core.http('POST', `/rooms/${encodeURIComponent(this.core.id)}/bot`, body))) as BotCommandRes | null
+    const res = (await logged(this.core.core?.book, 'room.botCommand', { room: this.core.id, method, ...(params ? { params: botArgs(method, params) } : {}) }, () => this.core.core.http('POST', `/rooms/${encodeURIComponent(this.core.id)}/bot`, body))) as BotCommandRes | null
     return res?.result
   }
 

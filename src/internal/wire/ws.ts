@@ -170,9 +170,17 @@ export interface Affiliation {
   readonly pub_room: string | null
 }
 
+/** AUX.type.ProbeParams — `type:"probe"` 의 `params` (§[AUX.op.TASK]) */
+export interface ProbeParams {
+  readonly since_seq?: number
+  readonly since_at?: number
+}
+
 /** AUX.type.ProbeResult — `type:"probe"` 의 `result` (§[AUX.op.TASK]) */
 export interface ProbeResult {
   readonly error?: string
+  readonly last_seq?: number
+  readonly clock?: { readonly start: number; readonly end: number }
   readonly pub_tracks?: unknown[]
   readonly sub_tracks?: unknown[]
   readonly env?: unknown
@@ -462,6 +470,12 @@ export interface BotProbeParams {
   readonly user_id: string
 }
 
+/** ROOM.http.BOT_PROBE.query — GET /rooms/{room_id}/probe/{user_id} 봇 방 진단 */
+export interface BotProbeQuery {
+  readonly since_seq?: number
+  readonly since_at?: number
+}
+
 /** ROOM.http.BOT_PROBE.res — GET /rooms/{room_id}/probe/{user_id} 봇 방 진단 */
 export interface BotProbeRes {
   readonly user_id: string
@@ -504,7 +518,7 @@ export interface AffiliationRes {
 
 /** AUX.op.TASK.req — 0x0601 시켜서 하고 보고한다 */
 export type TaskReq =
-  | { readonly phase: "request"; readonly req_id: number; readonly type: "probe"; readonly params: unknown }
+  | { readonly phase: "request"; readonly req_id: number; readonly type: "probe"; readonly params: ProbeParams }
   | { readonly phase: "report"; readonly req_id: number; readonly type: "probe"; readonly result: ProbeResult }
 
 /** AUX.op.TASK.res — 0x0601 시켜서 하고 보고한다 */
