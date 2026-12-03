@@ -150,7 +150,7 @@ export class Ptt {
     return localOf(t)
   }
 
-  /** cold 를 미룬다(정책:sdk.micColdAfterMs) */
+  /** cold 를 미룬다(정책:sdk.micColdAfterMs) — 0 = createClient 의 micColdAfterMs · Infinity = 내리지 않는다 */
   keepWarm(ms = 0): void { loggedSync(this.room.core?.book, 'ptt.keepWarm', { room: this.room.id, ms }, () => this.room.core.media.halfMic(this.room.sfuId)?.keepWarm(ms)) }
 
   on(name: 'state' | 'granted' | 'denied' | 'revoked' | 'queued' | 'released', fn: Fn<[PttState]>): Off

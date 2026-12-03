@@ -592,6 +592,12 @@ test('SD-API-CREATE-CLIENT — 안 준 칸은 정책서 §4-1 기본값(연결 �
   assert.deepEqual([DEFAULTS.pttTailMs, s.pttTailMs, settle({ base: 'b', token: 't', pttTailMs: 0 }).pttTailMs, settle({ base: 'b', token: 't', pttTailMs: 120 }).pttTailMs], [300, 300, 0, 120], 'PL-SDK-PTT-TAIL-MS — 기본 300 · 준 값이 이긴다 · 0 = 곧바로 놓는다')
 })
 
+test('PL-SDK-MIC-COLD-AFTER-MS createClient — 기본 30,000 · null 은 기본값 · 준 값이 이긴다 · 0 은 0 · 음수는 0 · NaN 은 기본값 · Infinity 는 그대로(내리지 않는다)', () => {
+  const v = (m: number | null | undefined): number => settle(m === undefined ? { base: 'b', token: 't' } : { base: 'b', token: 't', micColdAfterMs: m }).micColdAfterMs
+  assert.deepEqual([v(undefined), v(null), v(12000), v(0), v(-5), v(Number.NaN), v(Infinity)], [30000, 30000, 12000, 0, 0, 30000, Infinity], 'PL-SDK-MIC-COLD-AFTER-MS — createClient({ micColdAfterMs }) 정규화')
+  assert.equal(createClient({ base: 'https://hub.example', token: 't', micColdAfterMs: 5000 }).core.cfg.micColdAfterMs, 5000, 'PL-SDK-MIC-COLD-AFTER-MS — createClient 가 설정에 싣는다')
+})
+
 /** 끝날 때까지 — 새 소켓마다 open(답 있음/없음) · 망 실패(open 전 close) · 시계를 민다 */
 async function exhaust(r: Rig, p: Promise<unknown>, each: (ws: FakeWS) => void): Promise<void> {
   let settled = false

@@ -60,6 +60,8 @@ export interface ClientOptions {
   readonly adaptiveStreamSettleMs?: number | null
   /** 손 뗀 뒤 말끝을 보내는 길이(ms · 0 = 곧바로 놓는다 — SDK:RULE-FLR-TALK-TAIL) */
   readonly pttTailMs?: number | null
+  /** 반이중 마이크가 송출 게이트가 닫힌 뒤 무발화로 cold(트랙 정지 · 장치 반납)에 내려가기까지(ms · 0 = 곧바로 · Infinity = 내리지 않는다 — SDK:RULE-FLR-MIC-POWER) */
+  readonly micColdAfterMs?: number | null
 }
 
 export interface Settings {
@@ -97,6 +99,12 @@ function pick<T>(v: T | null | undefined, d: T): T {
   return v === undefined || v === null ? d : v
 }
 
+/** cold 시계 값 — 음수는 0 · NaN 은 기본값 · Infinity 는 그대로(내리지 않는다 · 정책:sdk.micColdAfterMs) */
+function coldAfter(v: number | null | undefined): number {
+  const n = pick(v, DEFAULTS.micColdAfterMs)
+  return Number.isNaN(n) ? DEFAULTS.micColdAfterMs : Math.max(0, n)
+}
+
 /** 내장 기본값 위에 주입값을 덮는다 — 묶음은 묶음마다 병합(정책:sdk 4-1) */
 export function settle(o: ClientOptions): Settings {
   return {
@@ -124,7 +132,7 @@ export function settle(o: ClientOptions): Settings {
     cameraCapture: { ...DEFAULTS.cameraCapture, ...(o.captureDefaults?.camera ?? {}) },
     silenceWindowMs: pick(o.silenceWindowMs, DEFAULTS.silenceWindowMs),
     adaptiveStreamSettleMs: pick(o.adaptiveStreamSettleMs, DEFAULTS.adaptiveStreamSettleMs),
-    micColdAfterMs: DEFAULTS.micColdAfterMs,
+    micColdAfterMs: coldAfter(o.micColdAfterMs),
     pttTailMs: Math.max(0, pick(o.pttTailMs, DEFAULTS.pttTailMs)),
     playoutDelayMs: DEFAULTS.playoutDelayMs,
     quality: DEFAULTS.quality,

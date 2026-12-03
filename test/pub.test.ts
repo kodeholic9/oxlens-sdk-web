@@ -2,7 +2,7 @@
 // SDK:IMPL-PUB-API · SDK:RULE-PUB-DUPLEX-SWITCH · SDK:IMPL-SRC-BLOCKS · SDK:RULE-SRC-DEVICES — 발행(PUB) 영역 1층. 위가 지은 발행 클라 상태기 둘레의 손 결합(입구 표 · 효과 표 · 이음매 · 소유권 · 손잡이)을 잰다.
 // ★입구는 위 결합(pub_binding)의 ENTRY 를 지나는지 · 효과는 결합 plan() 이 낸 대로 SDK 가 하는지를 PUB 단위(SD-ENTRY-PUB-* · SD-EFFECT-PUB-* · SD-API-* · SD-OWNER-*)마다 · SRC 손잡이(SD-KNOB-*)는 발행이 쥔 것만 잰다.
 // 브라우저 없이 — 가짜 WebSocket(test/_ws) · 진짜 클라이언트 · 진짜 연결 상태기(LinkCore) 위에 가짜 발행 PeerLink(이 파일) · 가짜 navigator.mediaDevices(이 파일 — platform/env 가 부르는 전역).
-import { test } from 'node:test'
+import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -879,6 +879,116 @@ test('SDK:RULE-FLR-MIC-POWER 줄 서기 — 누름 응답 · 줄 서기 동안�
   assert.equal(h.cold, false, '거절 직후 — 창을 그때부터 다시 센다')
   await tick(40)
   assert.equal(h.cold, true, '거절 뒤 창이 지나면 반납')
+})
+
+// ══ 앱이 고르는 cold 시계(createClient micColdAfterMs · 정책:sdk.micColdAfterMs) ══════════════════════════
+
+/** 무발화 시계를 가짜 시계로 다시 건다 — 진짜 시계로 걸린 것은 먼저 진짜로 거둔다(가짜 clearTimeout 은 진짜 핸들을 못 거둔다) */
+function idleOnMock(h: LocalCore): void {
+  ;(h as unknown as { coldTimer: { stop(): void } }).coldTimer.stop()
+  mock.timers.enable({ apis: ['setTimeout'] })
+  h.floorIdle()
+}
+const coldArmed = (h: LocalCore): boolean => (h as unknown as { coldTimer: { armed: boolean } }).coldTimer.armed
+
+test('PL-SDK-MIC-COLD-AFTER-MS① — 안 주면 30,000: 29,999ms 에 cold 0 · 30,000ms 에 cold(트랙 정지 · sender 비움 · registered 유지)', async () => {
+  const x = await pubUp()
+  const h = await halfMic(x)
+  const dev0 = nav.gum[0]!.track
+  const s = x.peer.slots[0]!.transceiver.sender
+  assert.equal(x.r.core.media.coldAfter, 30000, '판정 불가 — 기본값')
+  try {
+    idleOnMock(h)
+    mock.timers.tick(29_999)
+    assert.deepEqual([h.cold, dev0.stops], [false, 0], 'PL-SDK-MIC-COLD-AFTER-MS① — 30,000 전 cold 0')
+    mock.timers.tick(1)
+    assert.deepEqual([h.cold, dev0.stops, s.track, h.state], [true, 1, null, 'registered'], 'PL-SDK-MIC-COLD-AFTER-MS① — 30,000 에 cold')
+  } finally { mock.timers.reset() }
+})
+
+test('PL-SDK-MIC-COLD-AFTER-MS② — createClient({ micColdAfterMs: 15 }): 무발화 그 값에 cold', async () => {
+  const x = await pubUp({ micColdAfterMs: 15 })
+  const h = await halfMic(x)
+  const dev0 = nav.gum[0]!.track
+  assert.equal(x.r.core.media.coldAfter, 15, 'PL-SDK-MIC-COLD-AFTER-MS② — 준 값이 발행 쪽 시계 값')
+  try {
+    idleOnMock(h)
+    mock.timers.tick(14)
+    assert.equal(h.cold, false, 'PL-SDK-MIC-COLD-AFTER-MS② — 15 전 cold 0')
+    mock.timers.tick(1)
+    assert.deepEqual([h.cold, dev0.stops], [true, 1], 'PL-SDK-MIC-COLD-AFTER-MS② — 15 에 cold')
+  } finally { mock.timers.reset() }
+})
+
+test('PL-SDK-MIC-COLD-AFTER-MS②-keepWarm — keepWarm(0) 은 클라이언트 값(createClient micColdAfterMs) · 정책 상수 30,000 이 아니다', async () => {
+  const x = await pubUp({ micColdAfterMs: 15 })
+  const h = await halfMic(x)
+  const dev0 = nav.gum[0]!.track
+  try {
+    ;(h as unknown as { coldTimer: { stop(): void } }).coldTimer.stop()
+    mock.timers.enable({ apis: ['setTimeout'] })
+    x.room.ptt.keepWarm(0)
+    mock.timers.tick(14)
+    assert.equal(h.cold, false, 'PL-SDK-MIC-COLD-AFTER-MS②-keepWarm — 15 전 cold 0')
+    mock.timers.tick(1)
+    assert.deepEqual([h.cold, dev0.stops], [true, 1], 'PL-SDK-MIC-COLD-AFTER-MS②-keepWarm — keepWarm(0) = 15 에 cold')
+  } finally { mock.timers.reset() }
+})
+
+test('PL-SDK-MIC-COLD-AFTER-MS③ — 0 = 송출 게이트가 닫히면 곧바로 cold · 다음 허가에 데워 말한다', async () => {
+  const x = await pubUp({ micColdAfterMs: 0, pttTailMs: 0 })
+  const h = await halfMic(x)
+  await tick(5)
+  assert.deepEqual([h.cold, nav.gum[0]!.track.stops], [true, 1], 'PL-SDK-MIC-COLD-AFTER-MS③ — 발행 뒤 게이트가 닫혀 있으면 곧바로 cold')
+  grant(x); await tick(5)
+  const s = x.peer.slots[0]!.transceiver.sender
+  const dev1 = nav.gum.at(-1)!.track
+  assert.deepEqual([h.cold, s.track], [false, dev1], 'PL-SDK-MIC-COLD-AFTER-MS③ — 허가에 데워 게이트를 연다')
+  await ungrant(x)
+  const f = x.room.core.floor
+  f.st = { ...f.st, cs: 'NOPERM' }   // 놓기 응답이 왔다
+  await tick(5)
+  assert.deepEqual([h.cold, dev1.stops, s.track], [true, 1, null], 'PL-SDK-MIC-COLD-AFTER-MS③ — 놓아 게이트가 닫히면 곧바로 cold(트랙 정지 · sender 비움)')
+})
+
+test('PL-SDK-MIC-COLD-AFTER-MS④ — Infinity = 내리지 않는다: 시계를 걸지 않는다(setTimeout 은 상한을 넘으면 곧바로 쏜다) · 트랙은 산 채 hot_standby · sender 는 비어 있다(RTP 0)', async () => {
+  const x = await pubUp({ micColdAfterMs: Infinity, pttTailMs: 0 })
+  const h = await halfMic(x)
+  const dev0 = nav.gum[0]!.track
+  const s = x.peer.slots[0]!.transceiver.sender
+  await tick(20)
+  assert.deepEqual([coldArmed(h), h.cold, dev0.stops, s.track], [false, false, 0, null], 'PL-SDK-MIC-COLD-AFTER-MS④ — 발행 뒤 시계 0 · cold 0 · 트랙 산 채 · sender 비움')
+  grant(x); await tick(5)
+  await ungrant(x)
+  const f = x.room.core.floor
+  f.st = { ...f.st, cs: 'NOPERM' }
+  await tick(5)
+  assert.deepEqual([coldArmed(h), h.cold, dev0.stops, s.track], [false, false, 0, null], 'PL-SDK-MIC-COLD-AFTER-MS④ — 말하고 놓아도 시계 0 · cold 0 · 게이트 닫힘(sender 비움)')
+  try {
+    idleOnMock(h)
+    mock.timers.tick(2 ** 31)
+    mock.timers.tick(10 * 24 * 3600 * 1000)
+    assert.deepEqual([coldArmed(h), h.cold, dev0.stops], [false, false, 0], 'PL-SDK-MIC-COLD-AFTER-MS④ — 시계를 멀리 밀어도 cold 0')
+  } finally { mock.timers.reset() }
+})
+
+test('PL-SDK-MIC-COLD-AFTER-MS⑤ — keepWarm(Infinity) · setTimeout 상한을 넘는 값은 시계를 거둔다(cold 0) · 대조군 keepWarm(5) 는 5 에 cold', async () => {
+  const x = await pubUp()
+  x.r.core.media.coldAfter = 10
+  const h = await halfMic(x)
+  const dev0 = nav.gum[0]!.track
+  assert.equal(coldArmed(h), true, '판정 불가 — 발행 뒤 무발화 시계가 걸렸다')
+  x.room.ptt.keepWarm(Infinity)
+  assert.equal(coldArmed(h), false, 'PL-SDK-MIC-COLD-AFTER-MS⑤ — keepWarm(Infinity) 는 시계를 거둔다')
+  await tick(40)
+  assert.deepEqual([h.cold, dev0.stops], [false, 0], 'PL-SDK-MIC-COLD-AFTER-MS⑤ — 무발화 창(10)의 네 배가 지나도 cold 0')
+  x.room.ptt.keepWarm(3e9)
+  assert.equal(coldArmed(h), false, 'PL-SDK-MIC-COLD-AFTER-MS⑤ — 상한(2³¹−1ms)을 넘는 값도 걸지 않는다(곧바로 쏘지 않는다)')
+  await tick(5)
+  assert.equal(h.cold, false)
+  x.room.ptt.keepWarm(5)
+  await tick(30)
+  assert.deepEqual([h.cold, dev0.stops], [true, 1], 'PL-SDK-MIC-COLD-AFTER-MS⑤ — 대조군: keepWarm(5) 는 5 에 cold')
 })
 
 test('SD-KNOB-LOCAL-TRACK-STOP — 순서: replaceTrack(null) → remove → Source.stop · 트랜시버 잔존(방향 그대로 — inactive 로 돌리지 않는다)', async () => {

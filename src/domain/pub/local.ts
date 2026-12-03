@@ -81,6 +81,8 @@ interface Waiter { resolve: () => void; reject: (f: Fault) => void }
 
 const PRESET: Record<'telephone' | 'speech' | 'music', number> = { telephone: 12000, speech: 24000, music: 48000 }
 const H264_FMTP = 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f'
+/** setTimeout 지연 상한(2³¹−1 ms) — 넘으면 곧바로 쏜다 */
+const TIMER_MAX_MS = 2_147_483_647
 
 /** 캡처 긴 변으로 시뮬캐스트 층을 고른다(정책:sdk.simulcastLayers — 선례 LiveKit publishUtils · libwebrtc 해상도별 층 수 표): 긴 변 ≥ 960 셋 이상 그대로 · ≥ 480 맨 아래와 맨 위 · 그 밖은 맨 위 하나.
  *  축소 값은 기준 폭(ref)에서의 값이라 아래 층은 목표 크기(ref ÷ 축소)를 지키도록 다시 셈한다 · 맨 위(원본)는 늘 남는다 · 크기를 모르면 그대로 */
@@ -778,13 +780,20 @@ export class LocalCore {
   private armCold(): void {
     if (this.duplex !== 'half' || this.kind !== 'audio' || this.owner !== 'sdk' || this.ended) return
     this.coldWhy = 'idle'
-    this.coldTimer.start(this.media.coldAfter, () => this.goCold())
+    this.startCold(this.media.coldAfter)
   }
 
+  /** 0 = 클라이언트 값(createClient micColdAfterMs) */
   keepWarm(ms: number): void {
     if (this.duplex !== 'half') return
     this.coldWhy = 'keep_warm'
-    this.coldTimer.start(ms > 0 ? ms : this.media.cfg.micColdAfterMs, () => this.goCold())
+    this.startCold(ms > 0 ? ms : this.media.coldAfter)
+  }
+
+  /** Infinity(setTimeout 상한을 넘는 값)는 시계를 걸지 않는다 — 걸면 setTimeout 이 곧바로 쏜다 */
+  private startCold(ms: number): void {
+    if (!(ms <= TIMER_MAX_MS)) { this.coldTimer.stop(); return }
+    this.coldTimer.start(ms, () => this.goCold())
   }
 
   private goCold(): void {
