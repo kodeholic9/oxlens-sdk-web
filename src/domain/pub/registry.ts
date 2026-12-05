@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-PUB-API acquire · enable* · publish · SDK:RULE-SRC-PROFILE · SDK:RULE-SRC-DEVICES · SDK:RULE-SRC-DEVICE-WATCH · SDK:IMPL-SRC-BLOCKS Source · SDK:RULE-ROOM-PERMISSION-BITS 자동 발행을 멈춘다 · SDK:RULE-MOD-TEARDOWN · SDK:IMPL-MOD-TABLE media-registry · SDK:RULE-MOD-AREA-MIRROR domain/pub · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-PUB-API acquire · enable* · publish · SDK:RULE-SRC-PROFILE · SDK:RULE-SRC-DEVICES · SDK:RULE-SRC-DEVICE-WATCH · SDK:RULE-SRC-MIC-REGRAB · SDK:IMPL-SRC-BLOCKS Source · SDK:RULE-ROOM-PERMISSION-BITS 자동 발행을 멈춘다 · SDK:RULE-MOD-TEARDOWN · SDK:IMPL-MOD-TABLE media-registry · SDK:RULE-MOD-AREA-MIRROR domain/pub · model: claude-opus-5-5
 // 옛 domain/media-registry.ts 의 발행 몫(로컬 트랙 목록 · 획득 · 장치 정책)을 다시 지었다 — 재생(Playback)은 trk/ · 진단 수집은 domain/diag(가로지름) 로 옮겼다.
 import type { Publication } from '../../internal/wire/ws.js'
 import { Emitter } from '../../platform/emitter.js'
@@ -233,6 +233,9 @@ export class MediaRegistry {
 
   warmHalf(sfuId: string | null): Promise<void> { return this.halfMic(sfuId)?.warm() ?? Promise.resolve() }
 
+  /** SDK 가 카메라를 잡았다 — 쥔 반이중 마이크를 곧바로 다시 잡는다 · 카메라를 잡는 쪽은 기다리지 않는다(SDK:RULE-SRC-MIC-REGRAB) */
+  cameraOpened(): void { for (const t of [...this.tracks]) if (t.holdsMic) void t.regrab('camera') }
+
   floorOpen(sfuId: string | null): void { for (const t of this.on(sfuId)) if (t.duplex === 'half') t.floorOpen() }
   floorClose(sfuId: string | null): void { for (const t of this.on(sfuId)) if (t.duplex === 'half') t.floorClose() }
   /** 반이중 송출이 다 멈췄다 — 발언권 RELEASE 를 그 뒤에 보낸다(연:RULE-FLR-MSG-RELEASE) */
@@ -298,6 +301,7 @@ export class MediaRegistry {
     const track = await capture({ kind, screen: source === 'screen', deviceId, constraints: this.constraintsFor(kind, source, profile, o), timeoutMs: o.timeoutMs ?? this.cfg.deviceAcquireTimeoutMs })
     // 권한이 막 풀렸을 수 있다 — 기준 목록을 다시 센다(SDK:RULE-SRC-DEVICE-WATCH)
     if (source !== 'screen') void this.observe('capture').catch(() => undefined)
+    if (kind === 'video' && source === 'camera') this.cameraOpened()
     if (source === 'screen') {
       const hint = o.encoding?.contentHint ?? this.cfg.screenShare.contentHint
       if (hint) track.contentHint = hint
@@ -373,6 +377,7 @@ export class MediaRegistry {
       try {
         const t = await capture({ kind: kind === 'videoinput' ? 'video' : 'audio', timeoutMs: this.cfg.deviceAcquireTimeoutMs })
         t.stop()
+        if (kind === 'videoinput') this.cameraOpened()
       } catch { /* 권한이 없다 — 목록은 그대로 */ }
     }
     // 목록 읽기도 견줌의 한 때다 — 기준을 덮기만 하지 않고 그 차이를 처리한다(SDK:RULE-SRC-DEVICE-WATCH)

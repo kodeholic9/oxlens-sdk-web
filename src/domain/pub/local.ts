@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-PUB-API · SDK:RULE-PUB-DUPLEX-SWITCH · SDK:RULE-PUB-DENIED · SDK:RULE-PUB-FMTP · SDK:RULE-SRC-PROFILE · SDK:IMPL-SRC-BLOCKS Source · Encoder · SDK:RULE-FLR-MIC-POWER · SDK:IMPL-DIAG-PROBE · SDK:RULE-SRC-CAMERA-MUTE · SDK:RULE-MOD-TEARDOWN · SDK:RULE-MOD-AREA-MIRROR domain/pub · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-PUB-API · SDK:RULE-PUB-DUPLEX-SWITCH · SDK:RULE-PUB-DENIED · SDK:RULE-PUB-FMTP · SDK:RULE-SRC-PROFILE · SDK:IMPL-SRC-BLOCKS Source · Encoder · SDK:RULE-FLR-MIC-POWER · SDK:IMPL-DIAG-PROBE · SDK:RULE-SRC-CAMERA-MUTE · SDK:RULE-SRC-MIC-REGRAB · SDK:RULE-MOD-TEARDOWN · SDK:RULE-MOD-AREA-MIRROR domain/pub · model: claude-opus-5-5
 import * as PUB from '../gen/publish_client.js'
 import * as PBn from '../gen/pub_binding.js'
 import type { PublishTrack, TrackSetRes } from '../../internal/wire/ws.js'
@@ -145,6 +145,8 @@ export class LocalCore {
   private readonly coldTimer: Timer
   /** 쉬게 한 시계의 까닭 — 무발화 30초(idle) · keepWarm 이 늦춘 시계(keep_warm) — 진단 전이 기록의 까닭(SDK:IMPL-DIAG-PROBE) */
   private coldWhy: 'idle' | 'keep_warm' = 'idle'
+  /** 진행 중인 쥔 마이크 다시 잡기 — 누름 · 게이트 열기가 그 끝을 기다린다(SDK:RULE-SRC-MIC-REGRAB) */
+  private regrabbing: Promise<void> | null = null
   /** 마지막 데우기 — 시각 · 걸린 ms · 그때 잡힌 장치(SDK:IMPL-DIAG-PROBE pub_tracks warm) */
   lastWarm: { readonly at: number; readonly ms: number; readonly label: string; readonly deviceId: string | null } | null = null
 
@@ -526,7 +528,7 @@ export class LocalCore {
         this.checkSilence()
       }
     }
-    if (this.cold) void this.warm('gate').then(on, () => undefined)
+    if (this.cold || this.regrabbing || this.stale) void this.warm('gate').then(on, () => undefined)
     else on()
   }
 
@@ -771,8 +773,42 @@ export class LocalCore {
     })
   }
 
-  private acquireAgain(deviceId?: string): Promise<MediaStreamTrack> {
-    return capture({ kind: this.kind, screen: this.source === 'screen', deviceId: deviceId ?? this.opts.deviceId, constraints: this.media.constraintsFor(this.kind, this.source, this.profile, this.opts), timeoutMs: this.opts.timeoutMs ?? this.media.cfg.deviceAcquireTimeoutMs })
+  private async acquireAgain(deviceId?: string): Promise<MediaStreamTrack> {
+    const t = await capture({ kind: this.kind, screen: this.source === 'screen', deviceId: deviceId ?? this.opts.deviceId, constraints: this.media.constraintsFor(this.kind, this.source, this.profile, this.opts), timeoutMs: this.opts.timeoutMs ?? this.media.cfg.deviceAcquireTimeoutMs })
+    if (this.kind === 'video' && this.source === 'camera') this.media.cameraOpened()
+    return t
+  }
+
+  // ── 쥔 마이크 다시 잡기(SDK:RULE-SRC-MIC-REGRAB) — sdk 소유 반이중 마이크 · 캡처가 살아 있을 때 ─────────
+
+  /** 대기 중 쥔 마이크 — 산 채 소리를 잃을 수 있는 트랙 */
+  get holdsMic(): boolean { return this.kind === 'audio' && this.source === 'microphone' && this.owner === 'sdk' && this.duplex === 'half' && this.capture === 'live' && !this.ended }
+
+  /** 쥔 트랙이 먹통이다 — 산 채 muted */
+  private get stale(): boolean { return this.holdsMic && this.track.muted === true && this.track.readyState === 'live' }
+
+  /**
+   * 다시 잡기 — 명시 선택 · 지금 트랙의 장치 순(사용자가 고른 마이크를 지킨다) · 새 트랙을 잡은 뒤 옛 트랙을 멈춘다 ·
+   * 게이트가 열려 있을 때만 sender 에 얹는다(송신기 · SSRC · 발행 · 발언권 그대로) · 실패하면 옛 트랙 그대로(로그) · 이미 진행 중이면 그것
+   */
+  regrab(why: 'camera' | 'muted'): Promise<void> {
+    if (this.regrabbing) return this.regrabbing
+    if (!this.holdsMic) return Promise.resolve()
+    const run = this.locked(async () => {
+      if (!this.holdsMic) return
+      const old = this.track
+      const next = await this.acquireAgain(this.opts.deviceId ?? old.getSettings?.().deviceId)
+      if (!this.holdsMic || this.track !== old) { next.stop(); return }
+      this.track = next
+      this.watchTrack(next)
+      this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.mic_regrab', why)
+      const sender = this.sender
+      if (sender && this.gate) await sender.replaceTrack(next)
+      old.stop()
+    }).catch((e: unknown) => this.media.log.warn('쥔 마이크 다시 잡기 실패 — 옛 트랙 그대로', { why, err: String(e) }))
+      .finally(() => { if (this.regrabbing === run) this.regrabbing = null })
+    this.regrabbing = run
+    return run
   }
 
   // ── 마이크 전원(SDK:RULE-FLR-MIC-POWER) — sdk 소유 반이중 마이크만 ─────────
@@ -806,9 +842,10 @@ export class LocalCore {
     for (const f of this.media.floorsOn(this.sfuId)) f.surface()
   }
 
-  /** 데우기 — 저장 제약으로 다시 획득 · source 만 보관(게이트가 열려 있을 때만 sender) · 걸린 시간과 잡힌 장치를 남긴다(진단) */
+  /** 데우기 — cold 면 저장 제약으로 다시 획득 · source 만 보관(게이트가 열려 있을 때만 sender) · 걸린 시간과 잡힌 장치를 남긴다(진단) ·
+   *  산 트랙이면 진행 중인 다시 잡기를 기다리고 · 먹통(muted)이면 다시 잡는다(SDK:RULE-SRC-MIC-REGRAB — 그 밖에는 획득 0) */
   warm(why: 'press' | 'gate' = 'press'): Promise<void> {
-    if (!this.cold) return Promise.resolve()
+    if (!this.cold) return this.regrabbing ?? (this.stale ? this.regrab('muted') : Promise.resolve())
     const t0 = wall()
     return this.acquireAgain().then((t) => {
       this.track = t

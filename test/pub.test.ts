@@ -2,7 +2,7 @@
 // SDK:IMPL-PUB-API · SDK:RULE-PUB-DUPLEX-SWITCH · SDK:IMPL-SRC-BLOCKS · SDK:RULE-SRC-DEVICES — 발행(PUB) 영역 1층. 위가 지은 발행 클라 상태기 둘레의 손 결합(입구 표 · 효과 표 · 이음매 · 소유권 · 손잡이)을 잰다.
 // ★입구는 위 결합(pub_binding)의 ENTRY 를 지나는지 · 효과는 결합 plan() 이 낸 대로 SDK 가 하는지를 PUB 단위(SD-ENTRY-PUB-* · SD-EFFECT-PUB-* · SD-API-* · SD-OWNER-*)마다 · SRC 손잡이(SD-KNOB-*)는 발행이 쥔 것만 잰다.
 // 브라우저 없이 — 가짜 WebSocket(test/_ws) · 진짜 클라이언트 · 진짜 연결 상태기(LinkCore) 위에 가짜 발행 PeerLink(이 파일) · 가짜 navigator.mediaDevices(이 파일 — platform/env 가 부르는 전역).
-import { test, mock } from 'node:test'
+import { test, mock, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -813,6 +813,165 @@ test('K-sym-RULE-SRC-CAMERA-MUTE-1 · K-sym-RULE-SRC-CAMERA-MUTE-2 — SDK 가 �
   const ext = await ep
   const em = ext.setMuted(true); await tick(); answerLast(x, Op.TRACK_SET); await em
   assert.deepEqual([ext.owner, own.stops, own.enabled], ['external', 0, false], 'K-sym-RULE-SRC-CAMERA-MUTE-1③ — 앱이 준 카메라 트랙은 enabled 만(stop 0)')
+})
+
+// ══ 쥔 마이크 다시 잡기(SDK:RULE-SRC-MIC-REGRAB) — 카메라를 연 뒤 · 먹통이면 누름 전 ══════════════════════════
+
+const audioGums = (): Gum[] => nav.gum.filter((g) => g.kind === 'audio')
+
+/** 마이크 획득을 붙잡는다 — 놓을 때까지 audio getUserMedia 가 끝나지 않는다 · fail 이면 놓을 때 깬다(정확 · 느슨 두 번 다) */
+const holds: (() => void)[] = []
+afterEach(() => { for (const r of holds.splice(0)) r() })
+function holdAudio(fail = false): { release(): void; held(): number } {
+  const md = (globalThis.navigator as unknown as { mediaDevices: { getUserMedia: GumFn } }).mediaDevices
+  const real = md.getUserMedia
+  let open!: () => void
+  const gate = new Promise<void>((r) => { open = r })
+  let n = 0
+  md.getUserMedia = async (c) => {
+    if (!c.audio) return real(c)
+    n++
+    await gate
+    if (fail) throw Object.assign(new Error('no device'), { name: 'NotReadableError' })
+    return real(c)
+  }
+  const release = (): void => { if (md.getUserMedia !== real) md.getUserMedia = real; open() }
+  holds.push(release)
+  return { release, held: () => n }
+}
+
+/** 말을 마친다 — 놓고 서버 ACK 까지(연:DEV-FLR-RELEASE-ACK) · no_permission 으로 돌아와 다음 누름이 다시 요청한다 */
+async function talkEnd(x: X): Promise<void> { await ungrant(x); x.room.core.floor.receive({ t: 'ACK', of: 4 } as never); await tick(5) }
+
+/** 누름이 발언권 메시지까지 닿게 — 그 서버 연결 · DC 를 세운다 · DC 로 나간 바이트를 센다 */
+function pressPath(x: X): Uint8Array[] {
+  const sent: Uint8Array[] = []
+  const p = x.peer as unknown as { dcOpen: boolean; ice: string; sctpState: string | null; sendDc(b: Uint8Array): boolean }
+  p.dcOpen = true
+  p.ice = 'connected'
+  p.sctpState = 'connected'
+  p.sendDc = (b) => { sent.push(b); return true }
+  x.r.core.links.get('sfu-a')!.fact({ t: 'ice', state: 'connected' })
+  return sent
+}
+
+test('K-sym-RULE-SRC-MIC-REGRAB-1 · K-sym-RULE-SRC-MIC-REGRAB-2 · K-sym-RULE-SRC-MIC-REGRAB-3 — SDK 가 카메라를 잡으면 쥔 반이중 마이크를 곧바로 다시 잡는다(그 장치 · 새 트랙 뒤 옛 트랙 정지 · 발행 · 송신기 그대로) · 누름은 획득 0 · 진행 중이면 기다린다 · 대조군 cold · 앱이 준 마이크 · 화면', async () => {
+  const x = await pubUp({ pttTailMs: 0 })
+  await x.r.c.media.switchDevice('audioinput', 'mic-2')
+  const h = await halfMic(x)
+  const held = h.track as unknown as FT
+  assert.equal(held.deviceId, 'mic-2', '판정 불가 — 반이중 마이크가 명시 선택 장치로 잡혔다')
+  const sender = x.peer.slots.find((s) => s.kind === 'audio')!.transceiver.sender
+  const [rep0, adds0, a0, st0] = [sender.replaced.length, pubReqs(x, 'add').length, audioGums().length, h.state]
+
+  // 카메라를 잡는다 — 카메라 쪽은 다시 잡기를 기다리지 않는다 · 잡은 직후 마이크를 다시 잡는다
+  const hold = holdAudio()
+  const cp = x.r.c.media.enableCamera()
+  await settlePublish(x, 't-cam')
+  const cam = await cp
+  assert.equal(hold.held(), 1, 'K-sym-RULE-SRC-MIC-REGRAB-1① — 카메라를 잡은 직후 누름 없이 마이크를 다시 잡는다')
+  assert.equal(held.stops, 0, 'K-sym-RULE-SRC-MIC-REGRAB-3① — 새 트랙을 잡기 전에는 옛 트랙을 멈추지 않는다')
+  hold.release(); await tick(5)
+  const again = audioGums().at(-1)!
+  assert.deepEqual([audioGums().length, devOf(again), held.stops, h.track === (again.track as unknown as MediaStreamTrack)], [a0 + 1, 'mic-2', 1, true], 'K-sym-RULE-SRC-MIC-REGRAB-1① — 그 장치를 다시 잡아 source 로 · 옛 트랙 정지')
+  assert.deepEqual([sender.replaced.length, pubReqs(x, 'add').length, h.state, x.r.core.media.halfMic('sfu-a') === h], [rep0, adds0 + 1, st0, true], 'K-sym-RULE-SRC-MIC-REGRAB-1① — 송신기 · 발행 그대로(replaceTrack 0 — 게이트 닫힘 · 마이크 PUBLISH_TRACKS 0)')
+
+  // 그 뒤 누름 — 획득 0 · 허가 때 새 트랙이 송신기에
+  const sent = pressPath(x)
+  const a1 = audioGums().length
+  await x.room.ptt.press()
+  for (let i = 0; i < 50 && !sent.length; i++) await tick()
+  assert.equal(sent.length, 1, '판정 불가 — 누름이 발언권 요청까지 닿았다')
+  assert.equal(audioGums().length, a1, 'K-sym-RULE-SRC-MIC-REGRAB-2① — 카메라 뒤 다시 잡은 마이크로 누르면 획득 0')
+  grant(x); await tick(5)
+  assert.equal(sender.replaced.at(-1), again.track.id, 'K-sym-RULE-SRC-MIC-REGRAB-1② — 허가 때 다시 잡은 트랙이 송신기에')
+  await talkEnd(x)
+
+  // 다시 잡기가 진행 중일 때 누른다 — 그 다시 잡기를 기다린 뒤 발언권 요청
+  const hold2 = holdAudio()
+  const mp = cam.setMuted(true); await tick(); answerLast(x, Op.TRACK_SET); await mp
+  const up = cam.setMuted(false); await tick(5); answerLast(x, Op.TRACK_SET); await up
+  assert.equal(hold2.held(), 1, 'K-sym-RULE-SRC-MIC-REGRAB-1① — 음소거를 푼 카메라 다시 잡기도 마이크를 다시 잡는다')
+  const s0 = sent.length
+  await x.room.ptt.press()
+  for (let i = 0; i < 20; i++) await tick()
+  assert.equal(sent.length, s0, 'K-sym-RULE-SRC-MIC-REGRAB-2③ — 다시 잡기가 끝나기 전에는 발언권 요청을 내지 않는다(옛 트랙으로 말을 시작하지 않는다)')
+  hold2.release()
+  for (let i = 0; i < 50 && sent.length === s0; i++) await tick()
+  assert.equal(sent.length, s0 + 1, 'K-sym-RULE-SRC-MIC-REGRAB-2③ — 다시 잡기가 끝나면 누름을 잇는다')
+  assert.equal(h.track, audioGums().at(-1)!.track as unknown as MediaStreamTrack, 'K-sym-RULE-SRC-MIC-REGRAB-2③ — 새 트랙이 source')
+  grant(x); await tick(5)
+  await talkEnd(x)
+
+  // 대조군 — 화면 공유 · cold 마이크 · 앱이 준 마이크는 다시 잡지 않는다
+  const n0 = audioGums().length
+  const sp = x.r.c.media.enableScreen()
+  await settlePublish(x, 't-scr'); await sp; await tick(5)
+  assert.equal(audioGums().length, n0, 'K-sym-RULE-SRC-MIC-REGRAB-1③ — 화면 공유는 때가 아니다(획득 0)')
+  x.r.core.media.coldAfter = 10
+  h.keepWarm(10)
+  await tick(40)
+  assert.equal(h.cold, true, '판정 불가 — 반이중 마이크가 cold 로 갔다')
+  await x.r.c.media.devices.list({ kind: 'videoinput', requestPermissions: true }); await tick(5)
+  assert.equal(audioGums().length, n0, 'K-sym-RULE-SRC-MIC-REGRAB-1③ — cold 마이크는 카메라 뒤에 다시 잡지 않는다(다음 데우기 몫)')
+})
+
+test('K-sym-RULE-SRC-MIC-REGRAB-1③ · 카메라 권한 묻기 — 앱이 준 반이중 마이크는 다시 잡지 않는다 · SDK 마이크는 카메라 권한 묻기에도 다시 잡는다', async () => {
+  const x = await pubUp()
+  const own = ft('audio', 'app-mic')
+  const p = x.room.ptt.enable({ track: own as unknown as MediaStreamTrack })
+  await settlePublish(x, 't-own'); await p
+  const n0 = audioGums().length
+  const cp = x.r.c.media.enableCamera()
+  await settlePublish(x, 't-cam'); await cp; await tick(5)
+  assert.deepEqual([audioGums().length, own.stops], [n0, 0], 'K-sym-RULE-SRC-MIC-REGRAB-1③ — 앱이 준 마이크는 SDK 가 다시 잡지 않는다')
+
+  const y = await pubUp()
+  const h = await halfMic(y)
+  const first = h.track as unknown as FT
+  const n1 = audioGums().length
+  await y.r.c.media.devices.list({ kind: 'videoinput', requestPermissions: true }); await tick(5)
+  assert.deepEqual([audioGums().length, first.stops, devOf(audioGums().at(-1)!)], [n1 + 1, 1, 'mic-1'], 'K-sym-RULE-SRC-MIC-REGRAB-1① — 카메라 권한 묻기(카메라를 연다)도 때다 · 지금 장치를 다시 잡는다')
+})
+
+test('K-sym-RULE-SRC-MIC-REGRAB-2 · K-sym-RULE-SRC-MIC-REGRAB-3 — 쥔 반이중 마이크가 muted 면 누름의 데우기 걸음에서 다시 잡는다(그 장치) · muted 가 아니면 획득 0 · 실패하면 옛 트랙 그대로 누름을 잇는다', async () => {
+  const x = await pubUp({ pttTailMs: 0 })
+  const h = await halfMic(x)
+  const sender = x.peer.slots.find((s) => s.kind === 'audio')!.transceiver.sender
+  const sent = pressPath(x)
+
+  // 대조군 — muted 가 아닌 누름은 획득 0
+  const a0 = audioGums().length
+  await x.room.ptt.press()
+  for (let i = 0; i < 50 && !sent.length; i++) await tick()
+  assert.deepEqual([sent.length, audioGums().length], [1, a0], 'K-sym-RULE-SRC-MIC-REGRAB-2① — muted 가 아닌 누름은 획득 0')
+  grant(x); await tick(5)
+  await talkEnd(x)
+
+  // muted 가 된 뒤 누른다 — 데우기 걸음에서 다시 잡고 누름을 잇는다
+  const held = h.track as unknown as FT
+  held.muted = true
+  held.fire('mute'); await tick(5)
+  assert.equal(audioGums().length, a0, 'K-sym-RULE-SRC-MIC-REGRAB-2② — mute 사건만으로는 잡지 않는다(누름 전에)')
+  const s1 = sent.length
+  await x.room.ptt.press()
+  for (let i = 0; i < 50 && sent.length === s1; i++) await tick()
+  const again = audioGums().at(-1)!
+  assert.deepEqual([audioGums().length, devOf(again), held.stops, sent.length], [a0 + 1, 'mic-1', 1, s1 + 1], 'K-sym-RULE-SRC-MIC-REGRAB-2② — muted 면 누름 전 그 장치를 다시 잡고(옛 트랙 정지) 발언권 요청')
+  grant(x); await tick(5)
+  assert.equal(sender.replaced.at(-1), again.track.id, 'K-sym-RULE-SRC-MIC-REGRAB-2② — 허가 때 새 트랙이 송신기에')
+  await talkEnd(x)
+
+  // 실패 — 옛 트랙 그대로 · 누름은 이어진다
+  const cur = h.track as unknown as FT
+  cur.muted = true
+  const hold = holdAudio(true)
+  const s2 = sent.length
+  await x.room.ptt.press()
+  for (let i = 0; i < 10; i++) await tick()
+  hold.release()
+  for (let i = 0; i < 50 && sent.length === s2; i++) await tick()
+  assert.deepEqual([sent.length, h.track === (cur as unknown as MediaStreamTrack), cur.stops], [s2 + 1, true, 0], 'K-sym-RULE-SRC-MIC-REGRAB-3② — 다시 잡기가 실패하면 옛 트랙 그대로 · 누름은 이어진다')
 })
 
 /** src 의 코드(주석 뺀)에서 그 무늬가 나오는 파일 */

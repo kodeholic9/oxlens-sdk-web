@@ -10,13 +10,13 @@ import type { LocalCore } from '../src/domain/pub/local.js'
 
 // ══ 가짜 장치 — navigator.mediaDevices · permissions(platform/env 가 부르는 전역) ═══════════════
 
-/** 장치 트랙 — stop · ended · enabled · 제약 적용을 센다 */
-export interface FT { readonly kind: 'audio' | 'video'; readonly id: string; enabled: boolean; readyState: string; deviceId: string; stops: number; applied: unknown[]; contentHint: string; stop(): void; fire(ev: string): void; addEventListener(ev: string, f: () => void): void; removeEventListener(): void; getSettings(): { deviceId: string }; applyConstraints(c: unknown): Promise<void> }
+/** 장치 트랙 — stop · ended · enabled · muted(산 채 소리를 잃음) · 제약 적용을 센다 */
+export interface FT { readonly kind: 'audio' | 'video'; readonly id: string; enabled: boolean; muted: boolean; readyState: string; deviceId: string; stops: number; applied: unknown[]; contentHint: string; stop(): void; fire(ev: string): void; addEventListener(ev: string, f: () => void): void; removeEventListener(): void; getSettings(): { deviceId: string }; applyConstraints(c: unknown): Promise<void> }
 let made = 0
 export function ft(kind: 'audio' | 'video', deviceId = kind === 'audio' ? 'mic-1' : 'cam-1'): FT & MediaStreamTrack {
   const ls = new Map<string, (() => void)[]>()
   const t: FT = {
-    kind, id: `${kind}-${++made}`, enabled: true, readyState: 'live', deviceId, stops: 0, applied: [], contentHint: '',
+    kind, id: `${kind}-${++made}`, enabled: true, muted: false, readyState: 'live', deviceId, stops: 0, applied: [], contentHint: '',
     stop() { t.stops++; t.readyState = 'ended' },
     fire(ev) { for (const f of ls.get(ev) ?? []) f() },
     addEventListener(ev, f) { ls.set(ev, [...(ls.get(ev) ?? []), f]) },
