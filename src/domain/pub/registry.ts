@@ -280,6 +280,7 @@ export class MediaRegistry {
         : { autoGainControl: true, noiseSuppression: true, echoCancellation: true }
       const c = { ...(o.capture ?? {}) } as Record<string, unknown>
       delete c['deviceId']
+      delete c['facingMode']
       return { ...base, ...(c as MediaTrackConstraints) }
     }
     if (source === 'screen') return { frameRate: o.frameRate ?? this.cfg.screenShare.maxFramerate ?? 15 }
@@ -291,6 +292,9 @@ export class MediaRegistry {
     if (w) c.width = { ideal: w }
     if (h) c.height = { ideal: h }
     if (f) c.frameRate = { ideal: f }
+    // 방향 — deviceId 가 있어도 함께 싣는다(고른 장치가 없어 ideal 로 다시 열 때 이 방향 · 선례 LiveKit constraintsForOptions)
+    const fm = o.facingMode ?? o.capture?.facingMode
+    if (fm) c.facingMode = { ideal: fm }
     return c
   }
 

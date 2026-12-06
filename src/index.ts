@@ -13,6 +13,6 @@ export type { SessionInfo, SessionState, Health, Quality, Transition } from './d
 export type { LinkInfo, LinkState } from './domain/link/core.js'
 export type { Participant, Permission, ParticipantType } from './domain/room/store.js'
 export type { RemoteInfo } from './domain/trk/remote.js'
-export type { TrackOptions, LocalState, Owner, EndReason, Profile } from './domain/pub/local.js'
+export type { TrackOptions, FacingMode, LocalState, Owner, EndReason, Profile } from './domain/pub/local.js'
 export type { Phase, LastEnd, ArmingStage, PressSource } from './domain/flr/core.js'
 export type { ChatMessage, Space, MessageSource, HistoryQuery, CatchupQuery, MemberKind, TalkInfo } from './domain/chat/core.js'

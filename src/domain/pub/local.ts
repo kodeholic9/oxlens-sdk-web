@@ -54,16 +54,20 @@ export interface VideoEncoding {
   readonly layers?: readonly Layer[]
 }
 
+/** 카메라 방향 선호 — getUserMedia facingMode(SDK:RULE-SRC-PROFILE 영상 캡처) */
+export type FacingMode = 'user' | 'environment' | 'left' | 'right'
+
 export interface TrackOptions {
   readonly deviceId?: string
   readonly profile?: Profile
-  readonly capture?: AudioCapture & { readonly width?: number; readonly height?: number; readonly frameRate?: number }
+  readonly capture?: AudioCapture & { readonly width?: number; readonly height?: number; readonly frameRate?: number; readonly facingMode?: FacingMode }
   readonly encoding?: AudioEncoding & VideoEncoding
   readonly simulcast?: boolean
   readonly timeoutMs?: number
   readonly width?: number
   readonly height?: number
   readonly frameRate?: number
+  readonly facingMode?: FacingMode
 }
 
 /** LocalTrack 이벤트 — state · owner 는 이벤트 없이 속성으로 읽는다(SDK:IMPL-API-EVENT-MAP LocalTrack.state) */

@@ -308,6 +308,36 @@ test('PL-SDK-CAMERA-CAPTURE — 제약 없는 enableCamera 는 1280×720 · 30(i
   }
 })
 
+test('K-sym-RULE-SRC-PROFILE-4 — enableCamera({ facingMode }) 는 방향을 ideal 로 싣는다 · deviceId 가 있어도 함께 · 방향을 안 주면 0 · 카메라 획득 한 번', async () => {
+  {
+    const x = await pubUp()
+    nav.gum.length = 0
+    const p = x.r.c.media.enableCamera({ facingMode: 'user' })
+    await settlePublish(x, 't-cam')
+    await p
+    const v = nav.gum.filter((g) => g.kind === 'video')
+    assert.equal(v.length, 1, 'K-sym-RULE-SRC-PROFILE-4④ — 카메라 획득 1번')
+    assert.deepEqual(v[0]!.c.facingMode, { ideal: 'user' }, 'K-sym-RULE-SRC-PROFILE-4① — 제약에 facingMode:{ideal}')
+  }
+  {
+    const x = await pubUp()
+    nav.gum.length = 0
+    const p = x.r.c.media.enableCamera({ deviceId: 'cam-1', facingMode: 'environment' })
+    await settlePublish(x, 't-cam')
+    await p
+    const v = nav.gum.filter((g) => g.kind === 'video')
+    assert.deepEqual([v[0]!.c.facingMode, v[0]!.c.deviceId], [{ ideal: 'environment' }, { exact: 'cam-1' }], 'K-sym-RULE-SRC-PROFILE-4② — deviceId 가 있어도 방향이 실린다 · 장치는 exact 그대로')
+  }
+  {
+    const x = await pubUp()
+    nav.gum.length = 0
+    const p = x.r.c.media.enableCamera()
+    await settlePublish(x, 't-cam')
+    await p
+    assert.equal('facingMode' in nav.gum.filter((g) => g.kind === 'video')[0]!.c, false, 'K-sym-RULE-SRC-PROFILE-4③ — 방향을 안 주면 제약에 facingMode 0')
+  }
+})
+
 test('PL-SDK-SCREEN-SHARE — 화면공유 발행은 단일 레이어 · contentHint detail · maintain-resolution · 1,500,000 · 15', async () => {
   const x = await pubUp()
   const link = x.r.core.links.get('sfu-a') as unknown as { sc: { max_bitrate_bps?: number | undefined } }
