@@ -435,13 +435,11 @@ export class PeerLink {
     return { track: t, ext }
   }
 
+  /** 받는 줄의 수신기 — 구독 연결에서만 찾는다. 2pc 는 발행 · 구독 연결이 따로라 mid 이름 공간이 둘이고(발행 1 · 2 와 구독 1 · 2 가 같은 글자), 발행 절을 거르는 것은 한 연결인 1pc 뿐이다(SDK:IMPL-TRK-RECEIVE · 연:EX-LINK-SDP-LISTEN-ONLY) */
   receiverOf(mid: string): RTCRtpReceiver | null {
+    if (this.mode === '2pc') return this.sub?.getTransceivers().find((t) => t.mid === mid)?.receiver ?? null
     if (this.slots.some((s) => s.mid === mid)) return null
-    for (const pc of this.pcs) {
-      const tr = pc.getTransceivers().find((t) => t.mid === mid)
-      if (tr) return tr.receiver
-    }
-    return null
+    return this.pub.getTransceivers().find((t) => t.mid === mid)?.receiver ?? null
   }
 
   async stats(): Promise<RTCStatsReport[]> {

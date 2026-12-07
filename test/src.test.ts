@@ -418,6 +418,36 @@ test('C-sym-R-LINK-SDP-WE-1PC-1 — 2pc 구독 연결은 클라 createOffer 0 ·
   } finally { FakePC.prototype.createOffer = orig }
 })
 
+test('K-sym-IMPL-TRK-RECEIVE-3 — 받는 줄의 수신기는 구독 연결에서 찾는다 · 2pc 는 발행 슬롯과 mid 글자가 같아도 수신기 · 발행 절을 거르는 것은 1pc 뿐', async () => {
+  FakePC.made.length = 0
+  const room = { name: 'H264' }
+  const p2 = new PeerLink('2pc', SC, 'minptime=10;useinbandfec=1', log)
+  p2.open2pc(SC)
+  p2.setRows(ROWS)
+  assert.equal((await p2.negotiate()).ok, true)
+  const sub = FakePC.made.find((pc) => pc.remoteDescription?.type === 'offer')!
+  // 발행 연결의 슬롯 mid 는 발행 협상이 매긴다 — 에코 2pc 실측(마이크 1 · 카메라 2)과 같게 놓는다
+  const slots = [p2.acquireSlot('audio', false, [], room, ''), p2.acquireSlot('video', false, [], room, '')]
+  slots.forEach((s, i) => { const m = String(i + 1); s.mid = m; (s.transceiver as unknown as Tr).mid = m })
+  const shared = ROWS.map((r) => r.mid).filter((m) => slots.some((s) => s.mid === m))
+  assert.ok(shared.length > 0, `시험 전제 — 2pc 발행 슬롯 mid(${slots.map((s) => s.mid)})와 구독 줄 mid(${ROWS.map((r) => r.mid)})가 같은 글자로 겹친다`)
+  for (const m of shared) {
+    const want = sub.trs.find((t) => t.mid === m)!.receiver
+    assert.equal(p2.receiverOf(m), want as unknown as RTCRtpReceiver, `K-sym-IMPL-TRK-RECEIVE-3① — 2pc 는 발행 슬롯과 같은 글자(mid ${m})여도 구독 연결의 수신기`)
+  }
+  assert.equal(p2.receiverOf('99'), null, 'K-sym-IMPL-TRK-RECEIVE-3③ — 없는 mid 는 null')
+  p2.close()
+  FakePC.made.length = 0
+  const p1 = new PeerLink('1pc', null, 'minptime=10;useinbandfec=1', log)
+  await p1.first1pc()
+  assert.equal((await p1.complete1pc({ ...SC, pc_mode: '1pc' })).ok, true)
+  const cam = p1.acquireSlot('video', false, [], room, '')
+  assert.ok(cam.mid !== '', '시험 전제 — 1pc 발행 절에 mid 가 있다')
+  assert.equal(p1.receiverOf(cam.mid), null, 'K-sym-IMPL-TRK-RECEIVE-3② — 1pc 는 한 연결이라 발행 절 mid 에 수신기 0')
+  assert.equal(p1.receiverOf('99'), null, 'K-sym-IMPL-TRK-RECEIVE-3③ — 없는 mid 는 null')
+  p1.close()
+})
+
 test('C-sym-EX-LINK-SDP-LISTEN-ONLY-3 · C-cond-RULE-DOC-COND-INDEX-17①② — 1pc 첫 협상은 audio · video · DC 셋 · 새 발행 절 mid 는 0~31 최소 빈 값(구독 ≥32 와 충돌 0) · 멈춘 자리는 같은 구조에 다시 쓴다', async () => {
   FakePC.made.length = 0
   const p1 = new PeerLink('1pc', null, 'minptime=10;useinbandfec=1', log)

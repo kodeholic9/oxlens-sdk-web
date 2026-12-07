@@ -45,6 +45,28 @@ async function scenario(browser: import('@playwright/test').Browser, pcMode: '1p
 test('MULTIVID-2PC 같은 서버의 두 방을 들으면 두 방 영상이 다 보인다(검음 0)', { annotation: { type: 'spec', description: 'C-sym-R-SUB-READY-SYMPTOMS-2' } }, async ({ browser }) => { await scenario(browser, '2pc') })
 test('MULTIVID-1PC 같은 서버의 두 방을 들으면 두 방 영상이 다 보인다(검음 0)', { annotation: { type: 'spec', description: 'C-sym-R-SUB-READY-SYMPTOMS-2' } }, async ({ browser }) => { await scenario(browser, '1pc') })
 
+// ★2pc 는 발행 · 구독 연결이 따로라 mid 이름 공간이 둘이다 — 무전 마이크 · 카메라를 발행한 2pc 클라는 발행 슬롯 mid(1 · 2)와 구독 줄 mid(슬롯 영상 1 · 상대 카메라 2)가 같은 글자가 된다.
+//   받는 줄의 수신기를 발행 슬롯 mid 로 거르면 그 줄의 트랙이 영영 안 서 상대 영상이 앱에 안 온다(브라우저는 디코딩하는데 — SDK:IMPL-TRK-RECEIVE · 시험 항목서 K-sym-IMPL-TRK-RECEIVE-3 · context 202612/20261207a 에코 2pc).
+test('MULTIVID-2PC-PUB 2pc 로 무전 마이크 · 카메라를 발행하면서 받아도 상대 영상이 앱에 와 디코딩된다(검음 0)', { annotation: { type: 'spec', description: 'K-sym-IMPL-TRK-RECEIVE-3' } }, async ({ browser }) => {
+  const ctx = await browser.newContext()
+  const [R1] = await roomPairFor('multivid_2pcpub', 'same')
+  await ensureRoom(R1)
+  const a = await S.open(ctx, { userId: S.user('A_2pcpub'), pcMode: '2pc' })
+  const b = await S.open(ctx, { userId: S.user('B_2pcpub') })
+  await a.call('join', R1, 'talk')
+  await b.call('join', R1, 'talk')
+  await a.call('pttEnable', R1)
+  await a.call('enableCamera')
+  await b.call('enableCamera')
+  await expect.poll(async () => (await videos(a)).filter((v) => (v.videoWidth ?? 0) > 0).length, {
+    message: 'K-sym-IMPL-TRK-RECEIVE-3① — 2pc 로 발행하는 클라에게 상대 카메라 트랙이 앱에 와 디코딩된다', timeout: 25_000,
+  }).toBeGreaterThan(0)
+  const f0 = new Map((await videos(a)).map((v) => [v.id, v.framesDecoded ?? 0]))
+  await new Promise((r) => setTimeout(r, 2_500))
+  const f1 = await videos(a)
+  expect(f1.some((v) => (v.framesDecoded ?? 0) - (f0.get(v.id) ?? 0) > 0), 'K-sym-IMPL-TRK-RECEIVE-3① — 상대 영상이 계속 디코딩된다(검음 0)').toBe(true)
+})
+
 interface Transport { dtlsState: string | null }
 
 async function pcCount(browser: import('@playwright/test').Browser, pcMode: '1pc' | '2pc'): Promise<[number, number, number]> {
