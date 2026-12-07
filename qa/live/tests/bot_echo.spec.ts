@@ -220,11 +220,17 @@ test('BOT-ECHO-02 영상 되돌림 · 지연 · 봇 명령 set_layer 로 층이 
     const plis: { at: number; rid: string; pli: number }[] = []
     let botVideo: string | null = null
     let decodedAt: number | null = null
+    // 디코딩은 차분으로 — 다시 쓰는 수신 줄은 앞 트랙의 누적 framesDecoded 를 들고 있어 절대값 > 0 은 프레임 하나 없이도 참이다(가이드 §4-2 · 봇 트랙이 첫 RTP 전에 오면 드러난다 · context 202612/20261207a)
+    let decodedBase: number | null = null
     for (const until = Date.now() + 30_000; Date.now() < until && decodedAt === null;) {
       const now = await me.call<number>('now')
       for (const e of await me.call<Enc[]>('encodings')) if (e.id === cam.id) plis.push({ at: now - camAt, rid: e.rid ?? '-', pli: e.pliCount ?? 0 })
       botVideo ??= (await me.call<{ id: string; kind: string; userId: string | null }[]>('remoteTracks')).find((t) => t.kind === 'video' && t.userId === bot && !seen.has(t.id))?.id ?? null
-      if (botVideo) { const s = (await me.call<TrackStat[]>('trackStats')).find((t) => t.id === botVideo); if ((s?.framesDecoded ?? 0) > 0) decodedAt = now }
+      if (botVideo) {
+        const n = (await me.call<TrackStat[]>('trackStats')).find((t) => t.id === botVideo)?.framesDecoded ?? 0
+        if (decodedBase === null) decodedBase = n
+        else if (n > decodedBase) decodedAt = now
+      }
       await wait(50)
     }
     expect(botVideo, '봇이 되돌린 카메라 트랙이 온다').not.toBeNull()
