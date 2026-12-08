@@ -2,7 +2,7 @@
 // 순수 단위 — 능력표 · 기본값 병합 · 배정표 지문 · quality · 오류형 · 장치 실패 이름
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { decide, familyOf } from '../src/platform/capability.js'
+import { decide } from '../src/platform/capability.js'
 import { settle } from '../src/domain/defaults.js'
 import { DEFAULTS } from '../src/domain/gen/sdk_defaults.js'
 import { TableStore } from '../src/domain/link/table.js'
@@ -12,13 +12,19 @@ import { toError, OxLensError } from '../src/api/errors.js'
 import { capture } from '../src/platform/env.js'
 import { ROWS } from './_fixtures.js'
 
-test('SDK:RULE-PLAT-PC-MODE — 표에 없는(모르는) 브라우저는 2pc · 앱 지정이 이긴다', () => {
-  assert.equal(decide('auto', 'Mozilla/5.0 HeadlessChrome/153.0.8010.12 Safari/537.36'), '1pc')
-  assert.equal(decide('auto', 'Mozilla/5.0 Chrome/140.0.0.0 Safari/537.36'), '2pc')
-  assert.equal(decide('auto', 'Mozilla/5.0 (Macintosh) Version/18.0 Safari/605.1.15'), '2pc')
-  assert.equal(decide('auto', 'Mozilla/5.0 Firefox/155.0'), '1pc')
-  assert.equal(decide('2pc', 'Mozilla/5.0 HeadlessChrome/153.0.8010.12'), '2pc')
-  assert.equal(familyOf('weird'), null)
+test('SDK:RULE-PLAT-PC-MODE — auto 는 1pc 를 받는 브라우저에서도 2pc · 앱 지정이 이긴다', () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  try {
+    for (const ua of ['Mozilla/5.0 HeadlessChrome/153.0.8010.12 Safari/537.36', 'Mozilla/5.0 Firefox/155.0', 'Mozilla/5.0 (Macintosh) Version/18.0 Safari/605.1.15', '']) {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { ...(had?.value ?? {}), userAgent: ua } })
+      assert.equal(decide('auto'), '2pc', `SDK:RULE-PLAT-PC-MODE — auto → 2pc (UA ${ua || '없음'} — 능력표 행이 있어도)`)
+      assert.equal(decide('1pc'), '1pc', `SDK:RULE-PLAT-PC-MODE — 앱이 고른 1pc 는 그대로 (UA ${ua || '없음'})`)
+      assert.equal(decide('2pc'), '2pc', `SDK:RULE-PLAT-PC-MODE — 앱이 고른 2pc 는 그대로 (UA ${ua || '없음'})`)
+    }
+  } finally {
+    if (had) Object.defineProperty(globalThis, 'navigator', had)
+    else delete (globalThis as { navigator?: unknown }).navigator
+  }
 })
 
 test('정책:sdk — 안 준 칸(undefined · null)은 기본값 · 묶음은 묶음마다 병합 · 주입이 이긴다', () => {

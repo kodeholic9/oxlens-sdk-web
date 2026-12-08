@@ -1382,7 +1382,7 @@ test('C-sym-R-SES-BIND-SYMPTOMS-4 — pc_mode auto 로 붙으면 session.pcMode 
     const r = rig({ pcMode: 'auto' })
     const ws = await up(r, { ...BIND_OK, pc_mode: echo })
     const asked = (ws.last(Op.BIND).body as Record<string, unknown>)['pc_mode']
-    assert.deepEqual([asked, r.c.session.pcMode], ['2pc', echo], `C-sym-R-SES-BIND-SYMPTOMS-4 — auto 요청(이 런타임은 2pc 로 묻는다) · 에코 ${echo} → session.pcMode ${echo}`)
+    assert.deepEqual([asked, r.c.session.pcMode], ['2pc', echo], `C-sym-R-SES-BIND-SYMPTOMS-4 — auto 요청은 2pc 로 묻는다(SDK:RULE-PLAT-PC-MODE) · 에코 ${echo} → session.pcMode ${echo}`)
     await r.c.close()
   }
 })
