@@ -11,6 +11,7 @@ import { nav, dev, pubUp, mic, settlePublish, answerLast, pubReqs, live, type FT
 import { PUB_OFFER, SC, ROWS } from './_fixtures.js'
 import { Op, type TrackEntry, type MlineEntry } from '../src/internal/wire/ws.js'
 import { PeerLink } from '../src/internal/link/transport.js'
+import { simulcastSendExt, simulcastAnswerFault, parse as parseSdp } from '../src/internal/link/sdp.js'
 import type { Logger } from '../src/platform/log.js'
 
 // ══ 가짜 RTCPeerConnection — platform/webrtc.createPeerConnection 이 부르는 전역 ════════════════════
@@ -489,6 +490,48 @@ test('C-sym-R-PUB-PUBLISH-SYMPTOMS-3 — 시뮬캐스트 송신 항목의 ssrc �
   assert.ok(one, '판정 불가 — 송신 정보를 읽어야 한다')
   assert.equal(one!.track.ssrc, 0, 'C-sym-R-PUB-PUBLISH-SYMPTOMS-3 — 시뮬캐스트 송신 항목의 ssrc 는 0(시뮬캐스트인데 ssrc≠0 이면 서버 1003)')
   p1.close()
+})
+
+test('C-sym-RULE-LINK-SDP-1PC-FILL-1 — 첫 offer 에 rid 확장이 없는 엔진(Firefox 꼴)도 1pc 시뮬캐스트 발행 절에 rid · repaired-rid 확장을 싣고 rid_extmap_id 를 보고한다', async () => {
+  FakePC.made.length = 0
+  const p1 = new PeerLink('1pc', null, 'minptime=10;useinbandfec=1', log)
+  await p1.first1pc()
+  assert.ok(!PUB_OFFER.includes('rtp-stream-id'), '판정 불가 — 시험 재료의 첫 offer 에 rid 확장이 없어야 한다')
+  assert.equal((await p1.complete1pc({ ...SC, pc_mode: '1pc' })).ok, true)
+  p1.setRows([{ ...ROWS[0]!, mid: '32' }, { ...ROWS[2]!, mid: '33' }])
+  const sim = p1.acquireSlot('video', true, LOW_FIRST, { name: 'H264' }, '')
+  assert.equal((await p1.negotiate()).ok, true)
+  const offer = parseSdp(FakePC.made[0]!.remoteDescription!.sdp!)
+  const sec = offer.media.find((m) => m.mid === sim.mid)!
+  const rid = sec.ext.find((e) => e.uri.endsWith('sdes:rtp-stream-id'))
+  const rrid = sec.ext.find((e) => e.uri.endsWith('sdes:repaired-rtp-stream-id'))
+  assert.ok(rid && rrid, 'C-sym-RULE-LINK-SDP-1PC-FILL-1① — 확정본에 없어도 시뮬캐스트 발행 절은 rid · repaired-rid 확장을 싣는다')
+  const byId = new Map<number, string>()
+  for (const m of offer.media) for (const e of m.ext) {
+    assert.ok(!byId.has(e.id) || byId.get(e.id) === e.uri, `C-sym-RULE-LINK-SDP-1PC-FILL-1② — 한 BUNDLE 에 번호 ${e.id} 가 두 URI(${byId.get(e.id)} · ${e.uri})`)
+    byId.set(e.id, e.uri)
+  }
+  const info = p1.sendInfo(sim)
+  assert.equal(info?.ext['rid_extmap_id'], rid!.id, 'C-sym-RULE-LINK-SDP-1PC-FILL-1③ — answer 가 받은 번호를 rid_extmap_id 로 보고한다(없으면 서버 1003)')
+  assert.equal(p1.ridFault(sim), null, 'C-sym-RULE-LINK-SDP-1PC-FILL-1④ — answer 가 rid 확장 · rid 를 그대로 받았으면 발행을 막지 않는다')
+  const clash = simulcastSendExt({ ...SC, pc_mode: '1pc' }, [{ id: 1, uri: 'urn:ietf:params:rtp-hdrext:sdes:mid' }, { id: 10, uri: 'urn:3gpp:video-orientation' }, { id: 11, uri: 'urn:ietf:params:rtp-hdrext:toffset' }], [])
+  const ids = clash.filter((e) => /stream-id$/.test(e.uri)).map((e) => e.id)
+  assert.equal(new Set(ids).size, 2, 'C-sym-RULE-LINK-SDP-1PC-FILL-1⑤ — 서버 번호(10 · 11)를 번호표가 다른 URI 에 썼으면 rid · repaired-rid 는 서로 다른 빈 번호')
+  assert.ok(ids.every((id) => id >= 1 && id <= 14 && ![1, 4, 5, 6, 10, 11].includes(id)), 'C-sym-RULE-LINK-SDP-1PC-FILL-1⑤ — 빈 번호는 번호표 · 서버 표 · 구독 절 어디에도 없는 것')
+  p1.close()
+})
+
+test('C-sym-RULE-LINK-SDP-1PC-FILL-2 — 시뮬캐스트 발행의 answer 가 a=simulcast · rid 확장 · rid · (RTX 면) repaired-rid 를 받지 않았으면 PUBLISH_TRACKS 전에 발행 실패로 알린다 · 층을 줄인 answer 는 통과', () => {
+  const ans = (ext: string[], rids: string[], o: { sim?: boolean; rtx?: boolean } = {}): ReturnType<typeof parseSdp>['media'][number] => parseSdp(['v=0', `m=video 9 UDP/TLS/RTP/SAVPF 102${o.rtx ? ' 103' : ''}`, 'a=mid:3', 'a=rtpmap:102 H264/90000', ...(o.rtx ? ['a=rtpmap:103 rtx/90000', 'a=fmtp:103 apt=102'] : []), ...ext, ...rids.map((r) => `a=rid:${r} send`), ...(rids.length && o.sim !== false ? [`a=simulcast:send ${rids.join(';')}`] : []), ''].join('\r\n')).media[0]!
+  const RID = 'a=extmap:10 urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id'
+  const RRID = 'a=extmap:11 urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id'
+  assert.equal(simulcastAnswerFault(ans([RID], ['l', 'h']), ['l', 'h']), null, 'C-sym-RULE-LINK-SDP-1PC-FILL-2① — 맞는 answer 는 통과')
+  assert.equal(simulcastAnswerFault(ans([RID], ['l']), ['l', 'h']), null, 'C-sym-RULE-LINK-SDP-1PC-FILL-2① — 층을 줄인 answer 도 통과(RFC 8853 §5.3.2 줄임 허용)')
+  assert.equal(simulcastAnswerFault(ans([RID, RRID], ['l', 'h'], { rtx: true }), ['l', 'h']), null, 'C-sym-RULE-LINK-SDP-1PC-FILL-2① — RTX 와 repaired-rid 를 함께 받은 answer 는 통과')
+  assert.ok(simulcastAnswerFault(ans([], ['l', 'h']), ['l', 'h']), 'C-sym-RULE-LINK-SDP-1PC-FILL-2② — rid 확장을 뺀 answer 는 발행 실패(서버 1003 앞에서)')
+  assert.ok(simulcastAnswerFault(ans([RID], ['0', '1']), ['l', 'h']), 'C-sym-RULE-LINK-SDP-1PC-FILL-2③ — rid 이름을 바꾼 answer 는 발행 실패(층을 못 배우기 앞에서)')
+  assert.ok(simulcastAnswerFault(ans([RID], ['l', 'h'], { sim: false }), ['l', 'h']), 'C-sym-RULE-LINK-SDP-1PC-FILL-2④ — a=simulcast 를 뺀 answer 는 발행 실패(RFC 8853 §5.3.3 — 시뮬캐스트를 쓰지 않는다)')
+  assert.ok(simulcastAnswerFault(ans([RID], ['l', 'h'], { rtx: true }), ['l', 'h']), 'C-sym-RULE-LINK-SDP-1PC-FILL-2⑤ — RTX 를 협상했는데 repaired-rid 를 뺀 answer 는 발행 실패(서버가 RTX 를 못 배운다)')
 })
 
 test('CP-OP-PUBLISH-TRACKS② — 발행 신고 항목: video 는 codec 을 싣고 · fmtp 는 kind 무관하게 확정본에 있으면 그대로 싣는다(audio 도)', async () => {

@@ -403,7 +403,18 @@ export class PeerLink {
     if (!slot.active || !slot.room) return { mid: slot.mid, kind: slot.kind, dir: slot.active ? 'recvonly' : 'inactive', codecs: all, ext, rids: [] }
     const codecs = pickRoom(all, slot.room)
     if (!codecs.length) throw new Error(`확정본에 방 코덱 ${slot.room.name} 줄이 없다`)
-    return { mid: slot.mid, kind: slot.kind, dir: 'recvonly', codecs, ext, rids: slot.simulcast ? slot.encodings.map((e) => e.rid ?? '').filter((r) => r) : [] }
+    const rids = slot.simulcast ? slot.encodings.map((e) => e.rid ?? '').filter((r) => r) : []
+    const sendExt = rids.length && this.sc && this.mine ? Sdp.simulcastSendExt(this.sc, this.mine, ext) : ext
+    return { mid: slot.mid, kind: slot.kind, dir: 'recvonly', codecs, ext: sendExt, rids }
+  }
+
+  /** 시뮬캐스트 발행의 answer 확인(연:RULE-LINK-SDP-1PC-FILL) — 어긋나면 그 까닭 · PUBLISH_TRACKS 를 보내기 전에 부른다 */
+  ridFault(slot: SendSlot): string | null {
+    if (!slot.simulcast) return null
+    const desc = this.mode === '2pc' ? this.pub.remoteDescription : this.pub.localDescription
+    const answered = desc ? Sdp.sectionOf(Sdp.parse(desc.sdp), slot.mid) : undefined
+    if (!answered) return null
+    return Sdp.simulcastAnswerFault(answered, slot.encodings.map((e) => e.rid ?? '').filter((r) => r))
   }
 
   /** 발행 재료 — ssrc 는 내 쪽 SDP · fmtp · 확장 번호는 확정본(answer)에서(연:PUB.type.PublishTrack) */

@@ -282,14 +282,48 @@ function recvExt(sc: ServerConfig, kind: 'audio' | 'video', mine: ExtMap[] | nul
  * 1pc 한 BUNDLE 의 URI 마다 번호 하나(연:RULE-LINK-SDP-1PC-FILL 구독 m-line 의 extmap) —
  * 번호표에 그 URI 가 있으면 그 번호 · 없으면 서버 번호, 그 번호가 번호표에서 다른 URI 면 둘 어디에도 없는 가장 작은 번호(1~14).
  */
-export function onePcExtId(sc: ServerConfig, mine: ExtMap[], e: ExtMap): ExtMap {
+export function onePcExtId(sc: ServerConfig, mine: ExtMap[], e: ExtMap, taken: readonly ExtMap[] = []): ExtMap {
   const hit = mine.find((m) => m.uri === e.uri)
   if (hit) return { id: hit.id, uri: e.uri }
-  const clash = mine.find((m) => m.id === e.id && m.uri !== e.uri)
+  const clash = [...mine, ...taken].find((m) => m.id === e.id && m.uri !== e.uri)
   if (!clash) return e
-  const used = new Set([...mine.map((m) => m.id), ...sc.extmap.map((m) => m.id)])
+  const used = new Set([...mine.map((m) => m.id), ...sc.extmap.map((m) => m.id), ...taken.map((m) => m.id)])
   for (let id = 1; id <= 14; id++) if (!used.has(id)) return { id, uri: e.uri }
   return e
+}
+
+export const URI_RID = 'urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id'
+export const URI_REPAIR_RID = 'urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id'
+
+/**
+ * 1pc 시뮬캐스트 발행 절의 extmap(연:RULE-LINK-SDP-1PC-FILL 「새 발행 m-line」) — 확정본 번호 그대로에 rid · repaired-rid 가 없으면 더한다.
+ * 번호는 구독 m-line 과 같은 계산(onePcExtId) · 이 SDP 에서 이미 쓴 번호(확정본 절 · 구독 절 · 먼저 더한 것)는 피한다.
+ * 확정본에 없는 경우 = 첫 협상 영상 절이 시뮬캐스트가 아니라 엔진이 offer 에 싣지 않았을 때(Firefox 155 · context 202612/20261208b).
+ */
+export function simulcastSendExt(sc: ServerConfig, mine: ExtMap[], ext: readonly ExtMap[]): ExtMap[] {
+  const out = [...ext]
+  const taken = (): ExtMap[] => [...out, ...recvExt(sc, 'audio', mine), ...recvExt(sc, 'video', mine)]
+  for (const uri of [URI_RID, URI_REPAIR_RID]) {
+    if (out.some((e) => e.uri === uri)) continue
+    const decl = sc.extmap.find((e) => e.uri === uri)
+    if (!decl) continue
+    out.push(onePcExtId(sc, mine, decl, taken()))
+  }
+  return out
+}
+
+/**
+ * 시뮬캐스트 발행 절의 answer 확인(연:RULE-LINK-SDP-1PC-FILL · 1pc · 2pc 모두) — 어긋나면 그 까닭 · 맞으면 null.
+ * a=simulcast 없음 · rid 확장 없음 · rid 없음 · offer 밖 rid · RTX 를 협상했는데 repaired-rid 확장 없음. 층을 줄인 answer 는 통과(RFC 8853 §5.3.2).
+ */
+export function simulcastAnswerFault(answered: Section, offeredRids: readonly string[]): string | null {
+  if (!answered.simulcast) return 'answer 에 a=simulcast 가 없다'
+  if (!answered.ext.some((e) => e.uri === URI_RID)) return 'answer 에 rid 확장이 없다'
+  if (!answered.rids.length) return 'answer 에 rid 가 없다'
+  const extra = answered.rids.filter((r) => !offeredRids.includes(r))
+  if (extra.length) return `answer 의 rid ${extra.join(',')} 가 offer 에 없다`
+  if (answered.codecs.some((c) => c.rtx !== undefined) && !answered.ext.some((e) => e.uri === URI_REPAIR_RID)) return 'RTX 를 협상했는데 answer 에 repaired-rid 확장이 없다'
+  return null
 }
 
 /** 구독 m-line(연:LINK.sdp.recv) — 재료는 배정표 줄 하나뿐 · track_id 는 보지 않는다 */

@@ -30,7 +30,7 @@ export function fakePeer(): FakePeer {
     settle: (ok = true) => { for (const w of waiting.splice(0)) w({ ok }) },
     setRows: () => undefined, receiverOf: (mid: string) => rx.get(mid) ?? null, sendDc: () => false, close: () => undefined,
     acquireSlot: (kind: string) => ({ kind, transceiver: null, mid: null }), releaseSlot: () => undefined, deactivate: () => undefined,
-    sendInfo: () => null, restartWith: () => undefined, reopenDc: () => undefined, stats: async () => [],
+    sendInfo: () => null, ridFault: () => null, restartWith: () => undefined, reopenDc: () => undefined, stats: async () => [],
   }
   return p
 }

@@ -645,6 +645,7 @@ function pubPeer(): PubPeer {
       return s
     },
     releaseSlot: () => undefined, deactivate: () => undefined,
+    ridFault: () => null,
     sendInfo: (s: { kind: string; mid: string }) => ({ track: { kind: s.kind, ssrc: 1000 + Number(s.mid), mid: s.mid, pt: s.kind === 'audio' ? 111 : 102, codec: s.kind === 'audio' ? 'opus' : 'H264' }, ext: { mid_extmap_id: 1 } }),
   }
   return p

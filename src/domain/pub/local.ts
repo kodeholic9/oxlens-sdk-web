@@ -356,6 +356,11 @@ export class LocalCore {
     if (tx.action === 'add') {
       // 이 시도의 번호 — 그 응답만 받는다(연:RULE-PUB-OK 2 · 위 상태 req)
       const pid = this.st.req
+      const rid = this.slot && link?.peer ? link.peer.ridFault(this.slot) : null
+      if (rid) {
+        this.enter('pubRes', 'PUBLISH_TRACKS.local', [{ action: 'add', code: 1003, part: 'fail', pid }], negotiationFault('RID', rid))
+        return
+      }
       const info = this.slot && link?.peer ? link.peer.sendInfo(this.slot) : null
       if (!link || !info) {
         this.enter('pubRes', 'PUBLISH_TRACKS.local', [{ action: 'add', code: 1003, part: 'fail', pid }], negotiationFault('NO_SDP'))
