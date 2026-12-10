@@ -16,8 +16,8 @@
 ## 게이트
 
 ```
-npm run gate        # typecheck · arch · build · 1층        (서버 불필요)
-npm run gate:live   # 위 + 3층 정규 + 3층 갈래B            (미디어 서버 필요)
+npm run gate        # 생성본 · typecheck · arch · 3층 좌표 · build · 1층   (서버 불필요)
+npm run gate:live   # 위 + 서버 신원 + 3층 정규 + 3층 갈래B               (미디어 서버 필요)
 ```
 
 3층 전에 빌드가 강제된다 — SDK 를 고치고 빌드를 잊으면 옛 코드를 시험하고 초록을 받는다.

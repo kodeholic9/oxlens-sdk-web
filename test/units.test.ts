@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// 순수 단위 — 능력표 · 기본값 병합 · 배정표 지문 · quality · 오류형 · 장치 실패 이름
+// 순수 단위 — pc 모드 판정 · 기본값 병합 · 배정표 지문 · quality · 오류형 · 장치 실패 이름
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { decide } from '../src/platform/capability.js'
