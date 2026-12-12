@@ -9,10 +9,10 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BASE } from './env.js'
 
-/** `oxlens/oxlens-sdk-peer` — 이 저장소(`oxlens/oxlens-sdk-web`) 옆 */
-export const PEER_REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', 'oxlens-sdk-peer')
-/** oxpeer 라이브러리 · 예제는 공개 서버 저장소 `oxlens/oxlens-sfu/crates/oxpeer`(20261127 옮김) — 예제 실행 파일은 그 워크스페이스 target */
-export const SFU_REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', 'oxlens-sfu')
+/** `oxlens/oxlens-sdk-peer` — `OXLENS_SDK_PEER` 가 있으면 그 자리 · 없으면 이 저장소(`oxlens/oxlens-sdk-web`) 옆 */
+export const PEER_REPO = process.env.OXLENS_SDK_PEER ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', 'oxlens-sdk-peer')
+/** oxpeer 라이브러리 · 예제는 공개 서버 저장소 `oxlens/oxlens-sfu/crates/oxpeer` — 예제 실행 파일은 그 워크스페이스 target · `OXLENS_SFU` 가 있으면 그 자리(scope.ts 와 같은 길) */
+export const SFU_REPO = process.env.OXLENS_SFU ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', 'oxlens-sfu')
 const EXAMPLE = (name: string): string => join(SFU_REPO, 'target', 'debug', 'examples', name)
 
 /** 실행 파일 · 예제를 짓는다 — 옛 바이너리로 넘어가지 않는다 */
