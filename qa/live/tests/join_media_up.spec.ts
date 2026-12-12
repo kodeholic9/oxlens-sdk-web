@@ -37,8 +37,9 @@ test('JOINUP-01 입장 응답대로 지은 전송이 선다 · 상대 영상이 
 
   // ROOM-JOIN-SYMPTOMS-2 · 정상 SDK 는 영상이 디코딩된다(검은 화면 0) — 폭 > 0 · 디코딩된 프레임 > 0
   await expect.poll(() => videoOf(a).then((v) => v?.videoWidth ?? 0), { message: '★패킷이 오는 것과 디코딩되는 것은 다르다 — 폭 0 이면 검은 화면이다', timeout: 20_000 }).toBeGreaterThan(0)
-  const v = (await videoOf(a))!
-  expect(v.framesDecoded ?? 0, 'C-sym-R-ROOM-JOIN-SYMPTOMS-2 — 디코딩된 프레임 > 0(검은 화면 0)').toBeGreaterThan(0)
+  // ★폭(재생 요소)과 framesDecoded(getStats)는 출처가 달라 첫 프레임 순간 어긋난다 — 크로뮴은 getStats 보고를 50ms 동안 같은 것으로 돌려준다(libwebrtc rtc_stats_collector.h cache_lifetime_us).
+  //   폭이 선 바로 뒤 한 번 읽으면 그 창에 걸려 framesDecoded 0 이 나온다(탐침 8/8: 폭이 선 뒤 4.7 ~ 39.4ms 동안 0 · gate live-20261212-154623 의 빨강) — 같은 눈금으로 다시 잰다. 검은 화면이면 0 그대로라 빨강은 그대로다.
+  await expect.poll(() => videoOf(a).then((v) => v?.framesDecoded ?? 0), { message: 'C-sym-R-ROOM-JOIN-SYMPTOMS-2 — 디코딩된 프레임 > 0(검은 화면 0)', timeout: 5_000 }).toBeGreaterThan(0)
   // ★`pliCount > 0` 은 단언하지 않는다 — 서버가 입장 때 키프레임을 대신 청해 정상 SDK 도 늦은 입장에서 pliCount 가 0 이다(실측 20261125). `pliCount=0` 은 「rtcp-fb PLI 가 없다」의 서명일 뿐 그 역이 아니다 → 아래 구독 SDP 의 PLI 존재로 잰다
 
   // 구독 SDP — PLI(rtcp-fb) · transport-cc 헤더 확장
