@@ -274,6 +274,23 @@ test('C-proc-PUB.C.STAGED.nego_ok — 협상 끝 발행 항목: video 는 codec 
   } finally { proto.createOffer = orig }
 })
 
+test('C-proc-PUB.C.STAGED.nego_ok — 단일 트랙인데 내 offer 에 a=ssrc 가 없으면 발행 재료가 없다(ssrc 0 을 짓지 않는다 — 서버 1003 · 연:PUB.type.PublishTrack ssrc)', async () => {
+  const OFFER = ['v=0', 'o=- 1 2 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=group:BUNDLE 0 1', 'a=msid-semantic: WMS',
+    'm=audio 9 UDP/TLS/RTP/SAVPF 111', 'c=IN IP4 0.0.0.0', 'a=ice-ufrag:cliU', 'a=ice-pwd:cliP', 'a=fingerprint:sha-256 11:22', 'a=setup:actpass', 'a=mid:0', 'a=sendonly', 'a=rtcp-mux', 'a=rtpmap:111 opus/48000/2', 'a=msid:s0 t0',
+    'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0', 'a=mid:1', 'a=sctp-port:5000'].join('\r\n') + '\r\n'
+  FakePC.made.length = 0
+  const proto = FakePC.prototype as unknown as { createOffer: () => Promise<Desc> }
+  const orig = proto.createOffer
+  proto.createOffer = async () => ({ type: 'offer', sdp: OFFER })
+  try {
+    const pl = new PeerLink('2pc', SC, 'minptime=10;useinbandfec=1', log)
+    const aud = pl.acquireSlot('audio', false, [], { name: 'opus' }, '')
+    assert.equal((await pl.negotiate()).ok, true, '전제 — 협상 성공')
+    assert.equal(pl.sendInfo(aud), null, 'a=ssrc 없는 단일 트랙 — 발행 재료 없음(옛 판은 ssrc 0 을 실었다)')
+    pl.close()
+  } finally { proto.createOffer = orig }
+})
+
 // ══ 누락 시험 웹 SDK 1층 묶음 4 — 장치 · 획득 · 발행 손잡이 · 판정 조건 번호 ══════════════════
 
 test('C-proc-PUB.C.IDLE.on① — enable* 는 트랜시버를 더하고 발행 SDP 를 다시 조립한다(offer)', async () => {
@@ -536,6 +553,10 @@ test('C-sym-RULE-LINK-SDP-1PC-FILL-2 — 시뮬캐스트 발행의 answer 가 a=
 
 test('CP-OP-PUBLISH-TRACKS② — 발행 신고 항목: video 는 codec 을 싣고 · fmtp 는 kind 무관하게 확정본에 있으면 그대로 싣는다(audio 도)', async () => {
   FakePC.made.length = 0
+  const proto = FakePC.prototype as unknown as { createAnswer: () => Promise<Desc> }
+  const orig = proto.createAnswer
+  // 브라우저 answer 는 보내는 절마다 제 a=ssrc 를 싣는다 — 가짜 answer(받은 offer 그대로)에 그 줄을 더한다(단일 트랙 ssrc 는 a=ssrc 에서만 읽는다)
+  proto.createAnswer = async function (this: FakePC) { const d = await orig.call(this); return { ...d, sdp: (d.sdp ?? '').split('\r\n').flatMap((l) => (/^a=mid:\d+$/.test(l) ? [l, `a=ssrc:${7000 + Number(l.slice(6))} cname:cli`] : [l])).join('\r\n') } }
   const p1 = new PeerLink('1pc', null, 'minptime=10;useinbandfec=1', log)
   await p1.first1pc()
   assert.equal((await p1.complete1pc({ ...SC, pc_mode: '1pc' })).ok, true)
@@ -545,6 +566,7 @@ test('CP-OP-PUBLISH-TRACKS② — 발행 신고 항목: video 는 codec 을 싣�
   assert.equal((await p1.negotiate()).ok, true)
   const a = p1.sendInfo(aud)
   const v = p1.sendInfo(vid)
+  proto.createAnswer = orig
   assert.ok(a && v, '판정 불가 — 송신 정보를 읽어야 한다')
   assert.equal(v!.track.codec, 'H264', 'CP-OP-PUBLISH-TRACKS② — video 항목은 codec 을 싣는다')
   assert.equal(a!.track.codec, 'opus', 'CP-OP-PUBLISH-TRACKS② — audio 항목도 codec 을 싣는다')

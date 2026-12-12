@@ -428,7 +428,10 @@ export class PeerLink {
     const conf = ans.media.find((m) => m.mid === slot.mid)
     if (!mine || !conf || !conf.codecs.length) return null
     const c = conf.codecs[0]!
-    const ssrc = slot.simulcast ? 0 : (mine.fid ? mine.fid[0] : mine.ssrcs[0] ?? 0)
+    // 단일 트랙의 ssrc 는 내 offer 의 a=ssrc 뿐 — 없으면 짓지 않고 발행 재료 없음(0 이면 서버 1003 · 연:PUB.type.PublishTrack ssrc)
+    const own = mine.fid ? mine.fid[0] : mine.ssrcs[0]
+    if (!slot.simulcast && !own) return null
+    const ssrc = slot.simulcast ? 0 : own!
     const t: { kind: 'audio' | 'video'; ssrc: number; mid: string; pt: number; codec?: string; fmtp?: string; rtx_pt?: number; rtx_ssrc?: number } = { kind: slot.kind, ssrc, mid: slot.mid, pt: c.pt }
     t.codec = Sdp.codecName(c)
     if (c.fmtp) t.fmtp = c.fmtp
