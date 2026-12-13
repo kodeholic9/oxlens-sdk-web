@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-PUB-API acquire · enable* · publish · SDK:RULE-SRC-PROFILE · SDK:RULE-SRC-DEVICES · SDK:RULE-SRC-DEVICE-WATCH · SDK:RULE-SRC-MIC-REGRAB · SDK:IMPL-SRC-BLOCKS Source · SDK:RULE-ROOM-PERMISSION-BITS 자동 발행을 멈춘다 · SDK:RULE-MOD-TEARDOWN · SDK:IMPL-MOD-TABLE media-registry · SDK:RULE-MOD-AREA-MIRROR domain/pub · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-PUB-API acquire · enable* · publish · SDK:RULE-SRC-PROFILE · SDK:RULE-SRC-DEVICES · SDK:RULE-SRC-DEVICE-WATCH · SDK:RULE-SRC-MIC-REGRAB · SDK:IMPL-SRC-BLOCKS Source · SDK:RULE-ROOM-PERMISSION-BITS 자동 발행을 멈춘다 · SDK:RULE-MOD-TEARDOWN · SDK:IMPL-MOD-TABLE media-registry · SDK:RULE-MOD-AREA-MIRROR domain/pub · SDK:RULE-PLAT-WEB-MIC-FIRST 앞 마이크 · model: claude-opus-5-5
 // 옛 domain/media-registry.ts 의 발행 몫(로컬 트랙 목록 · 획득 · 장치 정책)을 다시 지었다 — 재생(Playback)은 trk/ · 진단 수집은 domain/diag(가로지름) 로 옮겼다.
 import type { Publication } from '../../internal/wire/ws.js'
 import { Emitter } from '../../platform/emitter.js'
@@ -14,7 +14,7 @@ import type { FloorCore } from '../flr/core.js'
 import { LocalCore, type Owner, type Source, type Profile, type TrackOptions } from './local.js'
 
 /** 발행이 읽는 createClient 설정(정책:sdk) */
-export type PubSettings = Pick<Settings, 'wakeDetectMs' | 'micColdAfterMs' | 'simulcastLayers' | 'screenShare' | 'cameraCapture' | 'deviceAcquireTimeoutMs' | 'silenceWindowMs' | 'opusFmtpDefault'>
+export type PubSettings = Pick<Settings, 'wakeDetectMs' | 'micColdAfterMs' | 'simulcastLayers' | 'screenShare' | 'cameraCapture' | 'deviceAcquireTimeoutMs' | 'silenceWindowMs' | 'opusFmtpDefault' | 'micFirst'>
 
 /** 불투명 문자열을 상태기의 작은 수로 — 같은지만 본다 · 0 은 내지 않는다(SDK:RULE-MOD-BINDING-VALUES) */
 class Ids {
@@ -101,6 +101,9 @@ export function followPlan(o: { kind: 'audioinput' | 'videoinput'; on: string | 
   return { act: 'switch', to, why: gone ? 'gone' : back ? 'back' : added ? 'added' : alias === 'moved' ? 'default_moved' : 'default_shrunk' }
 }
 
+/** 앞 마이크를 닫는 까닭 — 새 입력이 열림(획득 · 다시 잡기 · 외부 트랙 · 발행) · 들어가 있는 방 없음 · close() (SDK:RULE-PLAT-WEB-MIC-FIRST) */
+export type LeadClose = 'acquire' | 'regrab' | 'external' | 'publish' | 'no_room' | 'close'
+
 /** 기준 목록을 세는 때 — 브라우저 장치 바뀜 사건 · 앱의 목록 읽기 · SDK 획득 성공 */
 type WatchCause = 'devicechange' | 'list' | 'capture'
 
@@ -132,6 +135,12 @@ export class MediaRegistry {
   /** 핫플러그 — 만들 때(로비) · connect() 에 달고 close() 에 뗀다(클라이언트를 붙잡지 않는다 · SDK:RULE-API-HANDLES) */
   private readonly onDevices = (): void => void this.observe('devicechange').catch(() => undefined)
   private watching = false
+  /** 앞 마이크 — 입장 때 받는 소리보다 먼저 연 입력(보내지 않는다 · SDK:RULE-PLAT-WEB-MIC-FIRST) */
+  private lead: MediaStreamTrack | null = null
+  /** 여는 중인 앞 마이크 — 겹친 join 이 같은 여닫음을 기다린다 */
+  private leading: Promise<void> | null = null
+  /** close() 뒤 — 여는 중이던 앞 마이크는 열리는 대로 닫는다 */
+  private shut = false
 
   constructor(readonly cfg: PubSettings, readonly book: LogBook, readonly links: ReadonlyMap<string, LinkCore>, private readonly rooms: RoomTable) {
     this.log = book.scope('pub')
@@ -270,6 +279,49 @@ export class MediaRegistry {
     }
   }
 
+  // ── 앞 마이크(SDK:RULE-PLAT-WEB-MIC-FIRST) — 받는 소리보다 먼저 연 입력 · 새 입력이 열린 뒤에 닫는다 ─────
+
+  /** 지금 쥔 앞 마이크(없으면 null) — media.leadMic */
+  get leadMic(): MediaStreamTrack | null { return this.lead !== null && this.lead.readyState === 'live' ? this.lead : null }
+
+  /** 이 클라이언트에 산 마이크 입력이 있나 — SDK 마이크 트랙(cold 로 반납한 것은 없다) · 앞 마이크 */
+  private micLive(): boolean {
+    return this.leadMic !== null || [...this.tracks].some((t) => t.kind === 'audio' && !t.ended && t.track.readyState === 'live')
+  }
+
+  /** join 이 입장 요청 전에 부른다 — micFirst 이고 산 입력이 없으면 연다 · 못 열면 로그만(입장은 그대로) */
+  openLead(): Promise<void> {
+    if (!this.cfg.micFirst || this.shut) return Promise.resolve()
+    if (this.leading) return this.leading
+    if (this.micLive()) return Promise.resolve()
+    const run = (async () => {
+      try {
+        const deviceId = this.preferred.audioinput
+        const t = await capture({ kind: 'audio', deviceId, constraints: this.constraintsFor('audio', 'microphone', 'ptt', {}), timeoutMs: this.cfg.deviceAcquireTimeoutMs })
+        // 여는 동안 SDK 마이크가 섰으면 앞 마이크는 쓸 데가 없다
+        if (this.shut || this.micLive()) { t.stop(); return }
+        this.lead = t
+        this.book.record('PUB', 'mic_first', 'closed', 'opened', 'SDK.mic_first', 'join')
+      } catch (e) {
+        this.log.warn('앞 마이크를 열지 못했다 — 입장은 그대로', { err: e instanceof Error ? e.name : String(e) })
+        this.book.record('PUB', 'mic_first', 'closed', 'closed', 'SDK.mic_first', 'open_failed')
+      }
+    })()
+    this.leading = run.finally(() => { this.leading = null })
+    return this.leading
+  }
+
+  /** 새 마이크 입력이 열렸다 — 그 뒤에 앞 마이크를 닫는다(입력이 0 이 되는 틈이 없다) */
+  micOpened(cause: LeadClose): void { this.closeLead(cause) }
+
+  closeLead(cause: LeadClose): void {
+    const t = this.lead
+    if (t === null) return
+    this.lead = null
+    t.stop()
+    this.book.record('PUB', 'mic_first', 'opened', 'closed', 'SDK.mic_first', cause)
+  }
+
   // ── Source — 획득(SDK:RULE-SRC-PROFILE 프로필 = duplex 기본) ─────────────
 
   /** 획득 제약 — 프로필의 캡처 축 · 앱 값이 덮는다 · 영상은 정책서 cameraCapture · screenShare */
@@ -306,6 +358,7 @@ export class MediaRegistry {
     // 권한이 막 풀렸을 수 있다 — 기준 목록을 다시 센다(SDK:RULE-SRC-DEVICE-WATCH)
     if (source !== 'screen') void this.observe('capture').catch(() => undefined)
     if (kind === 'video' && source === 'camera') this.cameraOpened()
+    if (kind === 'audio') this.micOpened('acquire')
     if (source === 'screen') {
       const hint = o.encoding?.contentHint ?? this.cfg.screenShare.contentHint
       if (hint) track.contentHint = hint
@@ -315,6 +368,7 @@ export class MediaRegistry {
 
   /** 예외 경로 — SDK 가 소스를 못 잡는 트랙(캔버스 · 파일) · owner external(장치 수명 관리 대상 아님) */
   external(kind: 'audio' | 'video', source: Source, track: MediaStreamTrack, o: TrackOptions): LocalCore {
+    if (kind === 'audio' && track.readyState === 'live') this.micOpened('external')
     return new LocalCore(this, kind, source, track, 'external', o)
   }
 
@@ -396,6 +450,8 @@ export class MediaRegistry {
   /** client.close() — 통보는 LEAVE 하나(이미 나갔다) · 로컬만 내린다 · 앱 소유 획득 트랙은 남긴다(SDK:RULE-MOD-TEARDOWN) */
   closeForApp(): void {
     for (const t of [...this.tracks]) t.dispose(t.owner !== 'app')
+    this.shut = true
+    this.closeLead('close')
     this.watchDevices(false)
   }
 }

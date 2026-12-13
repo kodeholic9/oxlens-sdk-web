@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-ROOM-API join · SDK:IMPL-AFF-SPEAKING-ROOM · SDK:RULE-MOD-AREA-MIRROR domain/room · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-ROOM-API join · SDK:IMPL-AFF-SPEAKING-ROOM · SDK:RULE-MOD-AREA-MIRROR domain/room · SDK:RULE-PLAT-WEB-MIC-FIRST 앞 마이크 · model: claude-opus-5-5
 // 옛 domain/session.ts 의 방 부분(join · dropRoom)을 옮겨 왔다.
 import type { Core } from '../ses/core.js'
 import type { Reply } from '../../internal/ses/signaling.js'
@@ -25,6 +25,8 @@ export class RoomTable extends Map<string, RoomCore> {
     const live = this.get(roomId)
     // 살아 있는 Room 이면 그것을 — 재구축이 내려 다시 들어갈 방(rs NONE · rejoin)도 살아 있다(SDK:RULE-API-HANDLES · 옛 핸들이 joining 에 굳지 않게)
     if (live && (live.st.rs !== 'NONE' || live.st.rejoin)) return live.joined()
+    // 받는 소리보다 마이크를 먼저 — 입장 요청 전에 앞 마이크(SDK:RULE-PLAT-WEB-MIC-FIRST)
+    await this.core.media.openLead()
     const room = new RoomCore(this.core, roomId, opts)
     this.set(roomId, room)
     const joined = await room.start()
@@ -35,6 +37,7 @@ export class RoomTable extends Map<string, RoomCore> {
 
   drop(room: RoomCore): void {
     if (this.get(room.id) === room) this.delete(room.id)
+    if (this.size === 0) this.core.media.closeLead('no_room')
   }
 
   // ── 소속(AFF)이 방 목록을 지나 쓰는 것 — 소속은 세션 영역을 부르지 않는다(may_use) ─────

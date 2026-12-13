@@ -627,6 +627,7 @@ export class LocalCore {
       this.roomId = room.id
       this.st = { ...this.st, half: duplex === 'half', sfu: this.media.ids.id(`sfu:${room.sfuId ?? ''}`), room: this.media.ids.id(`room:${room.id}`) }
       this.media.register(this)
+      if (this.kind === 'audio' && this.track.readyState === 'live') this.media.micOpened('publish')
       if (this.kind === 'audio' && this.owner !== 'external') this.applyCapture()
       const p = new Promise<void>((resolve, reject) => { this.waiter = { resolve, reject } })
       this.enter('on', 'app', [])
@@ -785,6 +786,7 @@ export class LocalCore {
   private async acquireAgain(deviceId?: string): Promise<MediaStreamTrack> {
     const t = await capture({ kind: this.kind, screen: this.source === 'screen', deviceId: deviceId ?? this.opts.deviceId, constraints: this.media.constraintsFor(this.kind, this.source, this.profile, this.opts), timeoutMs: this.opts.timeoutMs ?? this.media.cfg.deviceAcquireTimeoutMs })
     if (this.kind === 'video' && this.source === 'camera') this.media.cameraOpened()
+    if (this.kind === 'audio') this.media.micOpened('regrab')
     return t
   }
 

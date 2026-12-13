@@ -62,6 +62,8 @@ export interface ClientOptions {
   readonly pttTailMs?: number | null
   /** 반이중 마이크가 송출 게이트가 닫힌 뒤 무발화로 cold(트랙 정지 · 장치 반납)에 내려가기까지(ms · 0 = 곧바로 · Infinity = 내리지 않는다 — SDK:RULE-FLR-MIC-POWER) */
   readonly micColdAfterMs?: number | null
+  /** 입장 때 받는 소리보다 마이크를 먼저 연다(앞 마이크 · 웹 전용 · 기본 false — SDK:RULE-PLAT-WEB-MIC-FIRST) */
+  readonly micFirst?: boolean | null
 }
 
 export interface Settings {
@@ -90,6 +92,7 @@ export interface Settings {
   readonly silenceWindowMs: number
   readonly adaptiveStreamSettleMs: number
   readonly micColdAfterMs: number
+  readonly micFirst: boolean
   readonly pttTailMs: number
   readonly playoutDelayMs: number | null
   readonly quality: typeof DEFAULTS.quality
@@ -133,6 +136,7 @@ export function settle(o: ClientOptions): Settings {
     silenceWindowMs: pick(o.silenceWindowMs, DEFAULTS.silenceWindowMs),
     adaptiveStreamSettleMs: pick(o.adaptiveStreamSettleMs, DEFAULTS.adaptiveStreamSettleMs),
     micColdAfterMs: coldAfter(o.micColdAfterMs),
+    micFirst: pick(o.micFirst, false),
     pttTailMs: Math.max(0, pick(o.pttTailMs, DEFAULTS.pttTailMs)),
     playoutDelayMs: DEFAULTS.playoutDelayMs,
     quality: DEFAULTS.quality,

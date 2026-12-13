@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:RULE-API-HANDLES OxLensClient · SDK:IMPL-SES-API · SDK:IMPL-AFF-SPEAKING-ROOM · SDK:IMPL-PUB-API media · SDK:RULE-SRC-DEVICES · SDK:RULE-DIAG-EVENTS · SDK:IMPL-CHAT-API chat · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:RULE-API-HANDLES OxLensClient · SDK:IMPL-SES-API · SDK:IMPL-AFF-SPEAKING-ROOM · SDK:IMPL-PUB-API media · SDK:RULE-SRC-DEVICES · SDK:RULE-DIAG-EVENTS · SDK:IMPL-CHAT-API chat · SDK:RULE-PLAT-WEB-MIC-FIRST 앞 마이크 · model: claude-opus-5-5
 import { Core, type SessionInfo, type SessionState, type Health, type Quality, type Transition } from '../domain/ses/core.js'
 import type { ClientOptions } from '../domain/defaults.js'
 import type { LinkInfo } from '../domain/link/core.js'
@@ -78,6 +78,9 @@ export class Media {
   }
 
   get tracks(): LocalTrack[] { return [...this.core.media.tracks].map(localOf) }
+
+  /** 앞 마이크 — micFirst 가 입장 때 받는 소리보다 먼저 연 입력(보내지 않는다 · 없으면 null · 웹 전용 — SDK:RULE-PLAT-WEB-MIC-FIRST) */
+  get leadMic(): MediaStreamTrack | null { return this.core.media.leadMic }
 
   /** 획득만 — 접속 · 방 · 발언 방이 없어도 된다 · 전부 아니면 전무 · owner 'app' */
   async acquire(req: { microphone?: TrackOptions | boolean; camera?: TrackOptions | boolean; screen?: TrackOptions | boolean }): Promise<LocalTrack[]> {
