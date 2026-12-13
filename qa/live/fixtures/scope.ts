@@ -131,7 +131,7 @@ export async function getRoom(roomId: string): Promise<{ status: number; body: {
  * 그때까지 서버 저장소의 `chat_seed`(게이트웨이와 같은 저장소 코드)로 준비한다. 저장소 자리는 개발 형상의 `[chat] db`.
  */
 export function ensureSpace(spaceId: string, users: string[]): void {
-  const sfu = process.env.OXLENS_SFU ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../oxlens-sfu')
+  const sfu = process.env.OXE2E_SERVER_REPO ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../oxlens-sfu')
   const sys = fs.readFileSync(path.join(sfu, 'dev', 'system.node-a.toml'), 'utf8')
   const db = /\[chat\][^[]*?db\s*=\s*"([^"]+)"/.exec(sys)?.[1]
   if (!db) throw new Error('개발 형상에 [chat] db 가 없다 — 채팅 시험을 못 한다')
