@@ -2,10 +2,6 @@
 // ★확인이 아니라 clear — 전제 검사는 남아 있다를 알려줄 뿐 해결하지 않는다.
 // 시험마다 user_id 를 가르면 서버 Peer 재사용이 아예 안 일어난다(가장 확실한 대응).
 import { BrowserContext, Page, expect } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
-import fs from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { BASE, PAGE, roomFor, userFor } from './env.js'
 
 export interface Participant {
@@ -126,18 +122,14 @@ export async function getRoom(roomId: string): Promise<{ status: number; body: {
   return { status: res.status, body: await res.json().catch(() => ({})) as { code?: number } }
 }
 
-/**
- * 채팅 공간 — 만들고 멤버를 넣는다. ★공간 관리 입구는 아직 정하지 않았다(연:CAND-CHAT-SPACE-ADMIN) —
- * 그때까지 서버 저장소의 `chat_seed`(게이트웨이와 같은 저장소 코드)로 준비한다. 저장소 자리는 개발 형상의 `[chat] db`.
- */
-export function ensureSpace(spaceId: string, users: string[]): void {
-  const sfu = process.env.OXE2E_SERVER_REPO ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../oxlens-sfu')
-  const sys = fs.readFileSync(path.join(sfu, 'dev', 'system.node-a.toml'), 'utf8')
-  const db = /\[chat\][^[]*?db\s*=\s*"([^"]+)"/.exec(sys)?.[1]
-  if (!db) throw new Error('개발 형상에 [chat] db 가 없다 — 채팅 시험을 못 한다')
-  const exe = path.join(sfu, 'target', 'debug', 'chat_seed')
-  execFileSync(exe, [db, 'space', spaceId])
-  if (users.length) execFileSync(exe, [db, 'join', spaceId, ...users])
+/** 채팅 공간 — 만들고 멤버를 넣는다. 제품 입구 `POST /spaces`(연:CHAT.http.CREATE_SPACE — 있으면 그대로 · 이미 멤버면 성공). */
+export async function ensureSpace(spaceId: string, users: string[]): Promise<void> {
+  const res = await fetch(`${BASE}/spaces`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${await userToken('qa-admin')}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ space_id: spaceId, members: users }),
+  })
+  if (res.status !== 201) throw new Error(`POST /spaces ${spaceId} → ${res.status} ${await res.text()}`)
 }
 
 export { expect }

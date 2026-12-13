@@ -624,7 +624,7 @@ test('TOUR-20 채팅 — 실시간 · 따라잡기 · 관계 접기 · 목록 ·
   const SPACE = S20.room(`space_${STAMP.replace('-', '')}`)
   const c = new Capture(S20, browser)
   c.mark('ensureSpace')
-  ensureSpace(SPACE, [S20.user('A'), S20.user('B'), S20.user('C')])
+  await ensureSpace(SPACE, [S20.user('A'), S20.user('B'), S20.user('C')])
   // A · B 는 entry node(node-a) hub · C 는 node-b hub 에 붙는다 — 다른 node 로 가는 실시간(oxmesh sess 토큰)
   const a = await c.open('A')
   const b = await c.open('B')

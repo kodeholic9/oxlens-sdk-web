@@ -24,10 +24,8 @@ const API_KEY = process.env.OXLENS_API_KEY ?? 'ox_k_demo'                 // 서
 const API_SECRET = process.env.OXLENS_API_SECRET ?? 'ox_s_demo'
 const HTTPS = process.argv.includes('--https')
 const RECORD = process.env.OXLENS_RECORD === '1'                          // 방을 발언 파일을 녹음하는 방으로 만든다(record ['talk'] — 연:ROOM.http.CREATE_ROOM)
-// 개발 형상만 — 채팅 공간은 아직 관리 입구가 없어(연:CAND-CHAT-SPACE-ADMIN) 서버의 시험 도구 chat_seed 로 방 id 의 공간을 만들고 들어온 사람을 멤버로 넣는다.
-// 무전 방은 room_id 가 곧 space_id 다(연:RULE-CHAT-SPACE). 둘 다 없으면 공간을 만들지 않는다(채팅 패널은 「공간 없음」을 보인다).
-const CHAT_SEED = process.env.OXLENS_CHAT_SEED                           // 예: ../oxlens-sfu/target/debug/chat_seed
-const CHAT_DB = process.env.OXLENS_CHAT_DB                               // 서버 시스템 파일 [chat] db 와 같은 값(예: sqlite:/tmp/oxlens/chat.db)
+// 채팅 — 방 id 의 공간을 hub 의 공간 관리 입구 POST /spaces(연:CHAT.http.CREATE_SPACE)로 만들고 들어온 사람을 멤버로 넣는다.
+// 무전 방은 room_id 가 곧 space_id 다(연:RULE-CHAT-SPACE). hub 에 채팅이 없으면 공간이 없다(채팅 패널은 「공간 없음」을 보인다).
 const HUB = new URL(BASE)
 const HUB_PATH = HUB.pathname.replace(/\/+$/, '')                         // 클라 접두 — 루트면 ''
 const CERTS = join(HERE, '.certs')
@@ -51,10 +49,12 @@ async function createRoom(roomId, token) {
   if (!r.ok && r.status !== 409) throw new Error(`rooms ${r.status}`)   // 409 = 이미 있다
 }
 
-function seedSpace(roomId, userId) {
-  if (!CHAT_SEED || !CHAT_DB) return
-  execFileSync(CHAT_SEED, [CHAT_DB, 'space', roomId], { stdio: 'pipe' })
-  execFileSync(CHAT_SEED, [CHAT_DB, 'join', roomId, userId], { stdio: 'pipe' })
+async function seedSpace(roomId, userId, token) {
+  const r = await fetch(`${BASE}/spaces`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ space_id: roomId, members: [userId] }),
+  })
+  if (r.status !== 201) console.warn(`spaces ${roomId} ${r.status} ${await r.text()}`)
 }
 
 function json(res, status, body) {
@@ -155,7 +155,7 @@ async function handle(req, res) {
       if (typeof userId !== 'string' || !userId || typeof roomId !== 'string' || !roomId) return json(res, 400, { error: 'userId · roomId' })
       const token = await tokenFor(userId)
       await createRoom(roomId, token)
-      seedSpace(roomId, userId)
+      await seedSpace(roomId, userId, token)
       return json(res, 200, { token, base: HTTPS ? `https://${req.headers.host}${HUB.pathname}` : BASE })
     } catch (e) {
       return json(res, 502, { error: String(e instanceof Error ? e.message : e) })
@@ -182,6 +182,6 @@ if (HTTPS) {
   })
 } else {
   createServer(handle).listen(PORT, () => {
-    console.log(`oxlens sample  http://localhost:${PORT}   (hub ${BASE}${RECORD ? ' · 녹음 방' : ''}${CHAT_SEED && CHAT_DB ? ` · 채팅 공간 준비 ${CHAT_DB}` : ''})`)
+    console.log(`oxlens sample  http://localhost:${PORT}   (hub ${BASE}${RECORD ? ' · 녹음 방' : ''})`)
   })
 }

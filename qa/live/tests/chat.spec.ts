@@ -14,7 +14,7 @@ interface Note { detail: { spaceId: string; source: string; msgs: { msgId: strin
 
 test('CHAT-01 방에 안 들어가도 멤버에게 가고 보낸 사람에게는 안 돌아온다', { annotation: { type: 'spec', description: 'CP-OP-MESSAGE · SD-EVENT-MESSAGES' } }, async ({ browser }) => {
   const ctx = await browser.newContext()
-  ensureSpace(SPACE, [S.user('U01'), S.user('U02')])
+  await ensureSpace(SPACE, [S.user('U01'), S.user('U02')])
   const a = await S.open(ctx, { userId: S.user('U01') })
   const b = await S.open(ctx, { userId: S.user('U02') })
   const content = `들리나 ${Date.now()}`
@@ -42,7 +42,7 @@ test('CHAT-01 방에 안 들어가도 멤버에게 가고 보낸 사람에게는
 test('CHAT-02 멤버가 아닌 공간에는 못 보낸다', { annotation: { type: 'spec', description: 'CP-CODE-NOT-SPACE-MEMBER' } }, async ({ browser }) => {
   const ctx = await browser.newContext()
   const other = S.room('other')
-  ensureSpace(other, [S.user('U01')])
+  await ensureSpace(other, [S.user('U01')])
   const p = await S.open(ctx, { userId: S.user('U03') })
 
   await expect(p.call('chatSend', other, 'x')).rejects.toThrow()
@@ -51,7 +51,7 @@ test('CHAT-02 멤버가 아닌 공간에는 못 보낸다', { annotation: { type
 test('CHAT-03 접속하지 않던 멤버가 따라잡기를 부르면 못 받은 메시지와 자기 추가 메시지가 온다', { annotation: { type: 'spec', description: 'CP-OP-CATCHUP · CP-OP-MESSAGES · SD-EVENT-MESSAGES' } }, async ({ browser }) => {
   const ctx = await browser.newContext()
   const space = S.room(`catchup_${Date.now()}`)  // 회차마다 새 공간 — 개발 채팅 DB 는 회차를 넘어 남아 이미 멤버면 추가 메시지가 새로 안 생긴다
-  ensureSpace(space, [S.user('U04'), S.user('U05')])
+  await ensureSpace(space, [S.user('U04'), S.user('U05')])
   const a = await S.open(ctx, { userId: S.user('U04') })
   const content = `늦게 온 사람 ${Date.now()}`
   await a.call('chatSend', space, content)
@@ -70,7 +70,7 @@ interface UpNote { detail: { spaceId: string; msgs: { msgId: string; content: st
 test('CHAT-04 고침 · 반응 · 지움은 원본을 가리키는 새 메시지 — 받는 쪽은 원본에 접어 updates 로 · 지운 뒤 다시 받아도 본문이 없다', { annotation: { type: 'spec', description: 'CP-OP-MESSAGE · CP-CODE-REF-DELETED · SD-EVENT-MESSAGES' } }, async ({ browser }) => {
   const ctx = await browser.newContext()
   const space = S.room(`rel_${Date.now()}`)
-  ensureSpace(space, [S.user('U06'), S.user('U07')])
+  await ensureSpace(space, [S.user('U06'), S.user('U07')])
   const a = await S.open(ctx, { userId: S.user('U06') })
   const b = await S.open(ctx, { userId: S.user('U07') })
   const post = await a.call<{ msgId: string }>('chatSend', space, '원본 글')

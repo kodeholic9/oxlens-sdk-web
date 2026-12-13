@@ -156,6 +156,9 @@ export const RetiredCodes: readonly number[] = [2007, 3003, 3007]
 /** HTTP 접속점 — 메서드 · {base} 아래 경로 · 성공 상태 */
 export const Endpoint = {
   REC_FILE: { method: 'GET', path: '/rec/{space_id}/{file}', status: 200 },
+  CREATE_SPACE: { method: 'POST', path: '/spaces', status: 201 },
+  ADD_MEMBER: { method: 'POST', path: '/spaces/{space_id}/members', status: 200 },
+  REMOVE_MEMBER: { method: 'DELETE', path: '/spaces/{space_id}/members/{user_id}', status: 200 },
   LIST_ROOMS: { method: 'GET', path: '/rooms', status: 200 },
   CREATE_ROOM: { method: 'POST', path: '/rooms', status: 201 },
   GET_ROOM: { method: 'GET', path: '/rooms/{room_id}', status: 200 },
@@ -391,6 +394,43 @@ export interface TrackEntry {
 export interface RecFileParams {
   readonly space_id: string
   readonly file: string
+}
+
+/** CHAT.http.CREATE_SPACE.req — POST /spaces 공간 만들기 */
+export interface CreateSpaceReq {
+  readonly space_id: string
+  readonly members?: string[]
+  readonly visibility?: "shared" | "joined"
+}
+
+/** CHAT.http.CREATE_SPACE.res — POST /spaces 공간 만들기 */
+export interface CreateSpaceRes {
+  readonly space_id: string
+  readonly visibility: "shared" | "joined"
+}
+
+/** CHAT.http.ADD_MEMBER.params — POST /spaces/{space_id}/members 멤버 넣기 */
+export interface AddMemberParams {
+  readonly space_id: string
+}
+
+/** CHAT.http.ADD_MEMBER.req — POST /spaces/{space_id}/members 멤버 넣기 */
+export interface AddMemberReq {
+  readonly user_id: string
+}
+
+/** CHAT.http.ADD_MEMBER.res — POST /spaces/{space_id}/members 멤버 넣기 */
+export interface AddMemberRes {
+}
+
+/** CHAT.http.REMOVE_MEMBER.params — DELETE /spaces/{space_id}/members/{user_id} 멤버 빼기 */
+export interface RemoveMemberParams {
+  readonly space_id: string
+  readonly user_id: string
+}
+
+/** CHAT.http.REMOVE_MEMBER.res — DELETE /spaces/{space_id}/members/{user_id} 멤버 빼기 */
+export interface RemoveMemberRes {
 }
 
 /** ROOM.http.LIST_ROOMS.res — GET /rooms 방 목록 */
