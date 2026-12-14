@@ -2,7 +2,7 @@
 // ★실측(probe) — 파이어폭스 구독자가 코덱이 섞인 전이중 영상을 받아 디코딩하는가(context 202612/20261214b 안 B).
 //   mixed_codec.spec.ts 를 firefox-probe 로 돌리면 발행자도 파이어폭스라 H264 를 못 보낸다(Playwright 파이어폭스는 OpenH264 가 없어
 //   H264 인코딩 0 · 크로뮴 → 파이어폭스 직접 연결의 H264 디코딩은 된다 — 20261215 서버 뺀 대조). 그래서 한 축만 바꾼다 —
-//   ★발행자는 크로뮴(이 프로젝트의 browser) · 수신자만 파이어폭스. 단언은 MIXED-CODEC-01 · 02 와 같다.
+//   ★발행자는 크로뮴(이 프로젝트의 browser) · 수신자만 파이어폭스(2pc 고정). 단언은 MIXED-CODEC-01 · 02 와 같다.
 //   판정이 아니라 수치다 — 정규 게이트 밖(chromium-probe).
 import { firefox, test, type Browser } from '@playwright/test'
 import { Participant, Scope, ensureRoom, expect } from '../../fixtures/scope.js'
@@ -42,7 +42,10 @@ async function firefoxRx(id: string): Promise<Participant> {
     const Orig = W.RTCPeerConnection
     W.RTCPeerConnection = new Proxy(Orig, { construct(t, args) { const pc = Reflect.construct(t, args) as RTCPeerConnection; W.__pcs.push(pc); return pc } })
   })
-  return S.open(ctx, { userId: S.user(id) })
+  // ★2pc 로 못 박는다 — 파이어폭스는 1pc 에서 서지 않는다(SDK:RULE-PLAT-PC-MODE 브라우저 행). 'auto' 도 브라우저면 2pc 지만 기본값에 기대지 않는다
+  const p = await S.open(ctx, { userId: S.user(id), pcMode: '2pc' })
+  expect((await p.call<{ pcMode: string }>('session')).pcMode, '파이어폭스 수신자는 2pc').toBe('2pc')
+  return p
 }
 
 interface Rx { ssrc: number; pt: number | null; mime: string | null; framesDecoded: number; keyFramesDecoded: number | null; bytes: number }
@@ -63,7 +66,7 @@ async function rx(p: Participant, ssrc: number): Promise<Rx | null> {
   }, ssrc)
 }
 
-test('MIXED-CODEC-FFRX-01 파이어폭스 구독자 — 방 코덱(H264)과 VP8 전이중 영상을 함께 디코딩한다', async ({ browser }) => {
+test('MIXED-CODEC-FFRX-01 파이어폭스 구독자 — 방 코덱(H264)과 VP8 전이중 영상을 함께 디코딩한다', { annotation: { type: 'spec', description: 'C-sym-RULE-LINK-SDP-SUB-MLINE-5' } }, async ({ browser }) => {
   const room = S.room()
   await ensureRoom(room)
   const ctx = await browser.newContext()
@@ -82,7 +85,7 @@ test('MIXED-CODEC-FFRX-01 파이어폭스 구독자 — 방 코덱(H264)과 VP8 
   expect(sb.ssrc).not.toBe(sc.ssrc)
 })
 
-test('MIXED-CODEC-FFRX-02 파이어폭스 구독자 — 같은 구독 줄에 H264 → VP8 → H264 가 이어 실려도 재협상 없이 디코딩한다', async ({ browser }) => {
+test('MIXED-CODEC-FFRX-02 파이어폭스 구독자 — 같은 구독 줄에 H264 → VP8 → H264 가 이어 실려도 재협상 없이 디코딩한다', { annotation: { type: 'spec', description: 'K-sym-RULE-MOD-BINDING-VALUES-3' } }, async ({ browser }) => {
   const room = S.room()
   await ensureRoom(room)
   const ctx = await browser.newContext()
