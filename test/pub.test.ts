@@ -445,6 +445,21 @@ test('SD-API-LOCAL-TRACK-SET-MUTED — setDuplex 뒤 enabled=true · 반이중 �
   assert.equal(x.r.ws.requests(Op.TRACK_SET).length, sets2, 'SD-API-LOCAL-TRACK-SET-MUTED② — wire 0')
 })
 
+test('SDK:RULE-SRC-PROFILE setEncoding codec — 코덱은 트랙을 만드는 옵션으로만 · setEncoding 에 codec 이 있으면 wire 전 STATE_CODEC_FIXED(code 0) · 다른 값도 싣지 않는다(context 202612/20261214b)', async () => {
+  const x = await pubUp()
+  const cam = x.r.c.media.enableCamera({ encoding: { codec: 'VP8' } })
+  await settlePublish(x, 't-cam')
+  const c = await cam
+  const sender = x.peer.slots.at(-1)!.transceiver.sender
+  const params = sender.params.length
+  const frames = x.r.ws.sent.length
+  const e = await c.setEncoding({ codec: 'H264', maxBitrate: 300_000 }).catch((err: unknown) => err)
+  assert.ok(e instanceof OxLensError && e.category === 'state' && e.name === 'STATE_CODEC_FIXED' && e.code === 0, 'setEncoding({codec}) → STATE_CODEC_FIXED(code 0)')
+  assert.deepEqual([sender.params.length, x.r.ws.sent.length], [params, frames], '거절하면 setParameters 0 · wire 0')
+  await c.setEncoding({ maxBitrate: 300_000 })
+  assert.equal(sender.params.length, params + 1, 'codec 이 없으면 그대로 setParameters')
+})
+
 test('SD-API-LOCAL-TRACK-STATE — 상태는 한 칸씩(acquired → staged → registered → sending) · 반이중 마이크는 registered 가 정상', async () => {
   const x = await pubUp()
   const [a] = await x.r.c.media.acquire({ microphone: true })

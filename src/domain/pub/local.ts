@@ -739,6 +739,7 @@ export class LocalCore {
   setEncoding(e: VideoEncoding & AudioEncoding): Promise<void> {
     return this.locked(async () => {
       if (this.ended) throw closedFault()
+      if (e.codec !== undefined) throw stateFault('STATE_CODEC_FIXED')
       this.opts = { ...this.opts, encoding: { ...(this.opts.encoding ?? {}), ...e } }
       const sender = this.sender
       if (sender) await this.applyEncoding(sender)
