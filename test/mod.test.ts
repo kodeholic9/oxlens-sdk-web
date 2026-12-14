@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join as pathJoin } from 'node:path'
 import { FakeWS, tick } from './_ws.js'
-import { SA, up, linkOf, enter, drain, note, vers, mem, httpMock, getRoom, fakeTrack, BIND_OK, type Rig, type JB } from './_rig.js'
+import { SA, up, linkOf, enter, drain, note, vers, mem, httpMock, getRoom, fakeTrack, BIND_OK, TCODECS, type Rig, type JB } from './_rig.js'
 import { Op, type TrackEntry, type MlineEntry, type RoomSnapshot } from '../src/internal/wire/ws.js'
 import { Interner } from '../src/domain/ses/core.js'
 import { RoomTracks } from '../src/domain/trk/tracks.js'
@@ -18,7 +18,7 @@ async function rig(): Promise<Rig> { const r = await up(); rigs.push(r); return 
 
 const tr = (id: string, o: Partial<TrackEntry> = {}): TrackEntry => ({ type: 'individual', room_id: 'r1', track_id: id, kind: 'video', user_id: 'u2', ...o })
 const row = (mid: string, track_id: string | undefined, o: Partial<MlineEntry> = {}): MlineEntry => ({
-  mid, kind: 'video', pt: 102, codec: 'H264', ssrc: 2147480000 + Number(mid), stream_id: `ox-m${mid}`, ...(track_id ? { track_id, room_id: 'r1' } : {}), ...o,
+  mid, kind: 'video', ssrc: 2147480000 + Number(mid), stream_id: `ox-m${mid}`, ...(track_id ? { track_id, room_id: 'r1' } : {}), ...o,
 })
 
 async function join(r: Rig, id: string, o: JB = {}): Promise<void> {
@@ -106,28 +106,46 @@ test('K-sym-RULE-MOD-BINDING-VALUES-1 — 인터너: 처음 보는 신원 문자
   assert.equal(r.core.ses.sid !== 0 && r.core.rooms.get('r1')!.st.cepoch !== 0, true, 'K-sym-RULE-MOD-BINDING-VALUES-1 — 상태기에 들어간 신원 값이 0 이 아니다')
 })
 
-test('K-sym-RULE-MOD-BINDING-VALUES-2 — 줄 수는 그대로 · 한 줄의 pt · codec 만 바뀐 배정표는 rows 가 바뀐다 → LINK.C.any.table(SDP 다시 짓기) · 실린 track_id 만 바뀐 표는 rows 그대로(다시 짓기 0)', async () => {
+test('K-sym-RULE-MOD-BINDING-VALUES-2 — 줄 수는 그대로 · 표의 codecs 만 바뀐 배정표는 rows 가 바뀐다 → LINK.C.any.table(SDP 다시 짓기) · 실린 track_id 만 바뀐 표는 rows 그대로(다시 짓기 0)', async () => {
   const r = await rig()
   await join(r, 'r1', { tracks: [tr('t2'), tr('t3')], mlines: [row('0', 't2')] })
   const link = r.core.links.get('sfu-a')!
   const peer = r.peers.get('sfu-a')!
   const rows0 = link.st.rows
-  assert.equal(rows0, TableStore.materials([row('0', 't2')]))
+  assert.equal(rows0, TableStore.materials(TableStore.rowsOf({ sfu_id: 'sfu-a', arev: 1, codecs: TCODECS, mlines: [row('0', 't2')] })))
   const linkLabels = (): string[] => r.trace.filter((t) => t.layer === 'LINK').map((t) => t.label)
-  // pt · codec 만 바뀐다(줄 수 1 그대로)
+  const more: typeof TCODECS = { ...TCODECS, video: [{ codec: 'VP8', pt: 96 }, ...TCODECS.video] }
+  // 표의 코덱 목록만 바뀐다(줄 수 1 그대로)
   let n = linkLabels().length
   const asm = peer.assembled
-  await note(r, Op.MLINE_EVENT, { table: { sfu_id: 'sfu-a', arev: 2, mlines: [row('0', 't2', { pt: 98, codec: 'VP8' })] } })
+  await note(r, Op.MLINE_EVENT, { table: { sfu_id: 'sfu-a', arev: 2, codecs: more, mlines: [row('0', 't2')] } })
   await drain(r)
-  assert.notEqual(link.st.rows, rows0, 'K-sym-RULE-MOD-BINDING-VALUES-2 — pt · codec 만 바뀐 표: rows 가 바뀐다(줄 수가 아니다)')
+  assert.notEqual(link.st.rows, rows0, 'K-sym-RULE-MOD-BINDING-VALUES-2 — codecs 만 바뀐 표: rows 가 바뀐다(줄 수가 아니다)')
   assert.ok(linkLabels().slice(n).includes('LINK.C.any.table'), `K-sym-RULE-MOD-BINDING-VALUES-2 — 연결 상태기가 LINK.C.any.table: ${linkLabels().slice(n).join(' · ')}`)
   assert.ok(peer.assembled > asm, 'K-sym-RULE-MOD-BINDING-VALUES-2 — SDP 를 다시 짓는다')
   // 실린 track_id 만 바뀐다
   const rows1 = link.st.rows
   n = linkLabels().length
   const asm2 = peer.assembled
-  await note(r, Op.MLINE_EVENT, { table: { sfu_id: 'sfu-a', arev: 3, mlines: [row('0', 't3', { pt: 98, codec: 'VP8' })] } })
+  await note(r, Op.MLINE_EVENT, { table: { sfu_id: 'sfu-a', arev: 3, codecs: more, mlines: [row('0', 't3')] } })
   await drain(r)
   assert.equal(link.st.rows, rows1, 'K-sym-RULE-MOD-BINDING-VALUES-2 — 실린 트랙만 바뀐 표: rows 그대로')
   assert.ok(!linkLabels().slice(n).includes('LINK.C.any.table') && peer.assembled === asm2, `K-sym-RULE-MOD-BINDING-VALUES-2 — 다시 짓기 0: ${linkLabels().slice(n).join(' · ')}`)
+})
+
+test('K-sym-RULE-MOD-BINDING-VALUES-3 — 같은 줄에 VP8 트랙 → H264 트랙이 실린 표(재배정 · codecs 그대로)는 rows 그대로 · SDP 다시 짓기 0 · READY{arev} 바로', async () => {
+  const r = await rig()
+  const both: typeof TCODECS = { ...TCODECS, video: [{ codec: 'VP8', pt: 96 }, ...TCODECS.video] }
+  await join(r, 'r1', { tracks: [tr('t2', { codec: 'VP8' }), tr('t3', { codec: 'H264' })], codecs: both, mlines: [row('0', 't2')] })
+  const link = r.core.links.get('sfu-a')!
+  const peer = r.peers.get('sfu-a')!
+  const rows0 = link.st.rows
+  const asm = peer.assembled
+  const n = r.trace.filter((t) => t.layer === 'LINK').length
+  await note(r, Op.MLINE_EVENT, { table: { sfu_id: 'sfu-a', arev: 2, codecs: both, mlines: [row('0', 't3')] } })
+  await drain(r)
+  const labels = r.trace.filter((t) => t.layer === 'LINK').slice(n).map((t) => t.label)
+  assert.equal(link.st.rows, rows0, 'K-sym-RULE-MOD-BINDING-VALUES-3 — 코덱이 다른 트랙으로 재배정돼도 rows 그대로(줄은 코덱을 들지 않는다)')
+  assert.ok(!labels.includes('LINK.C.any.table') && peer.assembled === asm, `K-sym-RULE-MOD-BINDING-VALUES-3 — SDP 다시 짓기 0: ${labels.join(' · ')}`)
+  assert.equal((r.ws.last(Op.READY).body as { arev: number }).arev, 2, 'K-sym-RULE-MOD-BINDING-VALUES-3 — READY{arev 2} 바로')
 })

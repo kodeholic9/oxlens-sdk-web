@@ -1,7 +1,8 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.2 @d626fda · SDK:IMPL-MOD-TABLE internal/transport · PeerLink · SDK:RULE-MOD-AREA-MIRROR internal/link · SDK:RULE-LINK-LAYERS 2pc 합성 · 연:RULE-LINK-SDP-RENEGOTIATE · 연:RULE-LINK-SDP-1PC-PROC · 연:RULE-LINK-SDP-DC-OPENER · 연:RULE-LINK-SDP-COMMON 재시작 조립 · SDK:RULE-DIAG-FRAMES · model: claude-opus-5-5
-import type { ServerConfig, MlineEntry, ExtMap, PublishTrack } from '../wire/ws.js'
+import type { ServerConfig, ExtMap, PublishTrack } from '../wire/ws.js'
 import * as Sdp from './sdp.js'
+import type { SubRow } from './sdp.js'
 import { createPeerConnection, udpCandidateOn, tcpCandidateOn, enableDependencyDescriptor } from '../../platform/webrtc.js'
 import { negotiationFault, type Fault } from '../../platform/fault.js'
 import { Queue } from '../../platform/queue.js'
@@ -82,7 +83,7 @@ export class PeerLink {
   private sub: RTCPeerConnection | null = null
   private dc: RTCDataChannel | null = null
   private chain: Promise<unknown> = Promise.resolve()
-  private rows: MlineEntry[] = []
+  private rows: SubRow[] = []
   private readonly book: Entry[] = []
   private firstAnswer: Sdp.Parsed | null = null
   private mine: ExtMap[] = []
@@ -240,7 +241,7 @@ export class PeerLink {
   }
 
   /** 배정표 줄 — 바뀌었으면 구독 쪽이 다시 짓는다 */
-  setRows(rows: MlineEntry[]): void {
+  setRows(rows: SubRow[]): void {
     const next = [...rows].sort((a, b) => Number(a.mid) - Number(b.mid))
     // ★줄이 그대로면 구독 쪽을 다시 짓지 않는다(연:R-LINK-SDP-WHY-2PC 「pub 을 고칠 때 sub SDP 를 아예 열지 않는다」) —
     //   종전엔 발행 협상마다 같은 줄로 불려 2pc 구독 연결이 같은 offer 로 한 번 더 협상했다(3층 TOUR-02P · context 202611/20261109a S6)

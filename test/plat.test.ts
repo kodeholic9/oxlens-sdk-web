@@ -10,7 +10,7 @@ import { nav, live, wire, settlePublish, type X } from './_pub.js'
 import { Op, type TrackEntry, type MlineEntry } from '../src/internal/wire/ws.js'
 
 const slotOf = (room: string): TrackEntry => ({ type: 'slot', room_id: room, track_id: `ptt-${room}-audio`, kind: 'audio' })
-const row = (mid: string, track_id: string, room_id: string): MlineEntry => ({ mid, kind: 'audio', pt: 111, codec: 'opus', ssrc: 2147480000 + Number(mid), stream_id: `ox-m${mid}`, track_id, room_id })
+const row = (mid: string, track_id: string, room_id: string): MlineEntry => ({ mid, kind: 'audio', ssrc: 2147480000 + Number(mid), stream_id: `ox-m${mid}`, track_id, room_id })
 
 /** 지금 산 마이크 입력 수 — 가짜 getUserMedia 가 낸 음성 트랙 가운데 멈추지 않은 것 */
 const liveMics = (): number => nav.gum.filter((g) => g.kind === 'audio' && g.track.readyState === 'live').length

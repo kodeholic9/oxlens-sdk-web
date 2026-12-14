@@ -39,7 +39,7 @@ async function joined(stats: () => Promise<RTCStatsReport[]>): Promise<Rig> {
   linkOf(r, SA)
   r.peers.get('sfu-a')!.rx.set('0', { track: fakeTrack('video'), getStats: async () => new Map() })
   const tr: TrackEntry = { type: 'individual', room_id: 'r1', track_id: 't2', kind: 'video', user_id: 'u2', scalability: 'L3T3' }
-  const row: MlineEntry = { mid: '0', kind: 'video', pt: 102, codec: 'H264', ssrc: 2147480000, stream_id: 'ox-m0', track_id: 't2', room_id: 'r1' }
+  const row: MlineEntry = { mid: '0', kind: 'video', ssrc: 2147480000, stream_id: 'ox-m0', track_id: 't2', room_id: 'r1' }
   await enter(r, 'r1', { tracks: [tr], mlines: [row] })
   ;(r.peers.get('sfu-a') as unknown as { stats: () => Promise<RTCStatsReport[]> }).stats = stats
   return r

@@ -248,7 +248,7 @@ export class LinkCore {
 
   /** 입장 응답 · 이어받기 응답이 실어 온 표 — MLINE_EVENT 와 같게 받는다(어느 길로 와도 새 arev 가 이긴다) */
   tableCarried(t: MlineTable): void {
-    this.acceptTable(t, () => this.enter('tableCarried', 'table', [t.arev, TableStore.midOf(t) as unknown as LINK.St['mid'], TableStore.materials(t.mlines)]))
+    this.acceptTable(t, () => this.enter('tableCarried', 'table', [t.arev, TableStore.midOf(t) as unknown as LINK.St['mid'], TableStore.materials(TableStore.rowsOf(t))]))
   }
 
   pendingTable(t: MlineTable): void { this.pending = t }
@@ -260,7 +260,7 @@ export class LinkCore {
 
   /** MLINE_EVENT — 그 서버 연결의 배정표 전체 */
   mlineEvent(t: MlineTable): void {
-    this.acceptTable(t, () => this.enter('mlineEvent', 'MLINE_EVENT', [{ table: { arev: t.arev, mid: TableStore.midOf(t) as unknown as LINK.St['mid'], rows: TableStore.materials(t.mlines) } }]))
+    this.acceptTable(t, () => this.enter('mlineEvent', 'MLINE_EVENT', [{ table: { arev: t.arev, mid: TableStore.midOf(t) as unknown as LINK.St['mid'], rows: TableStore.materials(TableStore.rowsOf(t)) } }]))
   }
 
   /** 배정표 — 받아들였는가(차례 번호가 올랐다)는 위가 돌려준 상태로 읽는다(라벨 글자로 가르지 않는다) */

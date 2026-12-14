@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import * as Sdp from '../src/internal/link/sdp.js'
 import { pickRoom } from '../src/internal/link/transport.js'
 import { ROOM_OPUS_FMTP } from '../src/domain/defaults.js'
-import { SC, ROWS, SUB_OFFER, PUB_OFFER, PUB_ANSWER, DC_OFFER, DC_ANSWER } from './_fixtures.js'
+import { SC, ROWS, MLINES, CODECS, subRows, SUB_OFFER, PUB_OFFER, PUB_ANSWER, DC_OFFER, DC_ANSWER } from './_fixtures.js'
 
 const sub: Sdp.Wire = { sc: SC, creds: { ufrag: 'subUf1', pwd: 'subPw1' }, udp: true }
 const pub: Sdp.Wire = { sc: SC, creds: { ufrag: 'pubUf1', pwd: 'pubPw1' }, udp: true }
@@ -166,15 +166,15 @@ test('C-sym-RULE-LINK-SDP-PUB-MLINE-4 — answer 의 extmap 번호 = offer 번�
   assert.deepEqual(ans.filter((l) => l.startsWith('a=extmap:1 ') || l.startsWith('a=extmap:6 ')), [], 'C-sym-RULE-LINK-SDP-PUB-MLINE-4 — offer 번호(9 · 13) 그대로 · 서버 번호(1 · 6)로 다시 매김 0')
 })
 
-test('C-sym-RULE-LINK-SDP-SUB-MLINE-3 — pt 없는 잔존 항목은 정책표로 채우지 않는다(실패로 · 깨진 SDP 0 줄)', () => {
-  const noPt = [{ ...ROWS[0]!, pt: undefined } as unknown as (typeof ROWS)[number]]
+test('C-sym-RULE-LINK-SDP-SUB-MLINE-3 — 코덱 목록에 pt 없는 잔존 항목은 정책표로 채우지 않는다(실패로 · 깨진 SDP 0 줄)', () => {
+  const noPt = [{ ...ROWS[0]!, codecs: [{ ...ROWS[0]!.codecs[0]!, pt: undefined }] } as unknown as (typeof ROWS)[number]]
   let sdp: string | undefined
   assert.throws(() => { sdp = Sdp.subOffer(sub, { id: '1', version: 1 }, noPt) }, (e: Error) => e.message.includes(`mid ${ROWS[0]!.mid} `) && e.message.includes('pt'), 'C-sym-RULE-LINK-SDP-SUB-MLINE-3 — pt 없는 줄 → throw(메시지에 mid · 정책표 채움 0)')
   assert.equal(sdp, undefined, 'C-sym-RULE-LINK-SDP-SUB-MLINE-3 — 깨진 SDP 0 줄(만들어진 구독 SDP 없음)')
 })
 
-test('C-sym-RULE-LINK-SDP-SUB-MLINE-4① · C-cond-RULE-DOC-COND-INDEX-13① — 구독 SDP 는 배정표의 fmtp 원문(audio · video) · 모든 m-line 에 sdes:mid 선언', () => {
-  const rows = [{ ...ROWS[0]!, fmtp: 'minptime=10;useinbandfec=1;usedtx=1' }, { ...ROWS[1]!, fmtp: 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f' }, ROWS[2]!]
+test('C-sym-RULE-LINK-SDP-SUB-MLINE-4① · C-cond-RULE-DOC-COND-INDEX-13① — 구독 SDP 는 배정표 코덱 목록의 fmtp 원문(audio · video) · 모든 m-line 에 sdes:mid 선언', () => {
+  const rows = subRows(MLINES, { audio: [{ ...CODECS.audio[0]!, fmtp: 'minptime=10;useinbandfec=1;usedtx=1' }], video: [CODECS.video[0]!, { ...CODECS.video[1]!, fmtp: 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f' }] })
   const sdp = Sdp.subOffer(sub, { id: '1', version: 1 }, rows)
   assert.ok(sectionOf(sdp, 'audio').includes('a=fmtp:111 minptime=10;useinbandfec=1;usedtx=1'), 'C-sym-RULE-LINK-SDP-SUB-MLINE-4① — audio fmtp 원문')
   assert.ok(lines(sdp).includes('a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f'), 'C-sym-RULE-LINK-SDP-SUB-MLINE-4① — video fmtp 원문')

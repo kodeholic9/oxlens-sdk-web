@@ -2,7 +2,7 @@
 // 1층 클라이언트 받침 — 가짜 WebSocket(test/_ws) 위의 진짜 클라이언트 · 진짜 연결 상태기(LinkCore)에 가짜 PeerLink(협상은 시험이 끝낸다).
 // 방(room.test) · 받는 쪽(trk.test)이 같이 쓴다.
 import { FakeWS, tick, type Frame } from './_ws.js'
-import { Op, type MemberInfo, type Permission, type RoomJoinRes, type ServerConfig, type TrackEntry, type GetRoomRes, type MlineEntry } from '../src/internal/wire/ws.js'
+import { Op, type MemberInfo, type Permission, type RoomJoinRes, type ServerConfig, type TrackEntry, type GetRoomRes, type MlineEntry, type SubCodecs } from '../src/internal/wire/ws.js'
 import type { Core, Transition } from '../src/domain/ses/core.js'
 import { createClient, type OxLensClient, type ClientOptions, type Room } from '../src/index.js'
 import { LinkCore } from '../src/domain/link/core.js'
@@ -71,7 +71,10 @@ export async function drain(r: Rig, sc: ServerConfig = SA, ok = true): Promise<v
   for (let i = 0; i < 6; i++) { r.peers.get(sc.sfu_id)?.settle(ok); await tick() }
 }
 
-export interface JB { sc?: ServerConfig; me?: Permission; meSelect?: boolean; hidden?: boolean; others?: MemberInfo[]; pub?: string | null; subs?: string[]; epoch?: string; seq?: number; tracks?: TrackEntry[]; mlines?: MlineEntry[]; arev?: number; jid?: string }
+export interface JB { sc?: ServerConfig; me?: Permission; meSelect?: boolean; hidden?: boolean; others?: MemberInfo[]; pub?: string | null; subs?: string[]; epoch?: string; seq?: number; tracks?: TrackEntry[]; mlines?: MlineEntry[]; codecs?: SubCodecs; arev?: number; jid?: string }
+
+/** 시험 배정표의 코덱 목록 — opus 111 · H264 102(RTX 없음 · 줄에 rtx_ssrc 없음과 짝) · 표 한 칸(연:SUB.type.MlineTable · context 202612/20261214b) */
+export const TCODECS: SubCodecs = { audio: [{ codec: 'opus', pt: 111 }], video: [{ codec: 'H264', pt: 102 }] }
 
 export const mem = (user_id: string, permission?: Permission, o: { select?: boolean; type?: 0 | 1 | 2 } = {}): MemberInfo => ({ user_id, select: o.select ?? false, participant_type: o.type ?? 0, ...(permission ? { permission } : {}) })
 
@@ -83,7 +86,7 @@ export function joinBody(r: Rig, id: string, o: JB = {}): RoomJoinRes {
   return {
     room_id: id, join_id: o.jid ?? `j-${id}`, participants: [...(o.hidden ? [] : [me]), ...(o.others ?? [])], me, affiliation: { sub_rooms: subs, pub_room: o.pub ?? null },
     server_config: sc, tracks: o.tracks ?? [], version: { epoch: o.epoch ?? 'e1', seq: o.seq ?? 1 }, media_codecs: { audio: 'opus', video: 'H264' },
-    mline_table: { sfu_id: sc.sfu_id, arev: o.arev ?? 1, mlines: o.mlines ?? [] },
+    mline_table: { sfu_id: sc.sfu_id, arev: o.arev ?? 1, codecs: o.codecs ?? TCODECS, mlines: o.mlines ?? [] },
   }
 }
 

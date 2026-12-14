@@ -663,8 +663,15 @@ const qa = {
       let jbEmitted = null
       let energy = null
       let energyDur = null
-      for (const row of (await track.getStats()).values()) {
+      // 받은 줄(다운링크 SSRC — 줄마다 고정)과 그 패킷의 코덱 — 같은 줄 위에서 코덱이 바뀌는지 본다(연:RULE-LINK-EGRESS-REWRITE · context 202612/20261214b)
+      let ssrc = null
+      let codec = null
+      const rows = [...(await track.getStats()).values()]
+      const mimes = new Map(rows.filter((x) => x.type === 'codec').map((x) => [x.id, x.mimeType ?? null]))
+      for (const row of rows) {
         if (row.type !== 'inbound-rtp') continue
+        ssrc = row.ssrc ?? null
+        codec = mimes.get(row.codecId) ?? null
         packets = row.packetsReceived ?? null
         bytes = row.bytesReceived ?? null
         framesDecoded = row.framesDecoded ?? null
@@ -694,7 +701,7 @@ const qa = {
         readyState: track.mediaStreamTrack?.readyState ?? null,
         packets, bytes, framesDecoded, freezeCount, pauseCount,
         concealed, silentConcealed, inserted, removed, samplesReceived, freezeMs, keyFramesDecoded, pliCount, nackCount, frameWidth,
-        jbDelay, jbTarget, jbMinimum, jbEmitted, energy, energyDur,
+        jbDelay, jbTarget, jbMinimum, jbEmitted, energy, energyDur, ssrc, codec,
         ...(el ? { videoWidth: el.videoWidth, videoHeight: el.videoHeight, currentTime: el.currentTime } : {}),
       })
     }

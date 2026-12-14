@@ -5,7 +5,7 @@
 import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { FakeWS, tick, type Frame } from './_ws.js'
-import { SA, SB, up, enter, drain, linkOf, note, vers, joinBody, joinFrame, leaveFrame, fakeTrack, BIND_OK, type Rig, type FakeTrack } from './_rig.js'
+import { SA, SB, up, enter, drain, linkOf, note, vers, joinBody, joinFrame, leaveFrame, fakeTrack, BIND_OK, TCODECS, type Rig, type FakeTrack } from './_rig.js'
 import * as FLR from '../src/domain/gen/floor_client.js'
 import * as PB from '../src/domain/gen/ptt_binding.js'
 import * as C from '../src/internal/wire/floor_codec.js'
@@ -1059,10 +1059,30 @@ test('SD-API-PTT-ENABLE-VIDEO — 반이중 영상은 그 방 미디어 코덱(�
   }
 })
 
+test('SDK:RULE-SRC-PROFILE encoding.codec — 전이중 영상은 앱이 고른 코덱(방 코덱 H264 · VP8 고름 → VP8) · 안 고르면 방 코덱 · 반이중 영상은 골라도 방 코덱(context 202612/20261214b)', async () => {
+  for (const [full, codec, want] of [[true, 'VP8', 'VP8'], [true, undefined, 'H264'], [false, 'VP8', 'H264']] as const) {
+    const r = await up()
+    const p = r.c.join('r1', { mode: 'talk' })
+    await tick()
+    linkOf(r, SA)
+    r.ws.answer(joinFrame(r.ws, 'r1'), { ...joinBody(r, 'r1', { pub: 'r1' }), media_codecs: { audio: 'opus', video: 'H264' } })
+    await tick()
+    await drain(r)
+    const h = await p
+    const peer = wire(r)
+    const o = codec ? { encoding: { codec } } : {}
+    const v = full ? r.c.media.enableCamera(o) : h.ptt.enableVideo(o)
+    await settlePublish(r, 't-cv')
+    const t = await v
+    assert.deepEqual([t.duplex, peer.slots.at(-1)!.kind, peer.slots.at(-1)!.codec.name], [full ? 'full' : 'half', 'video', want], `encoding.codec — ${full ? '전이중' : '반이중'} · 고른 코덱 ${codec ?? '없음'} → 슬롯 코덱 ${want}`)
+    await r.c.close()
+  }
+})
+
 // ── 받침 ②-수신 — 무전 슬롯 수신 트랙(트랙 영역 · 가짜 수신 트랜시버) ─────────────────────────
 
 const slotOf = (room: string, kind: 'audio' | 'video'): TrackEntry => ({ type: 'slot', room_id: room, track_id: `ptt-${room}-${kind}`, kind })
-const row = (mid: string, track_id: string, kind: 'audio' | 'video', room_id = 'r1'): MlineEntry => ({ mid, kind, pt: kind === 'audio' ? 111 : 102, codec: kind === 'audio' ? 'opus' : 'H264', ssrc: 2147480000 + Number(mid), stream_id: `ox-m${mid}`, track_id, room_id })
+const row = (mid: string, track_id: string, kind: 'audio' | 'video', room_id = 'r1'): MlineEntry => ({ mid, kind, ssrc: 2147480000 + Number(mid), stream_id: `ox-m${mid}`, track_id, room_id })
 function rxSlot(r: Rig, mid: string, kind: 'audio' | 'video', sc: ServerConfig = SA): FakeTrack {
   linkOf(r, sc)
   const t = fakeTrack(kind)
@@ -1140,7 +1160,7 @@ test('SD-EVENT-SPEAKER — 화자는 방마다 갈린다 · 슬롯 트랙이 늦
   dcIn(r, C.buildTaken({ speaker: 'u2', seq: 1, room: 'r1' }))
   assert.deepEqual([s1, s2], [[{ userId: 'u2', trackIds: [] }], []], 'SD-EVENT-SPEAKER — 그 방 화자만(방 가름) · 슬롯 트랙이 아직 없으면 빈 배열')
   rxSlot(r, '0', 'audio')
-  await note(r, Op.MLINE_EVENT, { table: { sfu_id: SA.sfu_id, arev: 2, mlines: [row('0', 'ptt-r1-audio', 'audio')] } })
+  await note(r, Op.MLINE_EVENT, { table: { sfu_id: SA.sfu_id, arev: 2, codecs: TCODECS, mlines: [row('0', 'ptt-r1-audio', 'audio')] } })
   await note(r, Op.TRACK_EVENT, { action: 'add', room_id: 'r1', tracks: [slotOf('r1', 'audio')], version: vers(2) })
   await drain(r)
   assert.deepEqual(s1.at(-1), { userId: 'u2', trackIds: ['ptt-r1-audio'] }, 'SD-EVENT-SPEAKER — 슬롯 트랙 늦은 도착에 다시 낸다')
@@ -1158,7 +1178,7 @@ test('C-sym-RULE-FLR-ROOM-KEY-2 — 화자의 슬롯 트랙 고르기는 그 방
   const s1: { userId: string | null; trackIds: string[] }[] = []
   h1.ptt.on('speaker', (x) => s1.push(x))
   rxSlot(r, '0', 'audio'); rxSlot(r, '1', 'audio'); rxSlot(r, '2', 'audio')
-  await note(r, Op.MLINE_EVENT, { table: { sfu_id: SA.sfu_id, arev: 2, mlines: [row('0', 'ptt-r1-audio', 'audio'), row('1', 'ptt-r2-audio', 'audio', 'r2'), row('2', 'ptt-r1-lookalike', 'audio')] } })
+  await note(r, Op.MLINE_EVENT, { table: { sfu_id: SA.sfu_id, arev: 2, codecs: TCODECS, mlines: [row('0', 'ptt-r1-audio', 'audio'), row('1', 'ptt-r2-audio', 'audio', 'r2'), row('2', 'ptt-r1-lookalike', 'audio')] } })
   await note(r, Op.TRACK_EVENT, { action: 'add', room_id: 'r1', tracks: [slotOf('r1', 'audio'), { type: 'individual', room_id: 'r1', track_id: 'ptt-r1-lookalike', kind: 'audio', user_id: 'u3' }], version: vers(2) })
   await note(r, Op.TRACK_EVENT, { action: 'add', room_id: 'r2', tracks: [slotOf('r2', 'audio')], version: vers(2) })
   await drain(r)

@@ -52,6 +52,8 @@ export interface VideoEncoding {
   readonly degradationPreference?: RTCDegradationPreference
   readonly contentHint?: string
   readonly layers?: readonly Layer[]
+  /** 전이중 영상의 코덱 — 안 주면 방 코덱 · 반이중 영상은 늘 방 코덱이라 보지 않는다(SDK:RULE-SRC-PROFILE · 연:RULE-ROOM-MEDIA-CODECS · context 202612/20261214b) */
+  readonly codec?: 'VP8' | 'H264'
 }
 
 /** 카메라 방향 선호 — getUserMedia facingMode(SDK:RULE-SRC-PROFILE 영상 캡처) */
@@ -433,7 +435,8 @@ export class LocalCore {
     const peer = this.link?.peer
     if (!peer || this.slot) return
     const r = this.roomId === null ? null : this.media.pubRoom(this.roomId)
-    const codec = this.kind === 'audio' ? r?.codecs.audio ?? 'opus' : r?.codecs.video ?? 'H264'
+    const chosen = this.kind === 'video' && this.duplex === 'full' ? this.opts.encoding?.codec : undefined
+    const codec = this.kind === 'audio' ? r?.codecs.audio ?? 'opus' : chosen ?? r?.codecs.video ?? 'H264'
     const encs: Encoding[] = this.simulcast ? this.layers().map((l) => ({ ...l })) : []
     const roomCodec = codec.toLowerCase() === 'h264' ? { name: codec, fmtp: H264_FMTP } : { name: codec }
     this.slot = peer.acquireSlot(this.kind, this.simulcast, encs, roomCodec, this.opusLine(), this.freshSlot)

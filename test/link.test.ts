@@ -5,7 +5,7 @@
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { FakeWS, tick } from './_ws.js'
-import { SA, SB, up, joinBody, joinFrame, leaveFrame, note, mem, fakeTrack, BIND_OK, httpMock, type Rig } from './_rig.js'
+import { SA, SB, up, joinBody, joinFrame, leaveFrame, note, mem, fakeTrack, BIND_OK, httpMock, TCODECS, type Rig } from './_rig.js'
 import { DC_OFFER } from './_fixtures.js'
 import * as LINK from '../src/domain/gen/link_client.js'
 import * as LB from '../src/domain/gen/link_binding.js'
@@ -16,7 +16,7 @@ import * as FC from '../src/internal/wire/floor_codec.js'
 import * as Mbcp from '../src/internal/flr/mbcp.js'
 import { worstIce } from '../src/internal/link/transport.js'
 import { LocalCore } from '../src/domain/pub/local.js'
-import { Op, type MlineEntry, type TrackEntry, type ServerConfig } from '../src/internal/wire/ws.js'
+import { Op, type MlineEntry, type TrackEntry, type ServerConfig, type SubCodecs } from '../src/internal/wire/ws.js'
 import type { LinkCore, LinkInfo } from '../src/domain/link/core.js'
 import type { Room, RemoteTrack } from '../src/index.js'
 
@@ -204,11 +204,11 @@ async function answerRestart(x: X, body: unknown = NEW_CREDS, ok = true): Promis
 }
 
 const row = (mid: string, track_id: string | undefined, kind: 'audio' | 'video' = 'video'): MlineEntry => ({
-  mid, kind, pt: kind === 'audio' ? 111 : 102, codec: kind === 'audio' ? 'opus' : 'H264', ssrc: 2147480000 + Number(mid), stream_id: `ox-m${mid}`,
+  mid, kind, ssrc: 2147480000 + Number(mid), stream_id: `ox-m${mid}`,
   ...(track_id ? { track_id, room_id: 'r1' } : {}),
 })
 const tr = (id: string, o: Partial<TrackEntry> = {}): TrackEntry => ({ type: 'individual', room_id: 'r1', track_id: id, kind: 'video', user_id: 'u2', ...o })
-const mline = (x: X, arev: number, mlines: MlineEntry[], sc: ServerConfig = SA): Promise<void> => note(x.r, Op.MLINE_EVENT, { table: { sfu_id: sc.sfu_id, arev, mlines } })
+const mline = (x: X, arev: number, mlines: MlineEntry[], sc: ServerConfig = SA, codecs: SubCodecs = TCODECS): Promise<void> => note(x.r, Op.MLINE_EVENT, { table: { sfu_id: sc.sfu_id, arev, codecs, mlines } })
 const trackEvent = (action: 'add' | 'remove', tracks: TrackEntry[], seq: number, epoch = 'e1') => ({ action, room_id: 'r1', tracks, version: { epoch, seq } })
 
 /** 브라우저 사실 몇 갈래(흔들림 · 회복 · 낡은 의심) — 위 이음매 입구는 이것으로 불리지 않는다 */
@@ -733,7 +733,7 @@ test('C-proc-RULE-SES-RES-RESUME-OK — 이어받기 성공: 다 같으면 재�
         assert.deepEqual([spy.n('renego'), readies(x) - ready0, FakePC.made.length - pcs, x.link.state], [0, 0, 0, 'up'], 'C-proc-RULE-SES-RES-RESUME-OK② · C-sym-R-SES-RESUME-SYMPTOMS-2 — 연결 생존(짧은 끊김) · 방 · 발행 · 남의 트랙이 그대로면 재협상 0 · READY 0 · 재구축 0(rebuilding 0)')
       } else if (kase === 'others') {
         const body = snap([tr('t5'), tr('t7')], 9)
-        body.mline_tables = [{ sfu_id: 'sfu-a', arev: 2, mlines: [row('0', 't5'), row('1', 't7')] }]
+        body.mline_tables = [{ sfu_id: 'sfu-a', arev: 2, codecs: TCODECS, mlines: [row('0', 't5'), row('1', 't7')] }]
         await resume(x, body)
         assert.deepEqual([spy.n('renego'), FakePC.made.length - pcs, x.link.state, x.r.ws.requests(Op.ROOM_JOIN).length - joins0], [1, 0, 'up', 0], 'C-proc-RULE-SES-RES-RESUME-OK③ — 남의 트랙만 달라지면 구독 재조립 1 · 재구축 0')
       } else {
@@ -1331,18 +1331,18 @@ test('CP-CODE-PEER-NOT-FOUND② — ICE_RESTART 가 3010 이면 그 서버만 �
   await x.r.c.close()
 })
 
-test('CP-OP-MLINE-EVENT③ — 구독 SDP 는 배정표만으로: 빈 줄도 다른 줄과 똑같이(sendonly · 같은 port · msid · ssrc · BUNDLE) · 코덱 줄은 표의 마지막 값', async () => {
+test('CP-OP-MLINE-EVENT③ — 구독 SDP 는 배정표만으로: 빈 줄도 다른 줄과 똑같이(sendonly · 같은 port · msid · ssrc · BUNDLE) · 코덱 줄은 표의 마지막 코덱 목록', async () => {
   const x = await upLink({ mlines: [row('0', 't2'), row('1', 't3')], tracks: [tr('t2'), tr('t3')] })
   await tick(); await tick()
   const sub = FakePC.made.find((q) => q.remoteDescription?.type === 'offer')!
-  await mline(x, 2, [{ ...row('0', undefined), pt: 98, codec: 'VP8' }, row('1', 't3')])
+  await mline(x, 2, [row('0', undefined), row('1', 't3')], SA, { ...TCODECS, video: [{ codec: 'VP8', pt: 98 }, ...TCODECS.video] })
   await tick(); await tick()
   const sdp = sub.remoteDescription!.sdp!
   const sec = (mid: string): string[] => { const ss = sdp.split('\r\nm=').map((t) => t.split('\r\n')); return ss.find((l) => l.includes(`a=mid:${mid}`))! }
   const [empty, full] = [sec('0'), sec('1')]
   const shape = (l: string[]): unknown => [l[0]!.split(' ')[1], l.includes('a=sendonly'), l.includes('a=inactive'), l.some((y) => y.startsWith('a=msid:')), l.some((y) => y.startsWith('a=ssrc:'))]
   assert.deepEqual(shape(empty), shape(full), 'CP-OP-MLINE-EVENT③ — 빈 줄(mid 0)도 채운 줄(mid 1)과 같은 꼴: port · sendonly · inactive 0 · msid · ssrc')
-  assert.deepEqual([/a=group:BUNDLE( \S+)* 0( |\r|$)/m.test(sdp), empty.includes('a=rtpmap:98 VP8/90000')], [true, true], 'CP-OP-MLINE-EVENT③ — 빈 줄도 BUNDLE 그대로 · 코덱 줄은 표의 마지막 값(98 VP8)')
+  assert.deepEqual([/a=group:BUNDLE( \S+)* 0( |\r|$)/m.test(sdp), empty.includes('a=rtpmap:98 VP8/90000'), full.includes('a=rtpmap:98 VP8/90000'), full.includes('a=rtpmap:102 H264/90000')], [true, true, true, true], 'CP-OP-MLINE-EVENT③ — 빈 줄도 BUNDLE 그대로 · 코덱 줄은 표의 마지막 코덱 목록(98 VP8 · 102 H264 — 영상 줄 모두 같은 목록)')
   await x.r.c.close()
 })
 

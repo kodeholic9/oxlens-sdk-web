@@ -10,7 +10,7 @@ import { grade, worst } from '../src/internal/probe.js'
 import { Fault, categoryOf, fromFailure } from '../src/platform/fault.js'
 import { toError, OxLensError } from '../src/api/errors.js'
 import { capture } from '../src/platform/env.js'
-import { ROWS } from './_fixtures.js'
+import { ROWS, MLINES, CODECS, subRows } from './_fixtures.js'
 
 test('SDK:RULE-PLAT-PC-MODE — auto 는 1pc 를 받는 브라우저에서도 2pc · 앱 지정이 이긴다', () => {
   const had = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
@@ -40,11 +40,11 @@ test('정책:sdk — 안 준 칸(undefined · null)은 기본값 · 묶음은 �
   assert.equal(s.disconnectOnPageLeave, true)
 })
 
-test('연:RULE-SUB-TABLE-PROC — 실린 트랙만 바뀌면 SDP 재료는 그대로 · 줄의 튜플이 바뀌면 다르다', () => {
+test('연:RULE-SUB-TABLE-PROC — 실린 트랙만 바뀌면 SDP 재료는 그대로 · 표의 코덱 목록이 바뀌면 다르다', () => {
   const a = TableStore.materials(ROWS)
   const moved = ROWS.map((r, i) => (i === 2 ? { ...r, track_id: 't-u9-cam', room_id: 'r2' } : r))
   assert.equal(TableStore.materials(moved), a)
-  const retuple = ROWS.map((r, i) => (i === 0 ? { ...r, pt: 109 } : r))
+  const retuple = subRows(MLINES, { ...CODECS, audio: [{ ...CODECS.audio[0]!, pt: 109 }] })
   assert.notEqual(TableStore.materials(retuple), a)
   assert.notEqual(TableStore.materials([...ROWS, { ...ROWS[0]!, mid: '3', ssrc: 9 }]), a)
 })

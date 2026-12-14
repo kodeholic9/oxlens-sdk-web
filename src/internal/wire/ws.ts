@@ -355,10 +355,6 @@ export interface Version {
 export interface MlineEntry {
   readonly mid: string
   readonly kind: "audio" | "video"
-  readonly pt: number
-  readonly codec: string
-  readonly fmtp?: string
-  readonly rtx_pt?: number
   readonly track_id?: string
   readonly room_id?: string
   readonly ssrc: number
@@ -366,10 +362,25 @@ export interface MlineEntry {
   readonly stream_id: string
 }
 
+/** SUB.type.SubCodec — 구독 코덱 한 줄 (§[SUB.type.MlineTable]) */
+export interface SubCodec {
+  readonly codec: string
+  readonly pt: number
+  readonly fmtp?: string
+  readonly rtx_pt?: number
+}
+
+/** SUB.type.SubCodecs — 그 연결의 구독 코덱 (§[SUB.type.MlineTable]) */
+export interface SubCodecs {
+  readonly audio: SubCodec[]
+  readonly video: SubCodec[]
+}
+
 /** SUB.type.MlineTable — 구독 m-line 배정표 (§[SUB.type.MlineTable]) */
 export interface MlineTable {
   readonly sfu_id: string
   readonly arev: number
+  readonly codecs: SubCodecs
   readonly mlines: MlineEntry[]
 }
 

@@ -8,7 +8,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FakeWS, tick, type Frame } from './_ws.js'
-import { BIND_OK, SA } from './_rig.js'
+import { BIND_OK, SA, TCODECS } from './_rig.js'
 import { Op, type RoomJoinRes } from '../src/internal/wire/ws.js'
 import * as Dispatch from '../examples/dispatch-console.js'
 import * as Handset from '../examples/ptt-handset.js'
@@ -150,7 +150,7 @@ function serve(): Server {
         const me = { user_id: 'u1', select: b['select'] === true, participant_type: 0 as const, permission: { publish_audio: true, publish_video: true, publish_screen: true, floor_request: true } }
         const body: RoomJoinRes = {
           room_id: id, join_id: `j-${id}`, participants: [me, { user_id: 'u2', select: true, participant_type: 0 }], me, affiliation: { sub_rooms: [...sub], pub_room: pub },
-          server_config: SA, tracks: [], version: { epoch: 'e1', seq: 1 }, media_codecs: { audio: 'opus', video: 'H264' }, mline_table: { sfu_id: SA.sfu_id, arev: 1, mlines: [] },
+          server_config: SA, tracks: [], version: { epoch: 'e1', seq: 1 }, media_codecs: { audio: 'opus', video: 'H264' }, mline_table: { sfu_id: SA.sfu_id, arev: 1, codecs: TCODECS, mlines: [] },
         }
         ws.answer(f, body); return
       }

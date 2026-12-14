@@ -5,7 +5,7 @@
 import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { FakeWS, tick } from './_ws.js'
-import { SA, SB, up, linkOf, drain, enter, vers, note, httpMock, getRoom, leaveFrame, joinBody, fakeTrack, type Rig, type JB, type FakeTrack } from './_rig.js'
+import { SA, SB, up, linkOf, drain, enter, vers, note, httpMock, getRoom, leaveFrame, joinBody, fakeTrack, TCODECS, type Rig, type JB, type FakeTrack } from './_rig.js'
 import * as TRK from '../src/domain/gen/trk_client.js'
 import * as TB from '../src/domain/gen/trk_binding.js'
 import * as SUB from '../src/domain/gen/sub_client.js'
@@ -29,8 +29,8 @@ function spyOn(entry: object): { calls: Record<string, unknown[][]>; n(k: string
 
 const tr = (id: string, o: Partial<TrackEntry> = {}): TrackEntry => ({ type: 'individual', room_id: 'r1', track_id: id, kind: 'video', user_id: 'u2', ...o })
 const slotOf = (room: string, kind: 'audio' | 'video'): TrackEntry => ({ type: 'slot', room_id: room, track_id: `ptt-${room}-${kind}`, kind })
-const row = (mid: string, track_id: string | undefined, kind: 'audio' | 'video' = 'video', room_id = 'r1', pt?: number): MlineEntry => ({
-  mid, kind, pt: pt ?? (kind === 'audio' ? 111 : 102), codec: kind === 'audio' ? 'opus' : 'H264', ssrc: 2147480000 + Number(mid), stream_id: `ox-m${mid}`,
+const row = (mid: string, track_id: string | undefined, kind: 'audio' | 'video' = 'video', room_id = 'r1'): MlineEntry => ({
+  mid, kind, ssrc: 2147480000 + Number(mid), stream_id: `ox-m${mid}`,
   ...(track_id ? { track_id, room_id } : {}),
 })
 
@@ -49,7 +49,7 @@ async function join(r: Rig, id: string, o: JB = {}): Promise<Room> {
 }
 
 async function table(r: Rig, arev: number, mlines: MlineEntry[], sc: ServerConfig = SA): Promise<void> {
-  await note(r, Op.MLINE_EVENT, { table: { sfu_id: sc.sfu_id, arev, mlines } })
+  await note(r, Op.MLINE_EVENT, { table: { sfu_id: sc.sfu_id, arev, codecs: TCODECS, mlines } })
 }
 
 /** 레이어 응답은 서버 몫을 대신 자동으로(실패를 재는 시험만 끈다) */

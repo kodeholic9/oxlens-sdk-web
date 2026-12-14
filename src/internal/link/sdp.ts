@@ -1,6 +1,9 @@
 // author: kodeholic (powered by Claude)
 // spec: v1.2 @d626fda · SDK:IMPL-MOD-TABLE internal/sdp · SDK:RULE-MOD-AREA-MIRROR internal/link · 연:RULE-LINK-SDP-SESSION-HEADER · 연:RULE-LINK-SDP-COMMON · 연:RULE-LINK-SDP-PUB-MLINE · 연:RULE-LINK-SDP-SUB-MLINE · 연:RULE-LINK-SDP-DC-MLINE · 연:RULE-LINK-SDP-1PC-FILL · model: claude-opus-5-5
-import type { ServerConfig, MlineEntry, ExtMap } from '../wire/ws.js'
+import type { ServerConfig, MlineEntry, ExtMap, SubCodec } from '../wire/ws.js'
+
+/** 배정표 줄 + 그 종류의 코덱 목록 — wire 는 코덱을 표 한 칸(`codecs[kind]`)에 두고 받는 쪽이 줄마다 붙여 줄 하나로 SDP 를 짓는다(연:SUB.type.MlineTable · context 202612/20261214b) */
+export type SubRow = MlineEntry & { readonly codecs: readonly SubCodec[] }
 
 export type Kind = 'audio' | 'video' | 'application'
 export type Dir = 'sendrecv' | 'sendonly' | 'recvonly' | 'inactive'
@@ -326,26 +329,33 @@ export function simulcastAnswerFault(answered: Section, offeredRids: readonly st
   return null
 }
 
-/** 구독 m-line(연:LINK.sdp.recv) — 재료는 배정표 줄 하나뿐 · track_id 는 보지 않는다 */
-function recv(w: Wire, r: MlineEntry, mine: ExtMap[] | null): string[] {
-  const rtx = r.rtx_pt !== undefined && r.rtx_ssrc !== undefined
-  if ((r.rtx_pt !== undefined) !== (r.rtx_ssrc !== undefined)) throw new Error(`mid ${r.mid} 의 rtx 짝이 깨졌다`)
-  if (!Number.isInteger(r.pt)) throw new Error(`mid ${r.mid} 의 pt 가 없다`)
-  const { clock, rate } = clockOf(r.codec)
-  const pts = rtx ? [r.pt, r.rtx_pt!] : [r.pt]
-  const out = [`m=${r.kind} ${w.sc.ice.port} UDP/TLS/RTP/SAVPF ${pts.join(' ')}`, ...head(w, r.mid, r.kind), 'a=sendonly', `a=rtpmap:${r.pt} ${r.codec}/${rate}`]
-  if (r.fmtp) out.push(`a=fmtp:${r.pt} ${r.fmtp}`)
-  for (const fb of fbOf(w.sc.codecs_sub ?? w.sc.codecs, r.kind, r.codec)) out.push(`a=rtcp-fb:${r.pt} ${fb}`)
-  if (rtx) { out.push(`a=rtpmap:${r.rtx_pt} rtx/${clock}`, `a=fmtp:${r.rtx_pt} apt=${r.pt}`) }
+/** 구독 m-line(연:LINK.sdp.recv) — 재료는 배정표 줄과 그 종류의 코덱 목록 · track_id 는 보지 않는다 · 코덱마다 rtpmap · fmtp · rtcp-fb · RTX */
+function recv(w: Wire, r: SubRow, mine: ExtMap[] | null): string[] {
+  if (!r.codecs.length) throw new Error(`mid ${r.mid} 의 코덱 목록이 비었다`)
+  const anyRtx = r.codecs.some((c) => c.rtx_pt !== undefined)
+  if (anyRtx !== (r.rtx_ssrc !== undefined)) throw new Error(`mid ${r.mid} 의 rtx 짝이 깨졌다`)
+  const pts: number[] = []
+  for (const c of r.codecs) {
+    if (!Number.isInteger(c.pt)) throw new Error(`mid ${r.mid} 의 ${c.codec} pt 가 없다`)
+    pts.push(c.pt, ...(c.rtx_pt !== undefined ? [c.rtx_pt] : []))
+  }
+  const out = [`m=${r.kind} ${w.sc.ice.port} UDP/TLS/RTP/SAVPF ${pts.join(' ')}`, ...head(w, r.mid, r.kind), 'a=sendonly']
+  for (const c of r.codecs) {
+    const { clock, rate } = clockOf(c.codec)
+    out.push(`a=rtpmap:${c.pt} ${c.codec}/${rate}`)
+    if (c.fmtp) out.push(`a=fmtp:${c.pt} ${c.fmtp}`)
+    for (const fb of fbOf(w.sc.codecs_sub ?? w.sc.codecs, r.kind, c.codec)) out.push(`a=rtcp-fb:${c.pt} ${fb}`)
+    if (c.rtx_pt !== undefined) out.push(`a=rtpmap:${c.rtx_pt} rtx/${clock}`, `a=fmtp:${c.rtx_pt} apt=${c.pt}`)
+  }
   for (const e of recvExt(w.sc, r.kind, mine)) out.push(`a=extmap:${e.id} ${e.uri}`)
   out.push(`a=msid:${r.stream_id} ox-m${r.mid}`, `a=ssrc:${r.ssrc} cname:${CNAME}`)
-  if (rtx) out.push(`a=ssrc:${r.rtx_ssrc} cname:${CNAME}`, `a=ssrc-group:FID ${r.ssrc} ${r.rtx_ssrc}`)
+  if (r.rtx_ssrc !== undefined) out.push(`a=ssrc:${r.rtx_ssrc} cname:${CNAME}`, `a=ssrc-group:FID ${r.ssrc} ${r.rtx_ssrc}`)
   out.push(...tail(w))
   return out
 }
 
 /** 구독 offer(2pc) — 배정표 줄을 mid 수치 오름차순으로(연:RULE-LINK-SDP-ORDER-SUB) */
-export function subOffer(w: Wire, sess: { id: string; version: number }, rows: MlineEntry[]): string {
+export function subOffer(w: Wire, sess: { id: string; version: number }, rows: SubRow[]): string {
   const sorted = [...rows].sort((a, b) => Number(a.mid) - Number(b.mid))
   const out = session(sess.id, sess.version, sorted.map((r) => r.mid))
   for (const r of sorted) out.push(...recv(w, r, null))
@@ -355,7 +365,7 @@ export function subOffer(w: Wire, sess: { id: string; version: number }, rows: M
 /** 1pc 통합 offer 의 절 하나 — 발행 · 구독 · 데이터 채널 · 비게 된 절 */
 export type OneSection =
   | { readonly t: 'send'; readonly s: SendSection }
-  | { readonly t: 'recv'; readonly row: MlineEntry }
+  | { readonly t: 'recv'; readonly row: SubRow }
   | { readonly t: 'app'; readonly mid: string }
 
 /** 1pc 통합 offer — 절의 자리는 바꾸지 않는다 · 무관한 절은 한 글자도 안 바뀐다(연:RULE-LINK-SDP-1PC 규칙 2) */

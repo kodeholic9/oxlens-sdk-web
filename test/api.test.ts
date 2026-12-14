@@ -12,7 +12,7 @@ import { createClient, type Room } from '../src/index.js'
 
 const tr = (id: string, o: Partial<TrackEntry> = {}): TrackEntry => ({ type: 'individual', room_id: 'r1', track_id: id, kind: 'video', user_id: 'u2', ...o })
 const row = (mid: string, track_id: string | undefined, kind: 'audio' | 'video' = 'video', room_id = 'r1'): MlineEntry => ({
-  mid, kind, pt: kind === 'audio' ? 111 : 102, codec: kind === 'audio' ? 'opus' : 'H264', ssrc: 2147480000 + Number(mid), stream_id: `ox-m${mid}`,
+  mid, kind, ssrc: 2147480000 + Number(mid), stream_id: `ox-m${mid}`,
   ...(track_id ? { track_id, room_id } : {}),
 })
 

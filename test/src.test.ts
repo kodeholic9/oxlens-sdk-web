@@ -201,7 +201,7 @@ test('SD-KNOB-SET-LAYER — setLayer 의 손잡이는 wire 만(SUBSCRIBE_LAYER) 
   })
   r.peers.get('sfu-a')!.rx.set('0', receiver as never)
   const tr: TrackEntry = { type: 'individual', room_id: 'r1', track_id: 't2', kind: 'video', user_id: 'u2', scalability: 'L3T3' }
-  const row: MlineEntry = { mid: '0', kind: 'video', pt: 102, codec: 'H264', ssrc: 2147480000, stream_id: 'ox-m0', track_id: 't2', room_id: 'r1' }
+  const row: MlineEntry = { mid: '0', kind: 'video', ssrc: 2147480000, stream_id: 'ox-m0', track_id: 't2', room_id: 'r1' }
   const h = await enter(r, 'r1', { tracks: [tr], mlines: [row] })
   const t = h.tracks[0]!
   const peer = r.peers.get('sfu-a')!
