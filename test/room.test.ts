@@ -1152,3 +1152,18 @@ test('PL-SDK-MIC-COLD-AFTER-MS — 기본 30,000 · 반이중 마이크의 무�
     assert.deepEqual([(r.core.media as unknown as { coldAfter: number }).coldAfter, starts], [30000, [30000, 500]], 'PL-SDK-MIC-COLD-AFTER-MS — 무발화 cold 시계 = 30,000 · keepWarm(0) = 그 값 · keepWarm(500) = 500')
   } finally { await r.c.close() }
 })
+
+test('SDK:RULE-SRC-PROFILE 음성 RED 수신 신고 — 켬 · 수신 능력에 audio/red 가 있으면 ROOM_JOIN 에 audio_red:true(2pc 도) · 능력이 없거나 끄면 싣지 않는다', async () => {
+  const g = globalThis as unknown as { RTCRtpReceiver?: unknown }
+  const had = g.RTCRtpReceiver
+  try {
+    for (const [caps, on, want] of [[['audio/opus', 'audio/red'], true, true], [['audio/opus'], true, false], [['audio/opus', 'audio/red'], false, false]] as const) {
+      g.RTCRtpReceiver = { getCapabilities: () => ({ codecs: caps.map((mimeType) => ({ mimeType })) }) }
+      const r = await up({ audioRed: on })
+      await enter(r, 'r1')
+      const body = joinFrame(r.ws, 'r1').body as Record<string, unknown>
+      assert.equal(body['audio_red'] === true, want, `PL-SDK-AUDIO-RED② 능력 ${caps.join(',')} · 설정 ${on} → audio_red ${want}`)
+      await r.c.close()
+    }
+  } finally { g.RTCRtpReceiver = had }
+})

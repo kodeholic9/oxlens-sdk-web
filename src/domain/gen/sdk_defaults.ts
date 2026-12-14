@@ -5,6 +5,7 @@ export const DEFAULTS = {
   pttTailMs: 300,   // 손 뗀 뒤 말끝을 보내는 길이(`has_permission` 에서 송출을 연 채 두고 그 뒤에 놓는다)
   deviceAcquireTimeoutMs: 30000,   // `getUserMedia` 대기 상한(프롬프트 방치 포함)
   opusFmtpDefault: {"usedtx":1,"useinbandfec":1,"stereo":0},   // `1pc` 에서 `PeerLink` 단위로 굳는 opus `fmtp` 선호
+  audioRed: true,   // 음성 RED(RFC 2198) 쓰기 — 발행 줄에 red 를 opus 앞에 두고 · 입장에 RED 수신 신고(`audio_red`)를 싣는다
   simulcastLayers: [{"rid":"l","scaleResolutionDownBy":4,"maxBitrate":160000,"maxFramerate":20,"scalabilityMode":"L1T3"},{"rid":"m","scaleResolutionDownBy":2,"maxBitrate":450000,"maxFramerate":20,"scalabilityMode":"L1T3"},{"rid":"h","scaleResolutionDownBy":1,"maxBitrate":1650000,"maxFramerate":30,"scalabilityMode":"L1T3"}],   // 카메라 시뮬캐스트 세 단 — `sendEncodings`(낮은 품질부터 `l` → `m` → `h` · 층마다 시간 층 셋)
   cameraCapture: {"width":1280,"height":720,"frameRate":30},   // 카메라 획득 제약 기본
   screenShare: {"simulcast":false,"contentHint":"detail","degradationPreference":"maintain-resolution","maxBitrate":1500000,"maxFramerate":15},   // 화면공유 발행 기본

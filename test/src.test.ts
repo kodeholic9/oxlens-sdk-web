@@ -595,3 +595,33 @@ test('C-sym-RULE-LINK-SDP-1PC-PROC-2 — 1pc 첫 협상: negotiationneeded 로 �
   assert.deepEqual([offers, video.includes('a=inactive'), /VP8/.test(video), /a=rtpmap:102 H264/.test(video)], [1, true, false, true], 'C-sym-RULE-LINK-SDP-1PC-PROC-2 — 브라우저 offer 는 첫 협상의 하나뿐(큐 밖 offer 0) · 뒤 협상의 쉬는 발행 video 절 코덱 = 확정본(H264) · offer 의 VP8 되살아남 0')
   p1.close()
 })
+
+test('SDK:RULE-SRC-PROFILE 음성 RED — 켬 · 서버 정책 red · offer 에 red 111/111 이면 answer 에 red 를 opus 앞에 · 발행 항목은 pt 111 · red_pt 63(끄면 red_pt 없음)', async () => {
+  const OFFER = ['v=0', 'o=- 1 2 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=group:BUNDLE 0 1', 'a=msid-semantic: WMS',
+    'm=audio 9 UDP/TLS/RTP/SAVPF 111 63', 'c=IN IP4 0.0.0.0', 'a=ice-ufrag:cliU', 'a=ice-pwd:cliP', 'a=fingerprint:sha-256 11:22', 'a=setup:actpass', 'a=mid:0', 'a=sendonly', 'a=rtcp-mux',
+    'a=rtpmap:111 opus/48000/2', 'a=fmtp:111 minptime=10;useinbandfec=1', 'a=rtpmap:63 red/48000/2', 'a=fmtp:63 111/111', 'a=msid:s0 t0', 'a=ssrc:555 cname:x',
+    'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0', 'a=mid:1', 'a=sctp-port:5000'].join('\r\n') + '\r\n'
+  const RSC = { ...SC, codecs: SC.codecs.map((c) => (c.kind === 'audio' ? { ...c, red: true } : c)) }
+  FakePC.made.length = 0
+  const proto = FakePC.prototype as unknown as { createOffer: () => Promise<Desc> }
+  const orig = proto.createOffer
+  proto.createOffer = async () => ({ type: 'offer', sdp: OFFER })
+  try {
+    for (const on of [true, false]) {
+      const pl = new PeerLink('2pc', RSC, 'minptime=10;useinbandfec=1;usedtx=1', log, null, on)
+      const aud = pl.acquireSlot('audio', false, [], { name: 'opus' }, 'minptime=10;useinbandfec=1;usedtx=1')
+      assert.equal((await pl.negotiate()).ok, true, '전제 — 협상 성공')
+      const t = pl.sendInfo(aud)!.track as { pt: number; red_pt?: number; fmtp?: string }
+      const ans = FakePC.made[FakePC.made.length - 1]!.remoteDescription!.sdp!
+      if (on) {
+        assert.deepEqual([t.pt, t.red_pt], [111, 63], 'PL-SDK-AUDIO-RED① SDK:RULE-SRC-PROFILE — 발행 PT 는 opus · red_pt 는 확정본의 red')
+        assert.ok(ans.includes('m=audio 7000 UDP/TLS/RTP/SAVPF 63 111'), 'answer 의 PT 목록에서 red 가 opus 앞')
+        assert.equal(t.fmtp, 'minptime=10;usedtx=1', 'D8 — RED 면 answer opus fmtp 에서 useinbandfec 를 뺀다')
+      } else {
+        assert.deepEqual([t.pt, t.red_pt], [111, undefined], 'PL-SDK-AUDIO-RED③ 끄면 red 를 남기지 않는다')
+        assert.ok(!ans.includes('red/48000'))
+      }
+      pl.close()
+    }
+  } finally { proto.createOffer = orig }
+})

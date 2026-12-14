@@ -6,6 +6,14 @@ export function createPeerConnection(): RTCPeerConnection {
   return new RTCPeerConnection({ bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require', iceServers: [] })
 }
 
+/** 브라우저가 음성 RED 를 받을 수 있는가 — 수신 능력에 audio/red(SDK:RULE-SRC-PROFILE · 연:ROOM.op.ROOM_JOIN audio_red · context 202612/20261215a) */
+export function canReceiveRed(): boolean {
+  try {
+    const caps = typeof RTCRtpReceiver !== 'undefined' && typeof RTCRtpReceiver.getCapabilities === 'function' ? RTCRtpReceiver.getCapabilities('audio') : null
+    return Boolean(caps?.codecs.some((c) => c.mimeType.toLowerCase() === 'audio/red'))
+  } catch { return false }
+}
+
 let udpCandidate = true
 let tcpCandidate = false
 

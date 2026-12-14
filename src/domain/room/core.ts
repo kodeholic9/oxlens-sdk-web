@@ -7,6 +7,7 @@ import { expired, REQ_EXPIRED, type Reply } from '../../internal/ses/signaling.j
 import { Emitter } from '../../platform/emitter.js'
 import { Fault, fromFailure, closedFault, negotiationFault } from '../../platform/fault.js'
 import { Timer, sleep, nextTick } from '../../platform/clock.js'
+import { canReceiveRed } from '../../platform/webrtc.js'
 import type { Core } from '../ses/core.js'
 import { FloorCore } from '../flr/core.js'
 import { LinkCore } from '../link/core.js'
@@ -280,6 +281,7 @@ export class RoomCore {
     const ep = this.reqEpoch
     const pcm = this.core.ses.pcm
     const body: Record<string, unknown> = { room_id: this.id, role: this.role, select: false, ...jidField(this.jid(jid)) }
+    if (this.core.cfg.audioRed && canReceiveRed()) body['audio_red'] = true
     let fresh: LinkCore | null = null
     if (pcm === '1pc') {
       fresh = LinkCore.candidate(this.core)

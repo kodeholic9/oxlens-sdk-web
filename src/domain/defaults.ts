@@ -64,6 +64,8 @@ export interface ClientOptions {
   readonly micColdAfterMs?: number | null
   /** 입장 때 받는 소리보다 마이크를 먼저 연다(앞 마이크 · 웹 전용 · 기본 false — SDK:RULE-PLAT-WEB-MIC-FIRST) */
   readonly micFirst?: boolean | null
+  /** 음성 RED(RFC 2198) — 발행 줄에 red · 입장에 수신 신고(정책:sdk.audioRed · 기본 켬 — SDK:RULE-SRC-PROFILE) */
+  readonly audioRed?: boolean | null
 }
 
 export interface Settings {
@@ -93,6 +95,7 @@ export interface Settings {
   readonly adaptiveStreamSettleMs: number
   readonly micColdAfterMs: number
   readonly micFirst: boolean
+  readonly audioRed: boolean
   readonly pttTailMs: number
   readonly playoutDelayMs: number | null
   readonly quality: typeof DEFAULTS.quality
@@ -137,6 +140,7 @@ export function settle(o: ClientOptions): Settings {
     adaptiveStreamSettleMs: pick(o.adaptiveStreamSettleMs, DEFAULTS.adaptiveStreamSettleMs),
     micColdAfterMs: coldAfter(o.micColdAfterMs),
     micFirst: pick(o.micFirst, false),
+    audioRed: pick(o.audioRed, DEFAULTS.audioRed),
     pttTailMs: Math.max(0, pick(o.pttTailMs, DEFAULTS.pttTailMs)),
     playoutDelayMs: DEFAULTS.playoutDelayMs,
     quality: DEFAULTS.quality,

@@ -3,7 +3,7 @@
 // 프레임 통과 변환 — SDK 가 만든 송신 · 수신마다 RTCRtpScriptTransform 을 걸어 프레임은 그대로 넘기고 메타만 적는다(데모 diag/probe.ts · qa frameTap 선례를 SDK 로 옮김).
 // ★이미 다른 변환이 걸린 송수신은 건드리지 않는다(앱 · 시험 계측) · 통과 변환이 없는 엔진이면 아무것도 걸지 않는다.
 
-/** 프레임 하나의 메타 — 내용은 지문만(앞 24 · 뒤 8 바이트 + 길이 · FNV-1a) */
+/** 프레임 하나의 메타 — 내용은 지문만(앞 24 · 뒤 8 바이트 + 길이 · FNV-1a) · 음성 RED 는 주 블록으로(SDK:IMPL-DIAG-PROBE 자리 · context 202612/20261215a) */
 export interface FrameRec {
   readonly kind: 'audio' | 'video'
   readonly ts: number
@@ -28,7 +28,13 @@ const WORKER = `onrtctransform = (e) => {
     try {
       const video = typeof RTCEncodedVideoFrame !== 'undefined' && f instanceof RTCEncodedVideoFrame
       const m = f.getMetadata()
-      const d = new Uint8Array(f.data)
+      let d = new Uint8Array(f.data)
+      if (!video && String(m.mimeType ?? '').toLowerCase() === 'audio/red') {
+        let i = 0, sum = 0
+        while (i < d.length && (d[i] & 0x80)) { sum += ((d[i + 2] & 0x03) << 8) | d[i + 3]; i += 4 }
+        const at = i + 1 + sum
+        if (i < d.length && at <= d.length) d = d.subarray(at)
+      }
       let h = 2166136261 ^ d.length
       const mix = (b) => { h ^= b; h = Math.imul(h, 16777619) }
       for (let i = 0; i < Math.min(24, d.length); i++) mix(d[i])

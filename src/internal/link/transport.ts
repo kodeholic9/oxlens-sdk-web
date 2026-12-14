@@ -99,7 +99,7 @@ export class PeerLink {
   /** 연결 원시 상태 바뀜(상태기를 바꾸지 않는 값 그대로 — SDK:IMPL-DIAG-PROBE SDK.pc) — 연결의 주인이 전이 기록으로 받는다 */
   onRaw: ((pc: 'pub' | 'sub', prop: RawProp, from: string, to: string) => void) | null = null
 
-  constructor(readonly mode: PcMode, public sc: ServerConfig | null, private readonly opusDefault: string, private readonly log: Logger, private readonly tap: FrameTap | null = null) {
+  constructor(readonly mode: PcMode, public sc: ServerConfig | null, private readonly opusDefault: string, private readonly log: Logger, private readonly tap: FrameTap | null = null, private readonly audioRed = false) {
     this.pub = createPeerConnection()
     this.pubCreds = sc ? { ufrag: sc.ice.publish_ufrag, pwd: sc.ice.publish_pwd } : { ufrag: '', pwd: '' }
     this.subCreds = sc ? { ufrag: sc.ice.subscribe_ufrag, pwd: sc.ice.subscribe_pwd } : { ufrag: '', pwd: '' }
@@ -179,7 +179,7 @@ export class PeerLink {
 
   private wire(creds: Sdp.Creds): Sdp.Wire {
     if (!this.sc) throw new Error('server_config 가 없다')
-    return { sc: this.sc, creds, udp: udpCandidateOn(), tcp: tcpCandidateOn() }
+    return { sc: this.sc, creds, udp: udpCandidateOn(), tcp: tcpCandidateOn(), red: this.audioRed && Sdp.serverRed(this.sc) }
   }
 
   /** 협상 큐 — 한 번에 하나씩(연:RULE-LINK-SDP-RENEGOTIATE) */
@@ -433,10 +433,11 @@ export class PeerLink {
     const own = mine.fid ? mine.fid[0] : mine.ssrcs[0]
     if (!slot.simulcast && !own) return null
     const ssrc = slot.simulcast ? 0 : own!
-    const t: { kind: 'audio' | 'video'; ssrc: number; mid: string; pt: number; codec?: string; fmtp?: string; rtx_pt?: number; rtx_ssrc?: number } = { kind: slot.kind, ssrc, mid: slot.mid, pt: c.pt }
+    const t: { kind: 'audio' | 'video'; ssrc: number; mid: string; pt: number; codec?: string; fmtp?: string; rtx_pt?: number; red_pt?: number; rtx_ssrc?: number } = { kind: slot.kind, ssrc, mid: slot.mid, pt: c.pt }
     t.codec = Sdp.codecName(c)
     if (c.fmtp) t.fmtp = c.fmtp
     if (c.rtx !== undefined) t.rtx_pt = c.rtx
+    if (slot.kind === 'audio' && c.red !== undefined) t.red_pt = c.red
     if (!slot.simulcast && mine.fid) t.rtx_ssrc = mine.fid[1]
     const ext: Record<string, number> = {}
     for (const e of conf.ext) {

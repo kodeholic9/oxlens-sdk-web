@@ -266,6 +266,7 @@ export interface CodecPolicy {
   readonly kind: "audio" | "video"
   readonly name: string
   readonly rtcp_fb: string[]
+  readonly red?: boolean
 }
 
 /** LINK.type.ExtMap — 확장 헤더 번호 (§[LINK.type.ServerConfig]) */
@@ -295,6 +296,7 @@ export interface PublishTrack {
   readonly fmtp?: string
   readonly pt: number
   readonly rtx_pt?: number
+  readonly red_pt?: number
   readonly rtx_ssrc?: number
   readonly source?: "camera" | "screen"
   readonly duplex?: "full" | "half"
@@ -368,6 +370,7 @@ export interface SubCodec {
   readonly pt: number
   readonly fmtp?: string
   readonly rtx_pt?: number
+  readonly red_pt?: number
 }
 
 /** SUB.type.SubCodecs — 그 연결의 구독 코덱 (§[SUB.type.MlineTable]) */
@@ -700,6 +703,7 @@ export interface RoomJoinReq {
   readonly select?: boolean
   readonly extmap?: ExtMap[]
   readonly codecs?: ({ readonly kind: "audio" | "video"; readonly pt: number; readonly name: string; readonly fmtp?: string; readonly rtx_pt?: number })[]
+  readonly audio_red?: boolean
   readonly join_id?: string
 }
 

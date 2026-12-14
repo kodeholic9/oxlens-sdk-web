@@ -14,6 +14,8 @@ export interface Codec {
   readonly rtpmap: string
   readonly fmtp?: string
   readonly rtx?: number
+  /** 음성 RED(RFC 2198) PT — 그 opus PT 만 가리키는 red 줄(fmtp `{pt}/{pt}`)이 있을 때 · 코덱이 아니라 opus 에 딸린 칸(연:RULE-LINK-SDP-PUB-MLINE RED 행 · context 202612/20261215a) */
+  readonly red?: number
 }
 
 export interface Section {
@@ -73,6 +75,11 @@ export function parse(sdp: string): Parsed {
       const m = /apt=(\d+)/.exec(f)
       if (m && /^rtx\//i.test(d.rtpmap.get(pt) ?? '')) apt.set(Number(m[1]), pt)
     }
+    const redOf = (pt: number): number | undefined => {
+      if (d.kind !== 'audio') return undefined
+      for (const [rp, rm] of d.rtpmap) if (/^red\//i.test(rm) && d.pts.includes(rp) && (d.fmtp.get(rp) ?? '').trim() === `${pt}/${pt}`) return rp
+      return undefined
+    }
     const codecs: Codec[] = []
     for (const pt of d.pts) {
       const rm = d.rtpmap.get(pt)
@@ -81,9 +88,11 @@ export function parse(sdp: string): Parsed {
       if (nm === 'rtx' || nm === 'red' || nm === 'ulpfec' || nm === 'flexfec-03' || nm === 'cn' || nm === 'telephone-event') continue
       const f = d.fmtp.get(pt)
       const rtx = apt.get(pt)
-      const c: { pt: number; rtpmap: string; fmtp?: string; rtx?: number } = { pt, rtpmap: rm }
+      const c: { pt: number; rtpmap: string; fmtp?: string; rtx?: number; red?: number } = { pt, rtpmap: rm }
       if (f !== undefined) c.fmtp = f
       if (rtx !== undefined) c.rtx = rtx
+      const red = nm === 'opus' ? redOf(pt) : undefined
+      if (red !== undefined) c.red = red
       codecs.push(c)
     }
     media.push({ kind: d.kind, mid: d.mid, dir: d.dir, codecs, ext: d.ext, rids: d.rids, simulcast: d.simulcast, ssrcs: d.ssrcs, fid: d.fid })
@@ -162,6 +171,20 @@ export interface Wire {
   readonly udp: boolean
   /** tcp_port 가 와도 웹은 QA 스위치가 켤 때만 TCP 줄을 낸다 */
   readonly tcp?: boolean
+  /** 발행 answer 에 red 를 남기는가 — 클라 설정(정책:sdk.audioRed) ∧ 서버 정책 opus 원소 `red`(연:RULE-LINK-SDP-PUB-MLINE RED 행) */
+  readonly red?: boolean
+}
+
+/** 서버 정책이 음성 RED 를 받는가(연:LINK.type.CodecPolicy `red`) */
+export function serverRed(sc: ServerConfig): boolean {
+  return sc.codecs.some((c) => c.kind === 'audio' && c.name.toLowerCase() === 'opus' && c.red === true)
+}
+
+/** RED 를 두면 opus 받는 쪽 선호에서 useinbandfec 를 뺀다(연:RULE-LINK-SDP-PUB-MLINE RED 행 · D8) */
+export function noFec(f: string | undefined): string | undefined {
+  if (f === undefined) return undefined
+  const left = f.split(';').filter((p) => p.trim() && !p.trim().startsWith('useinbandfec='))
+  return left.length ? left.join(';') : undefined
 }
 
 function head(w: Wire, mid: string, kind: Kind): string[] {
@@ -212,11 +235,13 @@ export interface SendSection {
 /** 발행 m-line(연:LINK.sdp.send) — 서버가 받는다 */
 function send(w: Wire, s: SendSection, opus: string | null): string[] {
   if (!s.codecs.length) throw new Error(`mid ${s.mid} 에 남는 코덱이 없다`)
-  const pts = s.codecs.flatMap((c) => (c.rtx !== undefined ? [c.pt, c.rtx] : [c.pt]))
+  const pts = s.codecs.flatMap((c) => [...(c.red !== undefined ? [c.red] : []), c.pt, ...(c.rtx !== undefined ? [c.rtx] : [])])
   const out = [`m=${s.kind} ${w.sc.ice.port} UDP/TLS/RTP/SAVPF ${pts.join(' ')}`, ...head(w, s.mid, s.kind), `a=${s.dir}`]
   for (const c of s.codecs) {
+    if (c.red !== undefined) out.push(`a=rtpmap:${c.red} red/48000/2`, `a=fmtp:${c.red} ${c.pt}/${c.pt}`)
     out.push(`a=rtpmap:${c.pt} ${c.rtpmap}`)
-    const base = opus === null ? c.fmtp : answerFmtp(c, opus)
+    const own = opus === null ? c.fmtp : answerFmtp(c, opus)
+    const base = c.red !== undefined ? noFec(own) : own
     const f = s.kind === 'video' && s.rids.length ? perLayerPli(base) : base
     if (f) out.push(`a=fmtp:${c.pt} ${f}`)
     for (const fb of fbOf(w.sc.codecs, s.kind, codecName(c))) out.push(`a=rtcp-fb:${c.pt} ${fb}`)
@@ -232,6 +257,13 @@ function send(w: Wire, s: SendSection, opus: string | null): string[] {
   }
   out.push(...tail(w))
   return out
+}
+
+/** red 칸을 뗀 코덱 — 클라 설정 · 서버 정책이 RED 를 안 쓸 때 */
+export function dropRed(c: Codec): Codec {
+  if (c.red === undefined) return c
+  const { red: _red, ...rest } = c
+  return rest
 }
 
 /** 서버가 받는 코덱만 남긴다 — 서버 codecs 에 없는 것은 PT 줄째로 뺀다 */
@@ -254,6 +286,7 @@ export function answer(w: Wire, offer: Parsed, opus: (s: Section) => string, pic
   for (const m of offer.media) {
     if (m.kind === 'application') { out.push(...dc(w, m.mid)); continue }
     let cs = serverCodecs(w.sc, m.kind, m.codecs)
+    if (!w.red) cs = cs.map(dropRed)
     if (pick) cs = pick(m, cs)
     const s: SendSection = { mid: m.mid, kind: m.kind, dir: m.dir === 'inactive' || m.dir === 'recvonly' ? 'inactive' : 'recvonly', codecs: cs, ext: serverExt(w.sc, m.ext), rids: m.simulcast ? m.rids : [] }
     out.push(...send(w, s, opus(m)))
@@ -337,10 +370,11 @@ function recv(w: Wire, r: SubRow, mine: ExtMap[] | null): string[] {
   const pts: number[] = []
   for (const c of r.codecs) {
     if (!Number.isInteger(c.pt)) throw new Error(`mid ${r.mid} 의 ${c.codec} pt 가 없다`)
-    pts.push(c.pt, ...(c.rtx_pt !== undefined ? [c.rtx_pt] : []))
+    pts.push(...(c.red_pt !== undefined ? [c.red_pt] : []), c.pt, ...(c.rtx_pt !== undefined ? [c.rtx_pt] : []))
   }
   const out = [`m=${r.kind} ${w.sc.ice.port} UDP/TLS/RTP/SAVPF ${pts.join(' ')}`, ...head(w, r.mid, r.kind), 'a=sendonly']
   for (const c of r.codecs) {
+    if (c.red_pt !== undefined) out.push(`a=rtpmap:${c.red_pt} red/48000/2`, `a=fmtp:${c.red_pt} ${c.pt}/${c.pt}`)
     const { clock, rate } = clockOf(c.codec)
     out.push(`a=rtpmap:${c.pt} ${c.codec}/${rate}`)
     if (c.fmtp) out.push(`a=fmtp:${c.pt} ${c.fmtp}`)

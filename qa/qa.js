@@ -100,7 +100,7 @@ function tapPc(pc) {
 // 시험에서는 하니스(node)가 그 자리를 맡아 토큰을 넣어 준다.
 
 const qa = {
-  async connect({ base, token, pcMode, iceTcp, dropUdpCandidate, publishDefaults, adaptiveStream, frameTap, pttTailMs, sdkFrameTap }) {
+  async connect({ base, token, pcMode, iceTcp, dropUdpCandidate, publishDefaults, adaptiveStream, frameTap, pttTailMs, sdkFrameTap, audioRed }) {
     if (frameTap) startFrameTap(typeof frameTap === 'object' ? frameTap.rxShiftMs : 0, typeof frameTap === 'object' ? frameTap.txJitter : null)
     // ★QA 전용 실험 손잡이 — 브라우저가 ICE-TCP 를 할 수 있는지 가른다.
     qaUdp(!dropUdpCandidate)
@@ -110,7 +110,7 @@ const qa = {
     // 연:RULE-LINK-SDP-1PC-MODE — `pc_mode` 는 붙기 전에 정해진다. 시험이 모드를 지정하는 자리가 여기다.
     // ★`iceTcp` 는 QA 스위치(__qaSetTcpCandidate) — 서버가 알린 tcp_port 를 후보로 낼지.
     // ★`pttTailMs` · `sdkFrameTap` 는 SDK 옵션 그대로(말끝 길이 · SDK 프레임 통과 변환 켬/끔 — 결함 주입 · 부하 A/B) · `frameTap` 은 이 하네스의 시험 계측(위)
-    const client = createClient({ base, token, ...(pcMode ? { pcMode } : {}), ...(publishDefaults ? { publishDefaults } : {}), ...(adaptiveStream === false ? { adaptiveStream: false } : {}), ...(typeof pttTailMs === 'number' ? { pttTailMs } : {}), ...(typeof sdkFrameTap === 'boolean' ? { frameTap: sdkFrameTap } : {}) })
+    const client = createClient({ base, token, ...(pcMode ? { pcMode } : {}), ...(publishDefaults ? { publishDefaults } : {}), ...(adaptiveStream === false ? { adaptiveStream: false } : {}), ...(typeof pttTailMs === 'number' ? { pttTailMs } : {}), ...(typeof sdkFrameTap === 'boolean' ? { frameTap: sdkFrameTap } : {}), ...(typeof audioRed === 'boolean' ? { audioRed } : {}) })
     state.client = client
     client.on('track', (room, t) => {
       state.tracks.set(t.id, { track: t, roomId: room.id })
@@ -423,8 +423,13 @@ const qa = {
     const out = []
     for (const t of state.client.media.tracks) {
       if (t.kind !== 'audio') continue
-      for (const row of (await t.getStats()).values()) {
-        if (row.type === 'outbound-rtp') out.push({ ssrc: row.ssrc, packetsSent: row.packetsSent ?? null, retransmittedPacketsSent: row.retransmittedPacketsSent ?? null, bytesSent: row.bytesSent ?? null, headerBytesSent: row.headerBytesSent ?? null })
+      const rows = [...(await t.getStats()).values()]
+      // 통계의 코덱 — ★RED 로 보내도 libwebrtc 는 감싸인 코덱(opus)을 적는다. 협상된 송신 코덱 차례(`sendCodecs` — 앞이 RED 면 RED 로 보낸다)와
+      // 패킷당 본문 바이트(RED 는 앞 프레임을 한 번 더 싣는다)로 가른다(연:RULE-LINK-SDP-PUB-MLINE RED 행 · context 202612/20261215a)
+      const mimes = new Map(rows.filter((x) => x.type === 'codec').map((x) => [x.id, x.mimeType ?? null]))
+      const sendCodecs = (t.core?.sender?.getParameters?.()?.codecs ?? []).map((c) => c.mimeType)
+      for (const row of rows) {
+        if (row.type === 'outbound-rtp') out.push({ id: t.trackId, ssrc: row.ssrc, codec: mimes.get(row.codecId) ?? null, sendCodecs, packetsSent: row.packetsSent ?? null, retransmittedPacketsSent: row.retransmittedPacketsSent ?? null, bytesSent: row.bytesSent ?? null, headerBytesSent: row.headerBytesSent ?? null })
       }
     }
     return out
@@ -695,7 +700,7 @@ const qa = {
         energyDur = row.totalSamplesDuration ?? null
       }
       out.push({
-        id, roomId, kind: track.kind, active: track.active,
+        id, roomId, kind: track.kind, active: track.active, userId: track.userId ?? null,
         // ★줄이 비면(발행자가 나감 — 연:RULE-SUB-TABLE-SERVER 「줄은 지우지 않는다」) 원격 트랙의 receiver 가 없어 null 이다.
         muted: track.mediaStreamTrack?.muted ?? null,
         readyState: track.mediaStreamTrack?.readyState ?? null,

@@ -95,7 +95,7 @@ export class LinkCore {
 
   /** 1pc 입장마다 새 연결 — 응답의 sfu_id 를 모르는 동안의 연결이다(연:RULE-ROOM-JOIN-NUMBER-TAGS) */
   static candidate(core: Core): LinkCore {
-    return new LinkCore(core, null, new PeerLink('1pc', null, core.opusLine, core.book.scope('transport'), core.diag.frames))
+    return new LinkCore(core, null, new PeerLink('1pc', null, core.opusLine, core.book.scope('transport'), core.diag.frames, core.cfg.audioRed))
   }
 
   /** 입장 응답 — 처음 붙는 서버면 연결을 세우고 · 이미 붙은 서버면 새 연결을 버린다 · 재구축 중이면 새 연결로 갈아 끼운다 */
@@ -108,13 +108,13 @@ export class LinkCore {
     }
     let peer: PeerLink
     if (sc.pc_mode === '1pc') {
-      peer = fresh?.peer ?? new PeerLink('1pc', null, core.opusLine, core.book.scope('transport'), core.diag.frames)
+      peer = fresh?.peer ?? new PeerLink('1pc', null, core.opusLine, core.book.scope('transport'), core.diag.frames, core.cfg.audioRed)
       if (!fresh?.peer) await peer.first1pc()
       const r = await peer.complete1pc(sc)
       if (!r.ok) core.log.error('1pc 첫 협상 실패', { sfu: sc.sfu_id })
     } else {
       fresh?.peer?.close()
-      peer = new PeerLink('2pc', sc, core.opusLine, core.book.scope('transport'), core.diag.frames)
+      peer = new PeerLink('2pc', sc, core.opusLine, core.book.scope('transport'), core.diag.frames, core.cfg.audioRed)
       peer.open2pc(sc)
     }
     if (have) {

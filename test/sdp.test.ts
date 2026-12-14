@@ -182,3 +182,52 @@ test('C-sym-RULE-LINK-SDP-SUB-MLINE-4① · C-cond-RULE-DOC-COND-INDEX-13① —
   const mids = lines(sdp).filter((l) => l === 'a=extmap:1 urn:ietf:params:rtp-hdrext:sdes:mid')
   assert.deepEqual([ms.length, mids.length], [3, 3], 'C-cond-RULE-DOC-COND-INDEX-13① — 구독 SDP 모든 m-line(빈 줄 포함)에 sdes:mid 선언 1')
 })
+
+/** 연:EX-LINK-SDP-PUB-ANSWER-RED 의 재료 — 2pc · 정책 opus 원소 red · offer 에 red 111/111(context 202612/20261215a) */
+const RED_SC = { ...SC, pc_mode: '2pc' as const, codecs: [{ kind: 'audio' as const, name: 'opus', rtcp_fb: ['transport-cc'], red: true }], extmap: [{ id: 1, uri: 'urn:ietf:params:rtp-hdrext:sdes:mid' }, { id: 4, uri: 'urn:ietf:params:rtp-hdrext:ssrc-audio-level' }] }
+const RED_OFFER = [
+  'v=0', 'o=- 4611731400430051336 2 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=group:BUNDLE 0', 'a=msid-semantic: WMS *',
+  'm=audio 9 UDP/TLS/RTP/SAVPF 111 63', 'c=IN IP4 0.0.0.0', 'a=mid:0', 'a=sendonly', 'a=rtcp-mux',
+  'a=rtpmap:111 opus/48000/2', 'a=fmtp:111 minptime=10;useinbandfec=1', 'a=rtpmap:63 red/48000/2', 'a=fmtp:63 111/111',
+  'a=extmap:1 urn:ietf:params:rtp-hdrext:sdes:mid', 'a=extmap:4 urn:ietf:params:rtp-hdrext:ssrc-audio-level', '',
+].join('\r\n')
+const RED_ANSWER = [
+  'v=0', 'o=- 4611731400430051336 2 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=group:BUNDLE 0', 'a=msid-semantic: WMS *', 'a=ice-lite',
+  'm=audio 7000 UDP/TLS/RTP/SAVPF 63 111', 'c=IN IP4 203.0.113.10', 'a=ice-ufrag:pubUf1', 'a=ice-pwd:pubPw1', `a=fingerprint:${SC.dtls.fingerprint}`, 'a=setup:passive', 'a=mid:0', 'a=rtcp-mux', 'a=recvonly',
+  'a=rtpmap:63 red/48000/2', 'a=fmtp:63 111/111', 'a=rtpmap:111 opus/48000/2', 'a=fmtp:111 minptime=10', 'a=rtcp-fb:111 transport-cc',
+  'a=extmap:1 urn:ietf:params:rtp-hdrext:sdes:mid', 'a=extmap:4 urn:ietf:params:rtp-hdrext:ssrc-audio-level',
+  'a=candidate:1 1 udp 2113937151 203.0.113.10 7000 typ host generation 0', 'a=end-of-candidates',
+]
+
+test('연:EX-LINK-SDP-PUB-ANSWER-RED — red 를 opus 앞에 · fmtp {opus}/{opus} · RED 면 opus useinbandfec 를 뺀다(D8)', () => {
+  const w: Sdp.Wire = { sc: RED_SC, creds: { ufrag: 'pubUf1', pwd: 'pubPw1' }, udp: true, red: true }
+  assert.deepEqual(lines(Sdp.answer(w, Sdp.parse(RED_OFFER), () => ROOM_OPUS_FMTP)), RED_ANSWER)
+  const off = lines(Sdp.answer({ ...w, red: false }, Sdp.parse(RED_OFFER), () => ROOM_OPUS_FMTP))
+  assert.ok(off.includes('m=audio 7000 UDP/TLS/RTP/SAVPF 111') && !off.some((l) => l.includes('red/')), '클라 설정이 끄면 red 를 남기지 않는다 · opus fmtp 는 바탕 그대로')
+  assert.ok(off.includes(`a=fmtp:111 ${ROOM_OPUS_FMTP}`))
+  assert.equal(Sdp.serverRed(RED_SC), true)
+  assert.equal(Sdp.serverRed(SC), false, '정책 opus 원소에 red 가 없으면 서버가 RED 를 안 받는다')
+  const wrong = RED_OFFER.replace('a=fmtp:63 111/111', 'a=fmtp:63 111/109')
+  assert.ok(!lines(Sdp.answer(w, Sdp.parse(wrong), () => ROOM_OPUS_FMTP)).some((l) => l.includes('red/')), 'fmtp 가 그 opus PT 만 가리키지 않으면 red 를 남기지 않는다')
+})
+
+test('연:RULE-LINK-SDP-1PC-FILL RED — 확정본의 red 가 재협상 발행 절(방 코덱 고르기 뒤)에도 남는다 · 발행 PT 는 opus', () => {
+  const first = Sdp.parse(RED_ANSWER.join('\r\n') + '\r\n')
+  const opus = first.media[0]!.codecs
+  assert.equal(opus.length, 1, 'red 는 코덱이 아니라 opus 에 딸린 칸')
+  assert.equal(opus[0]!.pt, 111)
+  assert.equal(opus[0]!.red, 63)
+  const picked = pickRoom(opus, { name: 'opus' })
+  const sec: Sdp.SendSection = { mid: '0', kind: 'audio', dir: 'recvonly', codecs: picked, ext: [], rids: [] }
+  const out = lines(Sdp.onePcOffer({ sc: RED_SC, creds: { ufrag: 'u', pwd: 'p' }, udp: true }, { id: '1', version: 3 }, [{ t: 'send', s: sec }], []))
+  assert.ok(out.includes('m=audio 7000 UDP/TLS/RTP/SAVPF 63 111') && out.includes('a=fmtp:63 111/111') && out.includes('a=fmtp:111 minptime=10'), `1pc 재협상 원격 offer 에 red 가 opus 앞 ${out.join(' | ')}`)
+})
+
+test('연:EX-LINK-SDP-SUB-OFFER-RED — 표 opus 원소에 red_pt 가 오면 red 를 opus 앞에 쓴다', () => {
+  const codecs = { audio: [{ codec: 'opus', pt: 111, fmtp: 'minptime=10;useinbandfec=1', red_pt: 63 }], video: [] }
+  const rows = subRows([{ mid: '0', kind: 'audio', track_id: 'ptt-r1-audio', room_id: 'r1', ssrc: 2147484649, stream_id: 'ox-ptt' }], codecs)
+  const out = lines(Sdp.subOffer({ sc: RED_SC, creds: { ufrag: 'subUf1', pwd: 'subPw1' }, udp: true }, { id: '1756000000000', version: 1 }, rows))
+  const m = out.slice(out.findIndex((l) => l.startsWith('m=audio')))
+  assert.deepEqual(m.slice(0, 1), ['m=audio 7000 UDP/TLS/RTP/SAVPF 63 111'])
+  assert.deepEqual(m.filter((l) => l.startsWith('a=rtpmap') || l.startsWith('a=fmtp')), ['a=rtpmap:63 red/48000/2', 'a=fmtp:63 111/111', 'a=rtpmap:111 opus/48000/2', 'a=fmtp:111 minptime=10;useinbandfec=1'], 'SUB-FMTP-MUST — red_pt 가 오면 반드시')
+})
