@@ -62,8 +62,11 @@ test('MIXED-CODEC-02 같은 구독 줄에 H264 → VP8 → H264 트랙이 이어
   let sdp: string | null = null
   for (const [i, leg] of legs.entries()) {
     const v = await leg.who.call<{ id: string }>('enableCamera', leg.codec ? { encoding: { codec: leg.codec } } : {})
+    // 같은 줄을 이어받으면 화면 폭 · 재생 시각은 앞 실림의 마지막 프레임으로 이미 선다 — 받은 코덱이 바뀔 때까지 기다린 뒤 디코딩이 느는지 본다
+    await expect.poll(async () => (await videos(a)).find((x) => x.id === v.id)?.codec ?? null, { message: `${i + 1}번째 실림 — 받은 코덱`, timeout: 20_000 }).toBe(leg.want)
     const s = await playing(a, v.id, `${i + 1}번째 실림(${leg.want})`)
-    expect(s.codec, `${i + 1}번째 실림 — 받은 코덱`).toBe(leg.want)
+    const f0 = s.framesDecoded ?? 0
+    await expect.poll(async () => ((await videos(a)).find((x) => x.id === v.id)?.framesDecoded ?? 0) - f0, { message: `${i + 1}번째 실림 — 그 코덱으로 디코딩 프레임이 는다`, timeout: 10_000 }).toBeGreaterThan(30)
     const remote = (await a.call<{ remote: string | null } | null>('sdpDump'))?.remote ?? null
     if (row === null) {
       row = s.ssrc
