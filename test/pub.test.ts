@@ -453,6 +453,7 @@ test('SDK:RULE-SRC-PROFILE setEncoding codec — 코덱은 트랙을 만드는 �
   const sender = x.peer.slots.at(-1)!.transceiver.sender
   const params = sender.params.length
   const frames = x.r.ws.sent.length
+  // @ts-expect-error codec 은 공개 형에서 빠졌다(Omit) — 형을 우회한 JS 호출자도 아래 런타임 거절에 걸린다
   const e = await c.setEncoding({ codec: 'H264', maxBitrate: 300_000 }).catch((err: unknown) => err)
   assert.ok(e instanceof OxLensError && e.category === 'state' && e.name === 'STATE_CODEC_FIXED' && e.code === 0, 'setEncoding({codec}) → STATE_CODEC_FIXED(code 0)')
   assert.deepEqual([sender.params.length, x.r.ws.sent.length], [params, frames], '거절하면 setParameters 0 · wire 0')

@@ -182,7 +182,7 @@ export class LocalTrack {
   stop(): Promise<void> { return logged(this.core.media?.book, 'track.stop', { kind: this.core.kind, source: this.core.source }, () => this.core.stop()) }
   setMuted(m: boolean): Promise<void> { return logged(this.core.media?.book, 'track.setMuted', { kind: this.core.kind, source: this.core.source, muted: m }, () => this.core.setMuted(m)) }
   setDuplex(d: 'full' | 'half'): Promise<void> { return logged(this.core.media?.book, 'track.setDuplex', { kind: this.core.kind, duplex: d }, () => this.core.setDuplex(d)) }
-  setEncoding(e: VideoEncoding & AudioEncoding): Promise<void> { return act(() => this.core.setEncoding(e)) }
+  setEncoding(e: Omit<VideoEncoding, 'codec'> & AudioEncoding): Promise<void> { return act(() => this.core.setEncoding(e)) }
   replaceSource(t: MediaStreamTrack | null): Promise<void> { return act(() => this.core.replaceSource(t)) }
   getStats(): Promise<RTCStatsReport> { return this.core.getStats() }
 
