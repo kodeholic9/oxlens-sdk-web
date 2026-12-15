@@ -77,7 +77,7 @@ export function parse(sdp: string): Parsed {
     }
     const redOf = (pt: number): number | undefined => {
       if (d.kind !== 'audio') return undefined
-      for (const [rp, rm] of d.rtpmap) if (/^red\//i.test(rm) && d.pts.includes(rp) && (d.fmtp.get(rp) ?? '').trim() === `${pt}/${pt}`) return rp
+      for (const [rp, rm] of d.rtpmap) if (/^red\//i.test(rm) && d.pts.includes(rp) && redPointsAt(d.fmtp.get(rp), pt)) return rp
       return undefined
     }
     const codecs: Codec[] = []
@@ -173,6 +173,12 @@ export interface Wire {
   readonly tcp?: boolean
   /** 발행 answer 에 red 를 남기는가 — 클라 설정(정책:sdk.audioRed) ∧ 서버 정책 opus 원소 `red`(연:RULE-LINK-SDP-PUB-MLINE RED 행) */
   readonly red?: boolean
+}
+
+/** red fmtp 가 그 opus PT 만 가리키는가 — `/` 로 나눈 토큰 2~32 개가 모두 그 PT(libwebrtc `CheckRedParameters` 와 같은 잣대 · context 202612/20261215a 1-4c) */
+export function redPointsAt(fmtp: string | undefined, pt: number): boolean {
+  const t = (fmtp ?? '').trim().split('/')
+  return t.length >= 2 && t.length <= 32 && t.every((x) => /^\d+$/.test(x) && Number(x) === pt)
 }
 
 /** 서버 정책이 음성 RED 를 받는가(연:LINK.type.CodecPolicy `red`) */

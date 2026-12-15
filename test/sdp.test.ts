@@ -209,6 +209,19 @@ test('연:EX-LINK-SDP-PUB-ANSWER-RED — red 를 opus 앞에 · fmtp {opus}/{opu
   assert.equal(Sdp.serverRed(SC), false, '정책 opus 원소에 red 가 없으면 서버가 RED 를 안 받는다')
   const wrong = RED_OFFER.replace('a=fmtp:63 111/111', 'a=fmtp:63 111/109')
   assert.ok(!lines(Sdp.answer(w, Sdp.parse(wrong), () => ROOM_OPUS_FMTP)).some((l) => l.includes('red/')), 'fmtp 가 그 opus PT 만 가리키지 않으면 red 를 남기지 않는다')
+  const three = RED_OFFER.replace('a=fmtp:63 111/111', 'a=fmtp:63 111/111/111')
+  assert.ok(lines(Sdp.answer(w, Sdp.parse(three), () => ROOM_OPUS_FMTP)).includes('a=rtpmap:63 red/48000/2'), '토큰 셋이 모두 그 opus PT 면 red 를 남긴다(libwebrtc CheckRedParameters 2~32)')
+})
+
+test('red fmtp 토큰 잣대 — 2~32 개 · 모두 그 opus PT(context 202612/20261215a 1-4c)', () => {
+  assert.ok(Sdp.redPointsAt('111/111', 111))
+  assert.ok(Sdp.redPointsAt(' 111/111/111 ', 111))
+  assert.ok(Sdp.redPointsAt(Array(32).fill('111').join('/'), 111), '32 개가 상한')
+  assert.ok(!Sdp.redPointsAt(Array(33).fill('111').join('/'), 111), '33 개면 RED 없음')
+  assert.ok(!Sdp.redPointsAt('111', 111), '토큰 하나면 RED 없음')
+  assert.ok(!Sdp.redPointsAt('111/109', 111))
+  assert.ok(!Sdp.redPointsAt('111//111', 111), '빈 토큰이면 RED 없음')
+  assert.ok(!Sdp.redPointsAt(undefined, 111))
 })
 
 test('연:RULE-LINK-SDP-1PC-FILL RED — 확정본의 red 가 재협상 발행 절(방 코덱 고르기 뒤)에도 남는다 · 발행 PT 는 opus', () => {
