@@ -653,6 +653,7 @@ const qa = {
       //   오디오 은닉은 48kHz 샘플 단위라 480 샘플이 곧 10ms 다.
       let concealed = null
       let silentConcealed = null
+      let packetsLost = null
       let inserted = null
       let removed = null
       let samplesReceived = null
@@ -684,6 +685,7 @@ const qa = {
         pauseCount = row.pauseCount ?? null
         concealed = row.concealedSamples ?? null
         silentConcealed = row.silentConcealedSamples ?? null
+        packetsLost = row.packetsLost ?? null
         inserted = row.insertedSamplesForDeceleration ?? null
         removed = row.removedSamplesForAcceleration ?? null
         samplesReceived = row.totalSamplesReceived ?? null
@@ -706,7 +708,7 @@ const qa = {
         readyState: track.mediaStreamTrack?.readyState ?? null,
         packets, bytes, framesDecoded, freezeCount, pauseCount,
         concealed, silentConcealed, inserted, removed, samplesReceived, freezeMs, keyFramesDecoded, pliCount, nackCount, frameWidth,
-        jbDelay, jbTarget, jbMinimum, jbEmitted, energy, energyDur, ssrc, codec,
+        jbDelay, jbTarget, jbMinimum, jbEmitted, energy, energyDur, ssrc, codec, packetsLost,
         ...(el ? { videoWidth: el.videoWidth, videoHeight: el.videoHeight, currentTime: el.currentTime } : {}),
       })
     }
