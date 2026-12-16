@@ -29,6 +29,9 @@ test('MIXED-CODEC-01 방 코덱(H264)과 다른 VP8 전이중 영상이 같은 �
   const ctx = await browser.newContext()
   await ensureRoom(ROOM)
   const a = await S.open(ctx, { userId: S.user('U01') })
+  // 전제를 시험 안에 적는다 — 구독 크로뮴이 VP8 · H264 를 다 받는다(설계서 §6-7 · 외부 검토 #6). 빠지면 아래 검은 화면이 이 전제 탓인지 가를 수 없다
+  const caps = await a.page.evaluate(() => (RTCRtpReceiver.getCapabilities('video')?.codecs ?? []).map((c) => c.mimeType))
+  expect(['video/VP8', 'video/H264'].filter((m) => caps.includes(m)), '구독 크로뮴의 수신 능력(getCapabilities)에 VP8 · H264').toEqual(['video/VP8', 'video/H264'])
   await a.call('join', ROOM, 'talk')
   const b = await S.open(ctx, { userId: S.user('U02') })
   await b.call('join', ROOM, 'talk')

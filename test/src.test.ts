@@ -121,6 +121,11 @@ test('SD-KNOB-PUBLISH — sendEncodings 는 addTransceiver 때(낮은 품질부�
   p2.releaseSlot(sim)
   p2.acquireSlot('video', false, [], room, '')
   assert.equal(pc.trs.length, 3, 'SD-KNOB-PUBLISH — 구조가 다르면(시뮬캐스트 ↔ 단일) 재활용 불가 — 새 트랜시버')
+  p2.releaseSlot(again)
+  const vp8 = p2.acquireSlot('video', false, [], { name: 'VP8' }, '')
+  assert.deepEqual([vp8 === again, pc.trs.length], [false, 4], 'SDK:RULE-SRC-PROFILE 발행 자리 — 코덱이 다르면(H264 자리 · VP8 트랙) 되쓰지 않는다 — 새 트랜시버 · 새 mid(같은 mid 로 다른 코덱 이름이 가면 서버에 남은 옛 발행과 1006 — 202612/20261214b M1)')
+  p2.releaseSlot(vp8)
+  assert.equal(p2.acquireSlot('video', false, [], { name: 'vp8' }, ''), vp8, 'SDK:RULE-SRC-PROFILE 발행 자리 — 같은 코덱(이름은 대소문자 무관)이면 되쓴다')
   p2.close()
   // 1pc — 첫 협상(audio 1 + video 1) 뒤 맞는 자리가 없으면 합성 offer 로 절을 더한다
   FakePC.made.length = 0

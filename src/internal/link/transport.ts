@@ -30,6 +30,11 @@ export interface Encoding {
 }
 
 /** 발행 자리 하나 — 트랜시버 풀의 한 칸(SDK:IMPL-SRC-BLOCKS 조립 = 형 staged) */
+/** 쉬는 발행 자리를 되쓸 수 있는 코덱인가 — 한 mid 의 코덱은 그 자리의 발행 수명 동안 바뀌지 않는다(연:RULE-PUB-PUBLISH-PROC 같은 mid 다시 발행의 코덱 이름 대조 · SDK:RULE-SRC-PROFILE) · 아직 발행하지 않은 자리(null)는 어느 코덱이든 */
+export function slotCodecFits(a: SendSlot['room'], b: SendSlot['room']): boolean {
+  return a === null || b === null || a.name.toLowerCase() === b.name.toLowerCase()
+}
+
 export interface SendSlot {
   readonly kind: 'audio' | 'video'
   readonly simulcast: boolean
@@ -37,7 +42,7 @@ export interface SendSlot {
   transceiver: RTCRtpTransceiver | null
   /** 서버가 받는 절 — false 면 inactive */
   active: boolean
-  /** 쓰는 자리 — false 면 풀에 돌아간 자리(같은 kind · 같은 구조가 되쓴다) */
+  /** 쓰는 자리 — false 면 풀에 돌아간 자리(같은 kind · 같은 구조 · 같은 코덱이 되쓴다) */
   owned: boolean
   /** 방 미디어 코덱 고르기 */
   room: { readonly name: string; readonly fmtp?: string } | null
@@ -78,6 +83,8 @@ const RAW_EVENTS = ['connectionstatechange', 'signalingstatechange', 'icegatheri
 
 export class PeerLink {
   readonly facts = new Queue<LinkFact>()
+  /** 구독 answer 가 뺀 영상 코덱(소문자) — 영상 줄의 answer 를 한 번도 못 봤으면 null(SDK:IMPL-TRK-RECEIVE trackUnreachable reason codec · 202612/20261214b D9) */
+  refused: ReadonlySet<string> | null = null
   readonly slots: SendSlot[] = []
   private readonly pub: RTCPeerConnection
   private sub: RTCPeerConnection | null = null
@@ -256,7 +263,7 @@ export class PeerLink {
 
   /** 발행 자리를 얻는다 — 같은 kind · 같은 구조의 쉬는 자리를 먼저 되쓴다(BUNDLE 천장 — SDK:IMPL-SRC-BLOCKS) · fresh 면 새 트랜시버(1pc SSRC 충돌 3008 의 재발행 — 새 SSRC 는 새 트랜시버가 만든다) */
   acquireSlot(kind: 'audio' | 'video', simulcast: boolean, encodings: readonly Encoding[], room: SendSlot['room'], opusFmtp: string, fresh = false): SendSlot {
-    const free = fresh ? undefined : this.slots.find((s) => !s.owned && s.kind === kind && s.simulcast === simulcast)
+    const free = fresh ? undefined : this.slots.find((s) => !s.owned && s.kind === kind && s.simulcast === simulcast && slotCodecFits(s.room, room))
     if (free) {
       if (!free.active) this.pubDirty = true
       free.owned = true
@@ -366,6 +373,16 @@ export class PeerLink {
     this.tap?.sweep(sub)
     const ans = await sub.createAnswer()
     await sub.setLocalDescription(ans)
+    this.noteAnswer(ans.sdp ?? '')
+  }
+
+  /** 받은 영상 코덱을 answer 로 정한다 — 영상 줄의 코덱 목록 대비 answer 가 뺀 것 · 협상 결과(negoRes) 뒤 방마다 핸들을 다시 맞출 때 읽힌다 · answer 에서 영상 줄을 못 읽으면 거르지 않는다(빈 집합 — 핸들을 영영 미루지 않는다) */
+  private noteAnswer(sdp: string): void {
+    const video = this.rows.filter((r) => r.kind === 'video')
+    if (!video.length) return
+    const got = Sdp.answeredVideo(sdp, video.map((r) => r.mid))
+    const now = got ? Sdp.refusedVideo(video[0]!.codecs.map((c) => c.codec), got) : new Set<string>()
+    this.refused = now
   }
 
   private async negotiate1pc(): Promise<void> {
@@ -394,6 +411,7 @@ export class PeerLink {
     }
     const ans = await pc.createAnswer()
     await pc.setLocalDescription(ans)
+    this.noteAnswer(ans.sdp ?? '')
   }
 
   /** 1pc 발행 절 — 확정본에서 가져온다(연:RULE-LINK-SDP-1PC-FILL) · 방향은 서버 시각 */

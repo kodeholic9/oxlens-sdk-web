@@ -143,6 +143,8 @@ const qa = {
   async join(roomId, mode) {
     const room = await state.client.join(roomId, mode ? { mode } : {})
     room.on('track', (t) => note('roomTrack', { room: roomId, id: t.id }))
+    // 받을 수 없는 트랙(SDK:IMPL-TRK-RECEIVE trackUnreachable · reason unassigned · codec) — 사건만 적는다
+    room.on('trackUnreachable', (i) => note('trackUnreachable', { room: roomId, ...i }))
     room.ptt.on('state', (st) => note('ptt', { room: roomId, phase: st.phase, trusted: st.trusted }))
     room.ptt.on('speaker', (e) => {
       state.speakers.set(roomId, e.userId ?? null)

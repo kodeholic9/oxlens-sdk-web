@@ -451,7 +451,7 @@ test('SD-API-ROOM-ON-TRACK-UNREACHABLE — 표에 줄 없이 온 항목만 track
   h.on('track', (t) => got.push(t.id))
   await note(r, Op.TRACK_EVENT, trackEvent('add', [tr('t9', { scalability: 'L2T1' }), tr('t1', { user_id: 'u1' }), tr('t8', { active: false })], 2))
   assert.equal(un.length, 1, 'SD-API-ROOM-ON-TRACK-UNREACHABLE — 줄 없이 온 받을 트랙 하나만(내 트랙 · 쉬는 트랙 0)')
-  assert.deepEqual(un[0], { id: 't9', type: 'individual', kind: 'video', userId: 'u2', scalability: 'L2T1' }, 'SD-API-ROOM-ON-TRACK-UNREACHABLE — 페이로드는 RemoteTrackInfo(id · type · kind · userId? · scalability?)')
+  assert.deepEqual(un[0], { id: 't9', type: 'individual', kind: 'video', userId: 'u2', scalability: 'L2T1', reason: 'unassigned' }, 'SD-API-ROOM-ON-TRACK-UNREACHABLE — 페이로드는 RemoteTrackInfo(id · type · kind · userId? · scalability? · reason — 줄이 없으면 unassigned)')
   assert.ok(!(un[0] instanceof RemoteTrack) && typeof (un[0] as { attach?: unknown }).attach === 'undefined', 'SD-API-ROOM-ON-TRACK-UNREACHABLE — 핸들이 아니다')
   await note(r, Op.TRACK_STATE, { room_id: 'r1', track_id: 't9', muted: true, version: vers(3) })
   assert.equal(un.length, 1, 'SD-API-ROOM-ON-TRACK-UNREACHABLE — 같은 트랙은 다시 내지 않는다')

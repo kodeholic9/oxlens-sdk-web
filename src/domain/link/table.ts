@@ -11,6 +11,8 @@ export class TableStore {
   sfuId = ''
   arev = 0
   mlines: SubRow[] = []
+  /** 이 연결이 받는 영상 코덱 이름 — 배정표 codecs.video(1pc 는 번호표 ∩ 지원 코덱 표 · SDK:IMPL-TRK-RECEIVE reason codec) · 표 전이면 null(빈 목록 = 영상 코덱이 하나도 없다) */
+  videoCodecs: string[] | null = null
 
   /** 줄마다 그 종류의 코덱 목록을 붙인다 */
   static rowsOf(t: MlineTable): SubRow[] {
@@ -40,6 +42,7 @@ export class TableStore {
     this.sfuId = t.sfu_id
     this.arev = t.arev
     this.mlines = TableStore.rowsOf(t)
+    this.videoCodecs = (t.codecs?.video ?? []).map((c) => c.codec)
   }
 
   rowOf(trackId: string): SubRow | undefined {

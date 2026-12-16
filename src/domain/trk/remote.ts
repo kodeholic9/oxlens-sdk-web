@@ -19,6 +19,22 @@ export interface RemoteInfo {
   readonly kind: 'audio' | 'video'
   readonly userId?: string
   readonly scalability?: string
+  /** 받을 수 없는 까닭 — 배정표에 줄이 없다 · 이 연결이 그 코덱을 받지 못한다(SDK:IMPL-TRK-RECEIVE trackUnreachable) */
+  readonly reason: UnreachableReason
+}
+
+export type UnreachableReason = 'unassigned' | 'codec'
+
+/**
+ * 이 연결이 받지 못하는 영상 코덱인가 — 순수 함수(SDK:IMPL-TRK-RECEIVE reason codec · 202612/20261214b D9).
+ * listed = 배정표 codecs.video 이름(1pc 는 번호표 ∩ 지원 코덱 표 — 없는 코덱의 트랙엔 줄이 없다) · refused = 구독 answer 가 뺀 것(2pc).
+ * 판정할 재료가 아직 없으면(표 전 — listed null · answer 전 — refused null) 거르지 않는다 · 표의 영상 목록이 비었으면 영상 코덱을 하나도 받지 못한다.
+ */
+export function codecBlocked(codec: string | undefined, listed: readonly string[] | null, refused: ReadonlySet<string> | null): boolean {
+  if (!codec) return false
+  const n = codec.toLowerCase()
+  if (listed !== null && !listed.some((c) => c.toLowerCase() === n)) return true
+  return refused?.has(n) ?? false
 }
 
 export interface RemoteEvents extends Record<string, unknown[]> {
@@ -107,6 +123,8 @@ export class RemoteCore {
   volume = 1
   ended = false
   private announced = false
+  /** 이 연결이 이 트랙의 코덱을 받지 못한다고 알렸다 — 까닭이 남은 동안 한 번만 · 받게 되면 거둔다(SDK:IMPL-TRK-RECEIVE reason codec) */
+  codecOut = false
   /** 줄이 없는 까닭 — 줄이 있으면 null(SDK:RULE-TRK-RECV-PAUSE) */
   private gone: RowGone | null = null
   /** 복귀했는데 장착할 트랙이 아직 없다 — 줄이 오면(bind) active 를 낸다 */
@@ -144,8 +162,8 @@ export class RemoteCore {
   /** room.tracks 에 드는가 — 장착 가능하거나 내가 받기를 멈춘 트랙(핸들 · 보기 관찰이 남는다) */
   get listed(): boolean { return !this.ended && (this.mediaStreamTrack !== null || this.gone === 'paused') }
 
-  info(): RemoteInfo {
-    const o: { id: string; type: 'individual' | 'slot'; kind: 'audio' | 'video'; userId?: string; scalability?: string } = { id: this.id, type: this.type, kind: this.kind }
+  info(reason: UnreachableReason = 'unassigned'): RemoteInfo {
+    const o: { id: string; type: 'individual' | 'slot'; kind: 'audio' | 'video'; userId?: string; scalability?: string; reason: UnreachableReason } = { id: this.id, type: this.type, kind: this.kind, reason }
     if (this.userId !== undefined) o.userId = this.userId
     if (this.scalability !== undefined) o.scalability = this.scalability
     return o
@@ -170,6 +188,7 @@ export class RemoteCore {
   /** 줄 · 수신 트랜시버를 잇는다 — 장착 가능한 순간에 track(SDK:IMPL-TRK-RECEIVE) · 밀려 줄이 없으면 trackUnreachable 한 번 */
   bind(row: MlineEntry | null, receiver: RTCRtpReceiver | null): void {
     if (this.ended) return
+    if (this.kind === 'video' && this.codecHeld(row)) return
     const prev = this.mediaStreamTrack
     const lost = this.row !== null && !row
     this.row = row
@@ -184,7 +203,7 @@ export class RemoteCore {
       if (step === 'end' || step === 'unreachable') {
         // 밀림 — 쥔 핸들은 수명 끝 · 서버가 줄을 다시 주면 새 핸들로 온다 · 쉬는 트랙 · 내가 멈춘 트랙은 같은 핸들(SDK:RULE-TRK-RECV-PAUSE)
         if (step === 'end' && this.announced) this.end()
-        this.room.events.emit('trackUnreachable', this.info())
+        this.room.unreachable(this.info())
       }
       return
     }
@@ -202,6 +221,35 @@ export class RemoteCore {
       this.announced = true
       this.room.announce(this)
     }
+  }
+
+  /**
+   * 이 연결이 받지 못하는 코덱이면 핸들을 내지 않고 까닭 codec 으로 한 번 알린다 · 이미 낸 핸들은 끝낸다 · 영상 줄의 answer 를 아직 못 봤으면(2pc 첫 협상 중) 핸들을 미룬다 —
+   * ontrack 은 answer 앞에 나므로 미루지 않으면 풀지 못할 트랙에 track 이 먼저 난다(SDK:IMPL-TRK-RECEIVE reason codec · 202612/20261214b D9)
+   */
+  private codecHeld(row: MlineEntry | null): boolean {
+    const peer = this.room.link?.peer
+    if (!this.codecBlockedNow()) {
+      if (this.codecOut) {
+        this.codecOut = false
+        this.room.record('TRK', `${this.room.id}/${this.id}`, 'codec', 'none', 'SDK.codec_refused', 'clear')
+      }
+      return !!peer && peer.mode === '2pc' && peer.refused === null && row !== null
+    }
+    if (this.codecOut) return true
+    // 입장 응답을 반영하는 중이면 앱이 아직 방 리스너를 못 걸었다 — track 과 같이 입장 뒤 다시 맞출 때(nextTick syncRemotes) 낸다
+    if (this.room.joinPending) return true
+    this.codecOut = true
+    this.room.record('TRK', `${this.room.id}/${this.id}`, this.announced ? 'announced' : 'none', 'codec', 'SDK.codec_refused', this.entry.codec ?? '')
+    if (this.announced) this.end()
+    this.room.unreachable(this.info('codec'))
+    return true
+  }
+
+  /** 이 연결이 지금 이 트랙의 코덱을 받지 못하는가 — 표 코덱 목록 · answer 가 뺀 코덱으로(재료가 바뀌면 다시 잰다) */
+  codecBlockedNow(): boolean {
+    const link = this.room.link
+    return this.kind === 'video' && codecBlocked(this.entry.codec, link?.table.videoCodecs ?? null, link?.peer?.refused ?? null)
   }
 
   /** 내가 받기를 멈춰 줄이 빠졌다 — 핸들 · 보기 관찰은 남기고 보기에서 옛 줄의 트랙을 뗀다(그 줄의 다음 주인이 비치지 않게 · SDK:RULE-TRK-RECV-PAUSE) */

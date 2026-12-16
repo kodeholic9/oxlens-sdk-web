@@ -14,6 +14,8 @@ import * as SES from '../src/domain/gen/session_client.js'
 import { settle } from '../src/domain/defaults.js'
 import * as FC from '../src/internal/wire/floor_codec.js'
 import * as Mbcp from '../src/internal/flr/mbcp.js'
+import { codecBlocked } from '../src/domain/trk/remote.js'
+import { answeredVideo, refusedVideo } from '../src/internal/link/sdp.js'
 import { worstIce } from '../src/internal/link/transport.js'
 import { LocalCore } from '../src/domain/pub/local.js'
 import { Op, type MlineEntry, type TrackEntry, type ServerConfig, type SubCodecs } from '../src/internal/wire/ws.js'
@@ -643,6 +645,84 @@ test('SD-ENTRY-LINK-MLINE-EVENT①②③ — 배정표 통지 하나에 ENTRY.ml
 })
 
 // ══ 입구 표 — 위 이음매(REACTS) ════════════════════════════════════════════
+
+/** answer 에서 그 PT 들을 뺀다 — 그 코덱을 풀지 못하는 브라우저 answer(m= 형식 목록 · rtpmap · fmtp · rtcp-fb) */
+function dropPt(sdp: string, pts: number[]): string {
+  const hit = (l: string): boolean => pts.some((p) => l.startsWith(`a=rtpmap:${p} `) || l.startsWith(`a=fmtp:${p} `) || l.startsWith(`a=rtcp-fb:${p} `))
+  return sdp.split('\r\n').filter((l) => !hit(l)).map((l) => (l.startsWith('m=video ') ? l.split(' ').filter((t, i) => i < 3 || !pts.includes(Number(t))).join(' ') : l)).join('\r\n')
+}
+
+test('SDK:IMPL-TRK-RECEIVE reason codec ① 판정 — 표 코덱 목록에 없으면(1pc) · answer 가 뺐으면(2pc) 받지 못한다 · 재료가 없으면 거르지 않는다(202612/20261214b D9)', () => {
+  assert.equal(codecBlocked('H264', ['VP8'], null), true, 'K-sym-IMPL-TRK-RECEIVE-4③ 1pc — 번호표 ∩ 지원 코덱 표에 없는 코덱')
+  assert.equal(codecBlocked('h264', ['VP8', 'H264'], new Set(['h264'])), true, 'K-sym-IMPL-TRK-RECEIVE-4③ 2pc — answer 가 뺀 코덱(이름은 대소문자 무관)')
+  assert.equal(codecBlocked('VP8', ['VP8', 'H264'], new Set(['h264'])), false, '받는 코덱')
+  assert.equal(codecBlocked('H264', null, null), false, '재료가 없으면(표 전 · answer 전) 거르지 않는다')
+  assert.equal(codecBlocked('VP8', [], null), true, 'K-sym-IMPL-TRK-RECEIVE-4③ 표의 영상 목록이 비었으면 받지 못한다(1pc 영상 코덱 신고 없음 — 안드로이드와 같다)')
+  assert.equal(codecBlocked(undefined, ['VP8'], new Set(['h264'])), false, '코덱 칸이 없는 항목(오디오 · 슬롯 오디오)')
+  const sdp = ['v=0', 'm=video 9 UDP/TLS/RTP/SAVPF 96 97', 'a=mid:0', 'a=rtpmap:96 VP8/90000', 'a=rtpmap:97 rtx/90000', 'm=video 9 UDP/TLS/RTP/SAVPF 96 102', 'a=mid:1', 'a=rtpmap:96 VP8/90000', 'a=rtpmap:102 H264/90000', ''].join('\r\n')
+  assert.deepEqual([...answeredVideo(sdp, ['0', '1'])!], ['vp8'], 'answer 가 받은 영상 코덱 = 줄 모두가 가진 것(rtx 뺌)')
+  assert.equal(answeredVideo(sdp, ['7']), null, '그 줄이 answer 에 없으면 모른다')
+  assert.deepEqual([...refusedVideo(['VP8', 'H264'], new Set(['vp8']))], ['h264'], '표가 내민 것 가운데 answer 가 뺀 것')
+})
+
+test('SDK:IMPL-TRK-RECEIVE reason codec ② — 2pc 구독 answer 가 H264 를 빼면 H264 트랙은 핸들 없이 trackUnreachable{reason:codec} 한 번 · VP8 트랙은 track(202612/20261214b D9)', async () => {
+  const proto = FakePC.prototype as unknown as { createAnswer: () => Promise<Desc> }
+  const orig = proto.createAnswer
+  proto.createAnswer = async function (this: FakePC) { const d = await orig.call(this); return { ...d, sdp: dropPt(d.sdp ?? '', [102]) } }
+  try {
+    const x = await upLink()
+    const got: string[] = []
+    const un: { id: string; reason: string }[] = []
+    x.room.on('track', (t) => got.push(t.id))
+    x.room.on('trackUnreachable', (i) => un.push({ id: i.id, reason: i.reason }))
+    await note(x.r, Op.TRACK_EVENT, trackEvent('add', [tr('t2', { codec: 'H264' }), tr('t3', { codec: 'VP8' })], 2))
+    const early = un.filter((u) => u.reason === 'codec').map((u) => u.id)
+    un.length = 0
+    await mline(x, 2, [row('0', 't2'), row('1', 't3')], SA, { ...TCODECS, video: [{ codec: 'VP8', pt: 96 }, { codec: 'H264', pt: 102 }] })
+    await until(() => got.length === 1 && un.some((u) => u.reason === 'codec'))
+    await mline(x, 3, [row('0', 't2'), row('1', 't3')], SA, { ...TCODECS, video: [{ codec: 'VP8', pt: 96 }, { codec: 'H264', pt: 102 }] })
+    await tick(); await tick()
+    assert.deepEqual(got, ['t3'], 'K-sym-IMPL-TRK-RECEIVE-4② 받는 코덱(VP8) 트랙만 핸들 — 풀지 못하는 H264 트랙에 track 을 내지 않는다(오류 없는 검은 타일 0)')
+    assert.deepEqual(un.filter((u) => u.reason === 'codec'), [{ id: 't2', reason: 'codec' }], 'K-sym-IMPL-TRK-RECEIVE-4① H264 트랙은 reason codec 으로 한 번(표가 다시 와도 되풀이 0)')
+    assert.deepEqual([early.includes('t3'), got.includes('t3')], [true, true], 'K-sym-IMPL-TRK-RECEIVE-4④ 까닭이 풀리면 거둔다 — 입장 표(H264 만)에서 codec 이던 VP8 트랙이 두 코덱을 든 표에서 핸들을 받는다')
+    // 이미 낸 핸들의 코덱을 표가 더는 받지 않는다(영상 목록이 H264 만) — 그 핸들은 끝나고 까닭 codec 으로 한 번
+    const t3 = x.room.tracks.find((t) => t.id === 't3')!
+    let ended3 = 0
+    t3.on('ended', () => { ended3 += 1 })
+    un.length = 0
+    await mline(x, 4, [row('0', 't2'), row('1', 't3')], SA, { ...TCODECS, video: [{ codec: 'H264', pt: 102 }] })
+    await until(() => un.some((u) => u.id === 't3' && u.reason === 'codec'))
+    await tick(); await tick()
+    assert.deepEqual([ended3, un.filter((u) => u.id === 't3' && u.reason === 'codec').length, x.room.tracks.some((t) => t.id === 't3')], [1, 1, false], 'K-sym-IMPL-TRK-RECEIVE-4⑤ 이미 낸 핸들은 ended 한 번 · reason codec 한 번 · room.tracks 에서 빠진다')
+  } finally {
+    proto.createAnswer = orig
+  }
+})
+
+test('SDK:IMPL-TRK-RECEIVE reason codec ③ — 입장 응답의 초기 트랙이 받지 못하는 코덱이면 join 앞에 건 client.on(trackUnreachable)이 그 알림을 받는다(track 과 같은 꼴 · 202612/20261214b M2 소견 4)', async () => {
+  const proto = FakePC.prototype as unknown as { createAnswer: () => Promise<Desc> }
+  const orig = proto.createAnswer
+  proto.createAnswer = async function (this: FakePC) { const d = await orig.call(this); return { ...d, sdp: dropPt(d.sdp ?? '', [102]) } }
+  try {
+    const both = { ...TCODECS, video: [{ codec: 'VP8', pt: 96 }, { codec: 'H264', pt: 102 }] }
+    const x = await upLink()
+    await note(x.r, Op.TRACK_EVENT, trackEvent('add', [tr('t2', { codec: 'VP8' })], 2))
+    await mline(x, 2, [row('0', 't2')], SA, both)
+    await until(() => x.link.peer?.refused !== null && x.link.peer?.refused !== undefined)
+    const un: { room: string; id: string; reason: string }[] = []
+    x.r.c.on('trackUnreachable', (rm, i) => { if (rm.id === 'r2') un.push({ room: rm.id, id: i.id, reason: i.reason }) })
+    const p = x.r.c.join('r2')
+    await tick()
+    const t9: TrackEntry = { type: 'individual', room_id: 'r2', track_id: 't9', kind: 'video', user_id: 'u3', codec: 'H264' }
+    x.r.ws.answer(joinFrame(x.r.ws, 'r2'), joinBody(x.r, 'r2', { tracks: [t9], arev: 3, codecs: both, mlines: [row('0', 't2'), { ...row('1', 't9'), room_id: 'r2' }] }))
+    await p
+    await until(() => un.length > 0)
+    await tick(); await tick()
+    assert.deepEqual(un, [{ room: 'r2', id: 't9', reason: 'codec' }], 'K-sym-IMPL-TRK-RECEIVE-4⑥ 입장 응답의 받지 못하는 코덱 트랙 — join 앞에 건 클라 리스너(client.on trackUnreachable)가 그 방 · reason codec 한 번을 받는다')
+  } finally {
+    proto.createAnswer = orig
+  }
+})
 
 test('SD-ENTRY-LINK-CLOSE-ALL — 세션이 미디어를 전부 닫으면(위 이음매 media.close_all) ENTRY.closeAll 하나 · SDK 사건으로 넣는 곳 0', async () => {
   const spy = spyOn()

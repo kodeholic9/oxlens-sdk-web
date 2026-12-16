@@ -41,6 +41,8 @@ export interface PeerRun {
   readonly joined: Promise<void>
   /** 끝나면 표준 출력 마지막 JSON 줄 */
   readonly done: Promise<Record<string, unknown>>
+  /** 시험이 먼저 끝났을 때(빨강 포함) 띄운 프로세스를 거둔다 — 같은 user 로 다음 판의 세션을 밀어내지 않게 */
+  stop(): void
 }
 
 /** 실행 파일 · 예제 하나를 띄운다 — `[agent_echo]`/`[oxbridge-ai]` 의 「들어왔다」 줄을 기다리고 · 끝나면 요약 JSON */
@@ -65,5 +67,5 @@ export function runPeer(name: 'agent_echo' | 'oxbridge-ai', args: string[]): Pee
       else res(JSON.parse(line) as Record<string, unknown>)
     })
   })
-  return { joined, done }
+  return { joined, done, stop: () => { if (p.exitCode === null) p.kill('SIGTERM') } }
 }

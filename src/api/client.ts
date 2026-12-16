@@ -5,7 +5,7 @@ import type { ClientOptions } from '../domain/defaults.js'
 import type { LinkInfo } from '../domain/link/core.js'
 import type { Participant } from '../domain/room/store.js'
 import type { RoomCore } from '../domain/room/core.js'
-import type { RemoteCore } from '../domain/trk/remote.js'
+import type { RemoteCore, RemoteInfo } from '../domain/trk/remote.js'
 import type { TrackOptions } from '../domain/pub/local.js'
 import { ChatCore, type ChatMessage, type Space, type MessageSource, type HistoryQuery, type CatchupQuery } from '../domain/chat/core.js'
 import type { RoomSummary, GetRoomRes } from '../internal/wire/ws.js'
@@ -288,6 +288,7 @@ export class OxLensClient {
   on(name: 'speakingRoom', fn: Fn<[Room | null]>): Off
   on(name: 'speakingRoomFailed', fn: Fn<[OxLensError]>): Off
   on(name: 'track', fn: Fn<[Room, RemoteTrack]>): Off
+  on(name: 'trackUnreachable', fn: Fn<[Room, RemoteInfo]>): Off
   on(name: 'audioPlayback', fn: Fn<[boolean]>): Off
   on(name: string, fn: Fn<never[]>): Off {
     const f = fn as unknown as Fn<unknown[]>
@@ -299,6 +300,7 @@ export class OxLensClient {
     if (name === 'audioPlayback') return this.core.rooms.playback.events.on('audioPlayback', f)
     return this.core.events.on(name, ((...a: unknown[]) => {
       if (name === 'track') f(roomOf(a[0] as RoomCore), remoteOf(a[1] as RemoteCore))
+      else if (name === 'trackUnreachable') f(roomOf(a[0] as RoomCore), a[1])
       else f(...a)
     }) as never)
   }

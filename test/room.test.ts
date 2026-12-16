@@ -28,6 +28,7 @@ function fake(): { core: Core; sent: { op: string; body: unknown }[] } {
     userId: 'u1',
     epochs: { id: (e: string) => (e === 'e1' ? 1 : 2) },
     record: () => undefined,
+    events: { emit: () => undefined },
     impossible: (layer: string, key: string, from: string, entry: string) => { throw new Error(`받지 않는 사건 ${layer} ${key} ${from} ${entry}`) },
     linkFor: () => ({ sdpArev: 7, flushPendingTable: () => undefined }),
     log: { debug: () => undefined, warn: () => undefined, error: () => undefined },

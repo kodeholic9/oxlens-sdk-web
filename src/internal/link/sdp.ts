@@ -421,6 +421,24 @@ export function onePcOffer(w: Wire, sess: { id: string; version: number }, secti
 }
 
 /** answer 에서 그 m-line 의 확정값 — fmtp · 확장 번호 · SSRC(PUBLISH_TRACKS 재료 · 연:PUB.type.PublishTrack) */
+/** 구독 answer 가 받은 영상 코덱 — 주어진 줄(mid)들의 answer 절 코덱 이름(소문자 · rtx · red · ulpfec 뺌)을 모두 가진 것만 · 그 줄이 answer 에 없으면 null(SDK:IMPL-TRK-RECEIVE trackUnreachable reason codec — 202612/20261214b D9) */
+export function answeredVideo(answer: string, mids: readonly string[]): Set<string> | null {
+  if (!mids.length) return null
+  const p = parse(answer)
+  const each: Set<string>[] = []
+  for (const mid of mids) {
+    const s = sectionOf(p, mid)
+    if (!s) return null
+    each.push(new Set(s.codecs.map((c) => codecName(c).toLowerCase()).filter((n) => !['rtx', 'red', 'ulpfec', 'flexfec-03'].includes(n))))
+  }
+  return new Set([...each[0]!].filter((n) => each.every((x) => x.has(n))))
+}
+
+/** 표가 내민 영상 코덱 가운데 answer 가 뺀 것 — 순수 함수(SDK:IMPL-TRK-RECEIVE trackUnreachable reason codec) */
+export function refusedVideo(offered: readonly string[], answered: ReadonlySet<string>): Set<string> {
+  return new Set(offered.map((n) => n.toLowerCase()).filter((n) => !answered.has(n)))
+}
+
 export function sectionOf(p: Parsed, mid: string): Section | undefined {
   return p.media.find((m) => m.mid === mid)
 }

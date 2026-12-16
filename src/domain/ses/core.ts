@@ -48,6 +48,8 @@ export interface CoreEvents extends Record<string, unknown[]> {
   link: [LinkInfo]
   /** 받는 트랙 핸들은 방 이벤트가 든 그 형(SES 는 TRK 를 부르지 않는다 · tools/sdk_deps.json may_use) */
   track: [RoomCore, RoomEvents['track'][0]]
+  /** 받을 수 없는 트랙 — 방 이벤트와 같은 페이로드에 방을 붙인다(초기 트랙은 join 앞에 걸어야 놓치지 않는다 — track 과 같다 · SDK:IMPL-TRK-RECEIVE) */
+  trackUnreachable: [RoomCore, RoomEvents['trackUnreachable'][0]]
   probe: [unknown]
   talk: [unknown]
   stats: [unknown]

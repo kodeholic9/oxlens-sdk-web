@@ -163,6 +163,12 @@ export class RoomCore {
     this.core.events.emit('track', this, r)
   }
 
+  /** 받을 수 없는 트랙을 알린다 — 방과 클라 두 곳(track 과 같은 꼴 · SDK:IMPL-TRK-RECEIVE) */
+  unreachable(info: RoomEvents['trackUnreachable'][0]): void {
+    this.events.emit('trackUnreachable', info)
+    this.core.events.emit('trackUnreachable', this, info)
+  }
+
   /** 받는 트랙 목록이 바뀌었다 — 슬롯 화자 표면(발언권)이 다시 잰다 */
   tracksChanged(): void { this.floor.speakerTracks() }
 
