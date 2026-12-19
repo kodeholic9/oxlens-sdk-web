@@ -19,6 +19,11 @@ export const DEFAULTS = {
   massJitterMs: 5000,   // 재구축 칸 첫 `ROOM_JOIN` 분산 창
   unreachableAfter: 3,   // 경로 불가 표시 문턱(회)
   wakeDetectMs: 2000,   // 깨어남 판정 문턱
+  stunIntervalMs: 2500,   // 연결 확인(STUN Binding) 주기 — 직전 주기에 RTP 가 오갔을 때(Android 엔진 · 웹은 브라우저가 정한다)
+  stunIdleIntervalMs: 10000,   // 대기 연결 확인 주기 — 직전 주기에 RTP 가 없었을 때(Android 엔진 · 웹은 브라우저가 정한다)
+  pttMaxDelayMs: 280,   // 무전 음성 줄 수신 지터 버퍼 목표 지연 상한(Android 엔진 — NetEQ 최대 지연)
+  playoutHoldMs: 30000,   // 받는 소리가 모두 멈춘 뒤 재생 장치를 잡아 두는 시간(Android 엔진)
+  connectTimeoutMs: 10000,   // 미디어 연결 첫 붙기 한도 — ICE · DTLS 각각(Android 엔진 · 웹은 브라우저가 정한다)
   frameTap: true,   // 프레임 단위 측정(진단 — 송수신 인코딩 프레임 통과 변환 · 그려진 프레임)
   statsIntervalMs: 5000,   // `diagnostics.stats` 주기
   quality: {"excellent":{"lossPct":2,"rttMs":150},"good":{"lossPct":5,"rttMs":400}},   // 4단 문턱
