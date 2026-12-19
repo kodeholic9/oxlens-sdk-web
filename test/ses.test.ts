@@ -21,6 +21,7 @@ import * as Mbcp from '../src/internal/flr/mbcp.js'
 import { SC } from './_fixtures.js'
 import { createHash } from 'node:crypto'
 import { sha256Hex } from '../src/platform/sha256.js'
+import { injectLink, putLink } from './_inject.js'
 
 class FakeWS {
   static made: FakeWS[] = []
@@ -203,7 +204,7 @@ test('연:RULE-SES-BIND-PROC — WS 점검은 간격 뒤 보내는 순간에 세
   }
   const Link = LinkCore as unknown as new (core: unknown, sc: null, peer: null) => LinkCore
   const link = new Link(core, null, null)
-  link.st = { ...link.st, ls: 'CHECK' }
+  injectLink(link, { ls: 'CHECK' })
   const inner = link as unknown as { wsCheck(): void; attempt: number }
   inner.wsCheck()
   core.ses.cs = 'RESUMING'
@@ -386,7 +387,7 @@ test('SD-ENTRY-SES-RESUME-RES · SD-EFFECT-SES-APP-RESUMED — 이어받기 응�
     let ws = await up(r)
     r.c.join('r1').catch(() => undefined); await real()
     const link = fakeLink()
-    r.core.links.set('sfu-x', link)
+    putLink(r.core, 'sfu-x', link)
     for (const dead of [false, true]) {
       link.st = { ...link.st, assoc: !dead } as LinkCore['st']
       ws.close(); await tick(5)
@@ -562,7 +563,7 @@ test('SD-EFFECT-SES-APP-REBUILT — 이어받기 실패 뒤 새 세션이면 reb
   const room = r.core.rooms.get('r1')!
   ws.close(); await tick(5)
   ws = await bind({ ...BIND_OK, session_id: 's-other' })
-  assert.equal(r.labels.at(-1), 'SES.C.RESUMING.bind_new')
+  assert.equal(r.labels.filter((l) => !l.startsWith('SDK.')).at(-1), 'SES.C.RESUMING.bind_new', '세션 상태 걸음 가운데 마지막(SDK.rebuild_jitter 판단 기록은 그 뒤)')
   assert.equal(r.rebuilt, 1, 'SD-EFFECT-SES-APP-REBUILT · C-proc-RULE-SES-RES-BIND-RES④ — 다른 session_id 면 전면 재구축 1(rebuilt 하나)')
   assert.equal(requests(ws, Op.RESUME), 0, 'C-proc-RULE-SES-RES-BIND-RES④ — 다른 session_id 면 RESUME 0')
   assert.equal(handle.rebuilding, true, 'SD-EFFECT-SES-APP-REBUILT — 방이 rebuilding')
@@ -658,7 +659,7 @@ test('SD-API-SESSION-RECOVERING — resuming · 세션 재구축 중 참 · up �
   const r = rig()
   await up(r)
   const a = fakeLink(); const b = fakeLink()
-  r.core.links.set('a', a); r.core.links.set('b', b)
+  putLink(r.core, 'a', a); putLink(r.core, 'b', b)
   assert.equal(r.c.session.recovering, false, 'SD-API-SESSION-RECOVERING④ — 다 up 이면 거짓')
   const saved = r.core.ses
   r.core.ses = { ...saved, cs: 'RESUMING' }
@@ -688,7 +689,7 @@ test('SD-API-CLIENT-HEALTH — wobbly/restarting → degraded · rebuilding 또�
   const r = rig()
   await up(r)
   const a = fakeLink(); const b = fakeLink()
-  r.core.links.set('a', a); r.core.links.set('b', b)
+  putLink(r.core, 'a', a); putLink(r.core, 'b', b)
   assert.equal(r.c.health, 'ok')
   for (const s of ['wobbly', 'restarting']) { Object.assign(b, { state: s }); assert.equal(r.c.health, 'degraded', `SD-API-CLIENT-HEALTH① — ${s}`) }
   Object.assign(b, { state: 'rebuilding' })
@@ -754,7 +755,7 @@ test('SD-API-SESSION-QUALITY — getStats 로 4단 · 여러 서버면 최악값
     return l
   }
   const a = link('a'); const b = link('b')
-  r.core.links.set('a', a as unknown as LinkCore); r.core.links.set('b', b as unknown as LinkCore)
+  putLink(r.core, 'a', a); putLink(r.core, 'b', b)
   const stats = (): Promise<void> => r.core.diag.stats()
   const seen: string[] = []
   r.c.on('session', (s) => seen.push(s.quality))
@@ -823,7 +824,7 @@ test('SD-EVENT-CLOSED — retryable 사상: 끝내는 LEAVE 사유 · 클라 버
     let mediaClosed = 0
     const link = fakeLink()
     ;(link as unknown as { closeAll: () => void }).closeAll = () => { mediaClosed += 1 }
-    r.core.links.set('sfu-x', link)
+    putLink(r.core, 'sfu-x', link)
     assert.equal(r.c.rooms.size, 1, '양성 대조 — 들고 있는 방이 있다')
     lastWs().close(); await flush()
     const gone = new Promise<void>((res) => r.c.once('closed', () => res()))
@@ -841,7 +842,7 @@ test('SD-EVENT-LINK — 서버 둘 중 하나가 흔들리면 그 서버 link �
   const a = new Link(r.core, { ...SC, sfu_id: 'sfu-a' }, null)
   const b = new Link(r.core, { ...SC, sfu_id: 'sfu-b' }, null)
   a.st = { ...a.st, everUp: true }; b.st = { ...b.st, everUp: true }
-  r.core.links.set('sfu-a', a); r.core.links.set('sfu-b', b)
+  putLink(r.core, 'sfu-a', a); putLink(r.core, 'sfu-b', b)
   const got: LinkInfo[] = []
   r.c.on('link', (i) => got.push(i))
   a.step('iceDisc', LINK.iceDisc(a.st, false), 'ice')
@@ -1080,7 +1081,7 @@ test('C-proc-RULE-SES-RES-OPEN — 다시 연 소켓은 같은 토큰 + 옛 sess
   const ws = await up(r)
   r.c.join('r1').catch(() => undefined); await real()
   const link = fakeLink({ assoc: false })
-  r.core.links.set('sfu-x', link)
+  putLink(r.core, 'sfu-x', link)
   ws.close(); await tick(5)
   for (let i = 0; i < 300 && (FakeWS.made.length < 2 || lastWs().readyState !== 0); i++) await tick(10)
   const ws2 = lastWs()
@@ -1102,7 +1103,7 @@ test('C-proc-SES.C.any② — 소켓이 끊기면 미디어 축은 LEAVE 사유 
     let closed = 0
     const link = fakeLink()
     ;(link as unknown as { closeAll: () => void }).closeAll = () => { closed += 1 }
-    r.core.links.set('sfu-x', link)
+    putLink(r.core, 'sfu-x', link)
     if (code === null) ws.close()
     else serverLeave(ws, code, `X${code}`)
     await tick(5)
@@ -1150,7 +1151,7 @@ async function upHolding(): Promise<{ r: Rig; ws: FakeWS; closes: () => number }
   let n = 0
   const link = fakeLink()
   ;(link as unknown as { closeAll: () => void }).closeAll = () => { n += 1 }
-  r.core.links.set('sfu-x', link)
+  putLink(r.core, 'sfu-x', link)
   return { r, ws, closes: () => n }
 }
 const nextWs = async (k: number): Promise<FakeWS | null> => {
@@ -1481,7 +1482,7 @@ test('C-proc-RULE-SES-RES-BIND-RES①② — 재접속 BIND 가 2003 이면 toke
     let closed = 0
     const link = fakeLink()
     ;(link as unknown as { closeAll: () => void }).closeAll = () => { closed += 1 }
-    r.core.links.set('sfu-x', link)
+    putLink(r.core, 'sfu-x', link)
     const handle = r.c.rooms.get('r1')!
     const mark = r.sessions.length
     ws.close(); await tick(5)
@@ -1518,7 +1519,7 @@ test('CP-CODE-PROTOCOL-ERROR③ — LEAVE{1008}: 클라 재접속 0 · 미디어
     let closed = 0
     const link = fakeLink()
     ;(link as unknown as { closeAll: () => void }).closeAll = () => { closed += 1 }
-    r.core.links.set('sfu-x', link)
+    putLink(r.core, 'sfu-x', link)
     const made = FakeWS.made.length
     serverLeave(ws, 1008, 'PROTOCOL_ERROR')
     await tick(5)

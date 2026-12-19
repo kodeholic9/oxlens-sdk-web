@@ -12,6 +12,7 @@ import * as C from '../src/internal/wire/floor_codec.js'
 import * as Mbcp from '../src/internal/flr/mbcp.js'
 import { Op } from '../src/internal/wire/ws.js'
 import { OxLensError, type Room } from '../src/index.js'
+import { injectFloor } from './_inject.js'
 
 /** 위 결합 ENTRY 의 입구마다 불린 인자(상태 뒤) · 위가 받았나(null 아님) — SDK 사건이 결합 코드를 지났나를 잰다 */
 function spyOn(entry: object): { calls: Record<string, unknown[][]>; took: Record<string, boolean[]>; n(k: string): number; restore(): void } {
@@ -489,7 +490,7 @@ test('SD-API-CLIENT-SET-SPEAKING-ROOM — 전환은 AFFILIATION 만(발언권 RE
   media.hasHalfMic = () => true
   const dc = dcSent(r, SA.sfu_id)
   const floor = r.core.rooms.get('r1')!.floor
-  floor.st = { ...floor.st, cs: 'PERM' }
+  injectFloor(floor, { cs: 'PERM' })
   floor.surface()
   assert.equal(h1.ptt.state.phase, 'has_permission')
   const before = r.ws.frames().filter((x) => x.kind === 'request').length
@@ -517,7 +518,7 @@ test('C-proc-RULE-AFF-CHANGE-PROC③ — 옛 방에서 큐 대기(queued)였어�
   media.hasHalfMic = () => true
   const dc = dcSent(r, SA.sfu_id)
   const floor = r.core.rooms.get('r1')!.floor
-  floor.st = { ...floor.st, cs: 'QUEUED', sub: 'WAIT', want: true }
+  injectFloor(floor, { cs: 'QUEUED', sub: 'WAIT', want: true })
   floor.surface()
   assert.equal(h1.ptt.state.phase, 'queued', '판정 불가 — 옛 방이 큐 대기가 아니다')
   const p = r.c.setSpeakingRoom('r2')

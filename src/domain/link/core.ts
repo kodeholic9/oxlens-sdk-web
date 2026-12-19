@@ -360,7 +360,10 @@ export class LinkCore {
     if (this.rebuildOwed && !this.negotiating && !this.st.nego) { this.rebuildOwed = false; this.renego() }
     if (this.st.nego && !this.negotiating) void this.negotiate()
     if (ls === 'APPLY' && !this.st.nego && prev.nego && this.peer && (this.peer.ice === 'connected' || this.peer.ice === 'completed')) this.enter('applied', 'nego', [])
-    if (ls === 'NONE' && prev.ls !== 'NONE') this.core.links.delete(this.server)
+    if (ls === 'NONE' && prev.ls !== 'NONE' && this.core.links.get(this.server) === this) {
+      this.core.links.delete(this.server)
+      this.core.record('LINK', this.server, 'open', '-', 'SDK.link_gone', 'forget')
+    }
   }
 
   /** 기다림 · 적용 시한 만료 — 깨어남이면 시한 초과로 세지 않고 사실을 다시 읽어 처음부터 넣는다(SDK:IMPL-LINK-PROJECTION 깨어남) */

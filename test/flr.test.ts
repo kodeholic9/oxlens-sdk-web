@@ -17,6 +17,7 @@ import { Ptt, type PttState as ApiPttState, type Room } from '../src/index.js'
 import { Fault } from '../src/platform/fault.js'
 import type { Logger } from '../src/platform/log.js'
 import type { LinkCore } from '../src/domain/link/core.js'
+import { injectFloor } from './_inject.js'
 
 // ══ 위 결합 ENTRY 를 지나는가 — 입구마다 부른 인자 · 걸음 ═══════════════════════════════════════
 
@@ -110,7 +111,7 @@ const idle = (seq = 2, room = R): C.Message => C.buildIdle({ seq, room })
 const deny = (cause: number, reason?: string): C.Message => C.buildDeny(reason === undefined ? { cause, room: R } : { cause, room: R, reason })
 const revoke = (cause: number, reason?: string): C.Message => C.buildRevoke(reason === undefined ? { cause, room: R } : { cause, room: R, reason })
 const qinfo = (position: number): C.Message => C.buildQueueInfo({ info: { position, priority: 0 }, room: R })
-const set = (u: U, s: Partial<FLR.Cl>): void => { u.f.st = { ...u.f.st, ...s } }
+const set = (u: U, s: Partial<FLR.Cl>): void => { injectFloor(u.f, s) }
 const prioOf = (m: C.Message): number | undefined => C.readRequest(m).value.priority
 
 /** press() 의 arming 이 입구에 닿을 때까지 */

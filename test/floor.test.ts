@@ -9,6 +9,7 @@ import * as Mbcp from '../src/internal/flr/mbcp.js'
 import * as FLR from '../src/domain/gen/floor_client.js'
 import { RoomCore } from '../src/domain/room/core.js'
 import type { Core } from '../src/domain/ses/core.js'
+import { injectFloor } from './_inject.js'
 
 interface Rig { room: RoomCore; speakers: (string | null)[]; acks: number[]; sent: number[]; rx(m: C.Message): void }
 
@@ -70,7 +71,7 @@ test('연:RACE-FLR-LATE-TAKEN — 늦게 닿은 TAKEN 은 화면을 앞 화자�
 test('연:RACE-FLR-T21-COPY — 반환 중에 닿은 옛 TAKEN 사본은 반환 확인이다(받아들인다) · 다음 TAKEN 이 바로잡는다', async () => {
   const r = rig()
   r.rx(taken('u2', 5))
-  r.room.floor.st = { ...r.room.floor.st, cs: 'PREQ', want: true }
+  injectFloor(r.room.floor, { cs: 'PREQ', want: true })
   r.rx(granted())
   await r.room.floor.release()
   assert.equal(r.room.floor.st.cs, 'PREL')
@@ -85,7 +86,7 @@ test('연:RACE-FLR-T21-COPY — 반환 중에 닿은 옛 TAKEN 사본은 반환 
 test('연:RACE-FLR-LATE-BCAST-IDLE · 연:RACE-FLR-UNICAST-OVERTAKES-BROADCAST · 연:RACE-FLR-LATE-CONFIRM-IDLE — 대기 중 늦은 IDLE 에 대기를 떠나고(받아들인다) · 그 뒤 허가는 버린다', () => {
   const r = rig()
   r.rx(taken('u2', 5))
-  r.room.floor.st = { ...r.room.floor.st, cs: 'QUEUED', sub: 'WAIT', want: true }
+  injectFloor(r.room.floor, { cs: 'QUEUED', sub: 'WAIT', want: true })
   r.rx(idle(4))
   assert.equal(r.room.floor.st.cs, 'NOPERM', '원문 6.2.4.9.8 — 대기를 떠난다')
   assert.equal(r.speakers.at(-1), null)
@@ -99,7 +100,7 @@ test('연:RACE-FLR-LATE-BCAST-IDLE · 연:RACE-FLR-UNICAST-OVERTAKES-BROADCAST �
 test('연:FLR.C.PREQ.rx_GRANTED — 허가를 받으면 앞 화자 표시를 내린다(대장 C-31 ①)', () => {
   const r = rig()
   r.rx(taken('u2', 5))
-  r.room.floor.st = { ...r.room.floor.st, cs: 'PREQ', want: true }
+  injectFloor(r.room.floor, { cs: 'PREQ', want: true })
   r.rx(granted())
   assert.deepEqual(r.speakers, ['u2', null])
   r.room.floor.dispose()
@@ -108,7 +109,7 @@ test('연:FLR.C.PREQ.rx_GRANTED — 허가를 받으면 앞 화자 표시를 내
 test('연:FLR.C.QUEUED.rx_GRANTED · 연:DEV-FLR-T132-DISPLAY — 대기 중 승계 허가에 화자 표시를 내린다(대장 C-31 ①)', () => {
   const r = rig()
   r.rx(taken('u2', 5))
-  r.room.floor.st = { ...r.room.floor.st, cs: 'QUEUED', sub: 'WAIT', want: true }
+  injectFloor(r.room.floor, { cs: 'QUEUED', sub: 'WAIT', want: true })
   r.rx(granted())
   assert.deepEqual(r.speakers, ['u2', null])
   assert.equal(r.room.floor.st.sub, 'GRANTED')
@@ -142,7 +143,7 @@ const expire = (r: Rig, t: FLR.TimerName): void => { r.room.floor.enter('expire'
 
 test('연:ASM-FLR-T20-OVER-RTP · 연:ASM-FLR-TIMER-EMPTY — 발언 중에 다시 온 GRANTED(T20 · 재요청 응답)는 ACK 만 하고 상태를 두지 않는다', () => {
   const r = rig()
-  r.room.floor.st = { ...r.room.floor.st, cs: 'PREQ', want: true }
+  injectFloor(r.room.floor, { cs: 'PREQ', want: true })
   r.rx(granted())
   assert.equal(r.room.floor.st.cs, 'PERM')
   const before = r.acks.length
@@ -154,7 +155,7 @@ test('연:ASM-FLR-T20-OVER-RTP · 연:ASM-FLR-TIMER-EMPTY — 발언 중에 다�
 
 test('연:RACE-FLR-TAP-OVERTAKE · 연:ASM-FLR-HUMAN-SPEED — 반환 확인 뒤 늦은 요청의 GRANTED 는 버린다(서버는 T1 으로 푼다)', () => {
   const r = rig()
-  r.room.floor.st = { ...r.room.floor.st, cs: 'PREL' }
+  injectFloor(r.room.floor, { cs: 'PREL' })
   r.rx(idle(3))
   assert.equal(r.room.floor.st.cs, 'NOPERM')
   const before = r.sent.length
@@ -166,7 +167,7 @@ test('연:RACE-FLR-TAP-OVERTAKE · 연:ASM-FLR-HUMAN-SPEED — 반환 확인 뒤
 
 test('연:RACE-FLR-T101-OVERTAKE · 연:ASM-FLR-STALE-GUARD — T101 이 REQUEST 를 다시 보낸 뒤 떼면 반환으로 가고 · 늦은 GRANTED 는 버린다', () => {
   const r = rig()
-  r.room.floor.st = { ...r.room.floor.st, cs: 'PREQ', want: true, c101: 1 }
+  injectFloor(r.room.floor, { cs: 'PREQ', want: true, c101: 1 })
   expire(r, 'T101')
   assert.equal(r.sent.at(-1), C.Type.REQUEST, 'T101 이 REQUEST 를 다시 보낸다')
   r.room.floor.enter('release', 'user', [])
@@ -180,7 +181,7 @@ test('연:RACE-FLR-T101-OVERTAKE · 연:ASM-FLR-STALE-GUARD — T101 이 REQUEST
 
 test('연:RACE-FLR-LATE-GRANTED — 다시 누른 뒤 닿은 옛 GRANTED 를 새 요청의 답으로 읽는다(받아들인다 — 요청 식별자가 없다)', () => {
   const r = rig()
-  r.room.floor.st = { ...r.room.floor.st, cs: 'PREQ', want: true }
+  injectFloor(r.room.floor, { cs: 'PREQ', want: true })
   r.rx(granted())
   assert.equal(r.room.floor.st.cs, 'PERM', '원문 6.2.4.4.2')
   r.room.floor.dispose()
@@ -188,7 +189,7 @@ test('연:RACE-FLR-LATE-GRANTED — 다시 누른 뒤 닿은 옛 GRANTED 를 새
 
 test('연:RACE-FLR-T132-PREEMPT — 승계 의지 대기 중 REVOKE 는 버리고(원문 6.2.4.9 에 절 없음) · 수락 뒤 다시 온 REVOKE 로 반환한다', async () => {
   const r = rig()
-  r.room.floor.st = { ...r.room.floor.st, cs: 'QUEUED', sub: 'GRANTED', want: true }
+  injectFloor(r.room.floor, { cs: 'QUEUED', sub: 'GRANTED', want: true })
   r.rx(revoke())
   assert.equal(r.room.floor.st.cs, 'QUEUED', 'REVOKE 를 버린다')
   r.room.floor.enter('intent', 'press', [])
@@ -202,7 +203,7 @@ test('연:RACE-FLR-T132-PREEMPT — 승계 의지 대기 중 REVOKE 는 버리�
 
 test('연:RACE-FLR-LOST-GRANTED-PREEMPT · 연:RACE-FLR-LATE-RELEASE — 서버 대기열에서 빠진 대기 클라는 REVOKE 를 버리고 · TAKEN 에 화자만 바꾸고 · 다음 IDLE 에 대기를 떠난다', () => {
   const r = rig()
-  r.room.floor.st = { ...r.room.floor.st, cs: 'QUEUED', sub: 'WAIT', want: true }
+  injectFloor(r.room.floor, { cs: 'QUEUED', sub: 'WAIT', want: true })
   r.rx(revoke())
   assert.equal(r.room.floor.st.cs, 'QUEUED')
   r.rx(taken('u3', 7))
@@ -215,7 +216,7 @@ test('연:RACE-FLR-LOST-GRANTED-PREEMPT · 연:RACE-FLR-LATE-RELEASE — 서버 
 
 test('연:RACE-FLR-DC-STALE — DC 만 끊긴 사이 회수를 놓친 발언자는 앱에 믿을 수 없음을 알리고 · 다시 열려도 발언 중으로 남다가 · 떼면 풀린다', () => {
   const r = rig()
-  r.room.floor.st = { ...r.room.floor.st, cs: 'PERM', want: true }
+  injectFloor(r.room.floor, { cs: 'PERM', want: true })
   r.room.floor.dcDown()
   assert.equal(r.room.floor.snapshot().trusted, false, 'app.floor_unreliable')
   r.room.floor.dcUp()

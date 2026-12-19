@@ -12,6 +12,8 @@ export interface Participant {
 
 export class Scope {
   private readonly parts: Participant[] = []
+  /** 참가자 콘솔에 난 실행 중 불변식 위반(SDK:IMPL-LINK-PROJECTION — 페이지는 디버그 빌드) — 정리 뒤 하나라도 있으면 빨강 */
+  private readonly invariants: string[] = []
 
   constructor(readonly tag: string) {}
 
@@ -27,6 +29,7 @@ export class Scope {
     // ★누구의 콘솔인지 붙인다 — 두 페이지가 섞이면 증거가 증거 노릇을 못 한다.
     page.on('console', (m) => {
       if (m.type() === 'error') process.stdout.write(`  [console ${opts.userId}] ${m.text()}\n`)
+      if (m.type() === 'error' && m.text().includes('INVARIANT')) this.invariants.push(`${opts.userId} ${m.text()}`)
     })
     page.on('pageerror', (e) => process.stdout.write(`  [pageerror] ${e.message}\n`))
     await page.goto(PAGE)
@@ -65,6 +68,9 @@ export class Scope {
       await p.page.close().catch(() => {})
     }
     this.parts.length = 0
+    // ★정리 뒤에 판정 — 위반이 있으면 그 시험을 빨강으로(SDK:IMPL-LINK-PROJECTION 실행 중 불변식 점검)
+    const seen = this.invariants.splice(0)
+    if (seen.length) throw new Error(`SDK:IMPL-LINK-PROJECTION — 실행 중 불변식 위반 ${seen.length}: ${seen.join(' | ')}`)
   }
 }
 

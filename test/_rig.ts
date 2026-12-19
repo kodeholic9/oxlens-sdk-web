@@ -7,6 +7,7 @@ import type { Core, Transition } from '../src/domain/ses/core.js'
 import { createClient, type OxLensClient, type ClientOptions, type Room } from '../src/index.js'
 import { LinkCore } from '../src/domain/link/core.js'
 import { SC } from './_fixtures.js'
+import { putLink } from './_inject.js'
 
 export const BIND_OK = { user_id: 'u1', server_ver: 1, heartbeat_interval: 10_000, session_id: 's-1', resume_window_ms: 60_000, pc_mode: '2pc' }
 export const SA: ServerConfig = { ...SC, sfu_id: 'sfu-a' }
@@ -62,7 +63,7 @@ export function linkOf(r: Rig, sc: ServerConfig): LinkCore {
   if (have) { have.peer = peer as never; have.sc = sc; return have }
   const Link = LinkCore as unknown as new (core: Core, sc: ServerConfig, peer: unknown) => LinkCore
   const link = new Link(r.core, sc, peer)
-  r.core.links.set(sc.sfu_id, link)
+  putLink(r.core, sc.sfu_id, link)
   return link
 }
 

@@ -432,7 +432,9 @@ export class Core {
     for (const r of marked) this.jitterRooms.add(r)
     this.jitter ??= new Timer(this.cfg.wakeDetectMs)
     if (this.jitter.armed) return
-    this.jitter.start(Math.floor(Math.random() * this.cfg.massJitterMs), () => {
+    const delay = Math.floor(Math.random() * this.cfg.massJitterMs)
+    this.record('SES', 'session', this.ses.cs, this.ses.cs, 'SDK.rebuild_jitter', `${delay}ms`)
+    this.jitter.start(delay, () => {
       const due = [...this.jitterRooms]
       this.jitterRooms.clear()
       for (const r of due) if (this.rooms.get(r.id) === r) r.rejoin()

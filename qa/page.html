@@ -3,4 +3,6 @@
 <title>oxlens qa</title>
 <body>
 <div id="tiles"></div>
+<!-- 3층은 디버그 빌드로 돈다 — 실행 중 불변식 점검기를 켠다(SDK:IMPL-LINK-PROJECTION 「디버그 빌드 · 시험」 · 배포본은 이 전역이 없다) -->
+<script>globalThis.__OXLENS_DEBUG__ = true</script>
 <script type="module" src="./qa.js"></script>

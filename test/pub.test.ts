@@ -16,6 +16,7 @@ import { Op, type TrackEntry } from '../src/internal/wire/ws.js'
 import { createClient, OxLensError } from '../src/index.js'
 import type { LocalCore } from '../src/domain/pub/local.js'
 import { ft, nav, dev, pubUp, answerAdd, answerLast, pubReqs, settlePublish, mic, halfMic, grant, ungrant, wire, type FT, type Gum, type FakeSender, type X, type PubPeer } from './_pub.js'
+import { injectFloor } from './_inject.js'
 
 // ══ 위 결합 ENTRY 를 지나는가 — 입구마다 부른 횟수 · 인자 · 걸음 ═══════════════════════════════════
 
@@ -1035,7 +1036,7 @@ test('SDK:RULE-FLR-MIC-POWER 줄 서기 — 누름 응답 · 줄 서기 동안�
   const h = await halfMic(x)
   const f = x.room.core.floor
   const gums = nav.gum.length
-  f.st = { ...f.st, cs: 'PREQ' }
+  injectFloor(f, { cs: 'PREQ' })
   f.receive({ t: 'QINFO', info: { position: 1, priority: 0 } } as never)
   assert.equal(f.st.cs, 'QUEUED')
   await tick(40)
@@ -1045,7 +1046,7 @@ test('SDK:RULE-FLR-MIC-POWER 줄 서기 — 누름 응답 · 줄 서기 동안�
   await tick()
   assert.deepEqual([f.st.cs, nav.gum.length], ['PERM', gums], '허가 — 데우기(재획득) 없이 게이트만 연다')
   await ungrant(x)
-  f.st = { ...f.st, cs: 'PREQ' }
+  injectFloor(f, { cs: 'PREQ' })
   await tick(40)
   assert.equal(h.cold, false, '누름 응답 대기도 반납 0')
   f.receive({ t: 'DENY', cause: 3 } as never)
@@ -1121,7 +1122,7 @@ test('PL-SDK-MIC-COLD-AFTER-MS③ — 0 = 송출 게이트가 닫히면 곧바�
   assert.deepEqual([h.cold, s.track], [false, dev1], 'PL-SDK-MIC-COLD-AFTER-MS③ — 허가에 데워 게이트를 연다')
   await ungrant(x)
   const f = x.room.core.floor
-  f.st = { ...f.st, cs: 'NOPERM' }   // 놓기 응답이 왔다
+  injectFloor(f, { cs: 'NOPERM' })   // 놓기 응답이 왔다
   await tick(5)
   assert.deepEqual([h.cold, dev1.stops, s.track], [true, 1, null], 'PL-SDK-MIC-COLD-AFTER-MS③ — 놓아 게이트가 닫히면 곧바로 cold(트랙 정지 · sender 비움)')
 })
@@ -1136,7 +1137,7 @@ test('PL-SDK-MIC-COLD-AFTER-MS④ — Infinity = 내리지 않는다: 시계를 
   grant(x); await tick(5)
   await ungrant(x)
   const f = x.room.core.floor
-  f.st = { ...f.st, cs: 'NOPERM' }
+  injectFloor(f, { cs: 'NOPERM' })
   await tick(5)
   assert.deepEqual([coldArmed(h), h.cold, dev0.stops, s.track], [false, false, 0, null], 'PL-SDK-MIC-COLD-AFTER-MS④ — 말하고 놓아도 시계 0 · cold 0 · 게이트 닫힘(sender 비움)')
   try {

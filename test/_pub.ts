@@ -7,6 +7,7 @@ import { SA, up, enter, drain, type Rig } from './_rig.js'
 import { Op, type ServerConfig } from '../src/internal/wire/ws.js'
 import type { Room, LocalTrack } from '../src/index.js'
 import type { LocalCore } from '../src/domain/pub/local.js'
+import { injectFloor } from './_inject.js'
 
 // ══ 가짜 장치 — navigator.mediaDevices · permissions(platform/env 가 부르는 전역) ═══════════════
 
@@ -163,7 +164,7 @@ export async function halfMic(x: X, trackId = 't-half'): Promise<LocalCore> {
 /** 그 방 발언권을 허가로 — 발언권 상태기 receive(GRANTED) 가 mic.open 을 낸다(위 이음매) */
 export function grant(x: X): void {
   const f = x.room.core.floor
-  f.st = { ...f.st, cs: 'PREQ' }
+  injectFloor(f, { cs: 'PREQ' })
   f.receive({ t: 'GRANTED', priority: 0, duration: 30 } as never)
 }
 /** 발언권 놓기 — PERM.release 가 mic.close 를 낸다 */

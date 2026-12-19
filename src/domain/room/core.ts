@@ -272,7 +272,7 @@ export class RoomCore {
     else if (tx.ws === 'ROOM_LEAVE') {
       const ep = this.reqEpoch
       this.core.sig.request('ROOM_LEAVE', { room_id: this.id, ...jidField(this.jid(tx.join_id)) }).then((r) => {
-        if (ep !== this.reqEpoch) return
+        if (ep !== this.reqEpoch) { this.core.record('ROOM', this.id, this.st.rs, this.st.rs, 'SDK.stale', 'ROOM_LEAVE'); return }
         this.leaveReply(r)
       }, (e: unknown) => {
         if (ep !== this.reqEpoch) return
@@ -313,7 +313,7 @@ export class RoomCore {
       if (ep === this.reqEpoch && expired(e)) { this.lastFault = closedFault(REQ_EXPIRED); this.enter('reqExpired', 'ROOM_JOIN.expired', []) }
       return
     }
-    if (ep !== this.reqEpoch) { fresh?.peer?.close(); return }
+    if (ep !== this.reqEpoch) { fresh?.peer?.close(); this.core.record('ROOM', this.id, this.st.rs, this.st.rs, 'SDK.stale', 'ROOM_JOIN'); return }
     await this.joinReply(r, fresh, jid)
   }
 
