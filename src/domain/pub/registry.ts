@@ -252,6 +252,8 @@ export class MediaRegistry {
     return Promise.all(this.on(sfuId).filter((t) => t.duplex === 'half').map((t) => t.floorClosed())).then(() => undefined)
   }
   floorIdle(sfuId: string | null): void { for (const t of this.on(sfuId)) if (t.duplex === 'half') t.floorIdle() }
+  /** 그 서버 방 하나의 화자 유무가 바뀌었다 — 생기면 데우고 · 없어지면 cold 시계(그 서버에 화자가 남아 있으면 안 건다 · SDK:RULE-FLR-MIC-POWER) */
+  floorSpeaker(sfuId: string | null, on: boolean): void { for (const t of this.on(sfuId)) if (t.duplex === 'half') t.floorSpeaker(on) }
 
   // ── 이음매가 부르는 무리 입구(LINK · SES) ──────────────────────────────
 

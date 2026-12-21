@@ -151,6 +151,8 @@ export class LocalCore {
   private readonly coldTimer: Timer
   /** 쉬게 한 시계의 까닭 — 무발화 30초(idle) · keepWarm 이 늦춘 시계(keep_warm) — 진단 전이 기록의 까닭(SDK:IMPL-DIAG-PROBE) */
   private coldWhy: 'idle' | 'keep_warm' = 'idle'
+  /** 진행 중인 데우기 — 겹쳐 온 데우기는 이것을 같이 기다린다 */
+  private warming: Promise<void> | null = null
   /** 진행 중인 쥔 마이크 다시 잡기 — 누름 · 게이트 열기가 그 끝을 기다린다(SDK:RULE-SRC-MIC-REGRAB) */
   private regrabbing: Promise<void> | null = null
   /** 마지막 데우기 — 시각 · 걸린 ms · 그때 잡힌 장치(SDK:IMPL-DIAG-PROBE pub_tracks warm) */
@@ -569,6 +571,13 @@ export class LocalCore {
   private gateClosed: Promise<void> = Promise.resolve()
   /** 발언권이 no_permission 으로 돌아왔다(거절 · 철회 · 놓음 끝) — 무발화 30초를 그때부터 다시 센다(SDK:RULE-FLR-MIC-POWER) */
   floorIdle(): void { this.armCold() }
+  /** 그 서버의 화자 유무가 바뀌었다 — 생기면 시계를 멈추고 cold 면 데운다(까닭 speaker · micColdAfterMs 0 이면 데우지 않는다) · 없어지면 다시 센다(SDK:RULE-FLR-MIC-POWER 「남이 말해도 데운다」) */
+  floorSpeaker(on: boolean): void {
+    if (this.duplex !== 'half' || this.kind !== 'audio' || this.owner !== 'sdk' || this.ended) return
+    if (!on) { this.armCold(); return }
+    this.coldTimer.stop()
+    if (this.cold && this.media.coldAfter > 0) void this.warm('speaker').catch((e: unknown) => this.media.log.warn('남의 말에 마이크 데우기 실패 — cold 그대로', { err: String(e) }))
+  }
   /** LINK pub.drop_server — 그 서버 연결이 닫혔다 · 협상 · 발행을 기다리던 발행은 closed 로 reject(SDK:IMPL-PUB-API 효과 표 app.publish_failed) */
   dropServer(): void { this.enter('dropServer', 'link', [], closedFault('TRANSPORT')); this.slot = null; this.gate = false }
   /** ROOM pub.room_gone · pub.room_left — 발행한 방을 잃었다 · self = 앱이 떠나기 시작했다(전환 응답을 기다리면 그 응답이 정한다 — 연:RULE-PUB-SET-PROC) */
@@ -849,8 +858,8 @@ export class LocalCore {
 
   private goCold(): void {
     if (this.st.ps === 'SENDING' || this.owner !== 'sdk' || this.ended || this.cold) return
-    // 누름 응답 · 줄 서기 중이면 곧 말한다 — 반납하면 허가 순간 재획득 360~640ms 로 첫 음절이 잘린다(SDK:RULE-FLR-MIC-POWER)
-    if (this.media.floorsOn(this.sfuId).some((f) => f.wantsFloor)) { this.armCold(); return }
+    // 누름 응답 · 줄 서기 중 · 그 서버에 화자가 있으면 곧 말한다 — 반납하면 허가 순간 재획득 360~640ms 로 첫 음절이 잘린다(SDK:RULE-FLR-MIC-POWER) · 시계는 화자가 모두 없어질 때 floorSpeaker(false) 가 새로 켠다
+    if (this.media.floorsOn(this.sfuId).some((f) => f.wantsFloor || f.speaking)) { this.armCold(); return }
     this.capture = 'cold'
     this.track.stop()
     this.media.book.record('PUB', this.key, 'hot_standby', 'cold', 'SDK.cold', this.coldWhy)
@@ -859,10 +868,12 @@ export class LocalCore {
 
   /** 데우기 — cold 면 저장 제약으로 다시 획득 · source 만 보관(게이트가 열려 있을 때만 sender) · 걸린 시간과 잡힌 장치를 남긴다(진단) ·
    *  산 트랙이면 진행 중인 다시 잡기를 기다리고 · 먹통(muted)이면 다시 잡는다(SDK:RULE-SRC-MIC-REGRAB — 그 밖에는 획득 0) */
-  warm(why: 'press' | 'gate' = 'press'): Promise<void> {
+  warm(why: 'press' | 'gate' | 'speaker' = 'press'): Promise<void> {
     if (!this.cold) return this.regrabbing ?? (this.stale ? this.regrab('muted') : Promise.resolve())
+    // 데우는 중에 또 데우라는 걸음(누름 · 다른 방 화자 · 게이트)은 진행 중인 데우기 하나를 같이 기다린다 — 장치를 두 번 잡지 않는다(SDK:RULE-FLR-MIC-POWER 멱등)
+    if (this.warming) return this.warming
     const t0 = wall()
-    return this.acquireAgain().then((t) => {
+    const run = this.acquireAgain().then((t) => {
       this.track = t
       this.capture = 'live'
       this.watchTrack(t)
@@ -872,7 +883,9 @@ export class LocalCore {
       const sender = this.sender
       if (sender && this.gate) void sender.replaceTrack(t)
       this.armCold()
-    })
+    }).finally(() => { if (this.warming === run) this.warming = null })
+    this.warming = run
+    return run
   }
 
   /** 무음 감지 — 그 창 동안 media-source totalAudioEnergy 가 늘지 않았다(SDK:IMPL-PUB-API silence) · 앱 · 외부 소유는 대상 아님 */

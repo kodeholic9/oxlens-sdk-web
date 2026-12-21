@@ -1057,6 +1057,61 @@ test('SDK:RULE-FLR-MIC-POWER 줄 서기 — 누름 응답 · 줄 서기 동안�
   assert.equal(h.cold, true, '거절 뒤 창이 지나면 반납')
 })
 
+test('SDK:RULE-FLR-MIC-POWER 남이 말해도 데운다 — 남의 TAKEN 에 cold 마이크를 다시 잡고 · 남이 말하는 동안 창이 지나도 반납 0 · IDLE 부터 창을 다시 세어 반납', async () => {
+  const x = await pubUp()
+  x.r.core.media.coldAfter = 10
+  const h = await halfMic(x)
+  const f = x.room.core.floor
+  await tick(40)
+  assert.equal(h.cold, true, '판정 불가 — 반이중 마이크가 cold 로 갔다')
+  const gums = nav.gum.length
+  f.receive({ t: 'TAKEN', ack: true, speaker: 'u9', seq: 1 } as never)
+  await tick()
+  assert.deepEqual([h.cold, nav.gum.length - gums], [false, 1], 'SDK:RULE-FLR-MIC-POWER — 남의 TAKEN 에 데움(재획득 하나)')
+  await tick(40)
+  assert.equal(h.cold, false, 'SDK:RULE-FLR-MIC-POWER — 남이 말하는 동안 창(10ms)의 네 배가 지나도 반납 0')
+  f.receive({ t: 'IDLE', seq: 2 } as never)
+  await tick(4)
+  assert.equal(h.cold, false, 'IDLE 직후 — 창을 그때부터 다시 센다')
+  await tick(40)
+  assert.equal(h.cold, true, 'SDK:RULE-FLR-MIC-POWER — 남의 말이 끝난 뒤 창이 지나면 반납')
+})
+
+test('SDK:RULE-FLR-MIC-POWER 멱등 — TAKEN 이 거듭 오고 그 사이 누름이 겹쳐도 재획득 하나 · 거듭 온 IDLE 은 창을 늘리지 않는다', async () => {
+  const x = await pubUp()
+  x.r.core.media.coldAfter = 40
+  const h = await halfMic(x)
+  const f = x.room.core.floor
+  await tick(80)
+  assert.equal(h.cold, true, '판정 불가 — 반이중 마이크가 cold 로 갔다')
+  const gums = nav.gum.length
+  f.receive({ t: 'TAKEN', ack: true, speaker: 'u9', seq: 1 } as never)
+  const pressWarm = h.warm('press')
+  f.receive({ t: 'TAKEN', ack: true, speaker: 'u9', seq: 2 } as never)
+  f.receive({ t: 'TAKEN', ack: true, speaker: 'u8', seq: 3 } as never)
+  await pressWarm
+  await tick()
+  assert.deepEqual([h.cold, nav.gum.length - gums], [false, 1], 'SDK:RULE-FLR-MIC-POWER 멱등 — 데우는 중 겹친 데우기(누름 · 거듭 온 TAKEN · 화자 바뀜)는 하나를 같이 기다린다')
+  f.receive({ t: 'IDLE', seq: 4 } as never)
+  await tick(25)
+  f.receive({ t: 'IDLE', seq: 5 } as never)
+  await tick(30)
+  assert.equal(h.cold, true, 'SDK:RULE-FLR-MIC-POWER 멱등 — 거듭 온 IDLE 은 창을 다시 켜지 않는다(첫 IDLE 부터 40ms)')
+})
+
+test('SDK:RULE-FLR-MIC-POWER — micColdAfterMs 0 이면 남의 말에 데우지 않는다', async () => {
+  const x = await pubUp()
+  x.r.core.media.coldAfter = 0
+  const h = await halfMic(x)
+  const f = x.room.core.floor
+  await tick(10)
+  assert.equal(h.cold, true, '판정 불가 — 반이중 마이크가 cold 로 갔다')
+  const gums = nav.gum.length
+  f.receive({ t: 'TAKEN', ack: true, speaker: 'u9', seq: 1 } as never)
+  await tick(10)
+  assert.deepEqual([h.cold, nav.gum.length - gums], [true, 0], 'SDK:RULE-FLR-MIC-POWER — 0 = 내 발언 밖에선 쥐지 않는다')
+})
+
 // ══ 앱이 고르는 cold 시계(createClient micColdAfterMs · 정책:sdk.micColdAfterMs) ══════════════════════════
 
 /** 무발화 시계를 가짜 시계로 다시 건다 — 진짜 시계로 걸린 것은 먼저 진짜로 거둔다(가짜 clearTimeout 은 진짜 핸들을 못 거둔다) */

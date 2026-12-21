@@ -127,6 +127,9 @@ export class FloorCore {
   /** 발언권을 원하거나 쥔 중(no_permission 밖) — 마이크를 반납하지 않는다(SDK:RULE-FLR-MIC-POWER) */
   get wantsFloor(): boolean { return this.st.cs !== 'NOPERM' }
 
+  /** 이 방에 지금 화자가 있다(남이든 나든) — 마이크를 데운 채 두고 cold 시계를 멈춘다(SDK:RULE-FLR-MIC-POWER 「남이 말해도 데운다」 · 상태로 판정) */
+  get speaking(): boolean { return !this.disposed && this.st.shown !== null }
+
   get mic(): 'hot' | 'hot_standby' | 'cold' {
     if (this.st.cs === 'PERM' || this.st.cs === 'PREL') return 'hot'
     return this.media.halfMicCold(this.room.sfuId) ? 'cold' : 'hot_standby'
@@ -329,6 +332,8 @@ export class FloorCore {
     if (later.length) void this.media.floorClosed(this.room.sfuId).then(() => { if (!this.disposed) for (const tx of later) this.send(tx) })
     if (this.st.cs === 'NOPERM' && prev.cs !== 'NOPERM' && this.lastEnd === 'released' && extras.length === 0) extras.push('released')
     if (this.st.cs === 'NOPERM' && prev.cs !== 'NOPERM') this.media.floorIdle(this.room.sfuId)
+    // 화자 유무가 바뀐 때만(SDK:RULE-FLR-MIC-POWER 멱등 — 같은 TAKEN · IDLE 이 거듭 와도 유무가 같으면 아무것도 안 한다)
+    if ((prev.shown !== null) !== (this.st.shown !== null)) this.media.floorSpeaker(this.room.sfuId, this.st.shown !== null)
     if (this.st.cs !== 'PERM' && this.st.cs !== 'QUEUED') this.remainingSec = undefined
     this.surface(extras)
     if (this.intentOwed) {

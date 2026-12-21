@@ -88,6 +88,7 @@ function unit(o: { half?: boolean; tailMs?: number } = {}): U {
     floorClose: () => { media.closed++ },
     floorClosed: () => media.gate ?? Promise.resolve(),
     floorIdle: () => undefined,
+    floorSpeaker: () => undefined,
   }
   const aff = {
     speakingRoom: 'ch-3' as string | null, selects: [] as string[],

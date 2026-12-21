@@ -31,7 +31,7 @@ function rig(): Rig {
     linkFor: () => ({ peer }),
     ses: { cs: 'ACTIVE' },
     log: { debug: () => undefined, warn: () => undefined, error: () => undefined },
-    media: { hasHalfMic: () => true, halfMicCold: () => false, floorClose: () => undefined, floorClosed: () => Promise.resolve(), floorOpen: () => undefined, floorIdle: () => undefined },
+    media: { hasHalfMic: () => true, halfMicCold: () => false, floorClose: () => undefined, floorClosed: () => Promise.resolve(), floorOpen: () => undefined, floorIdle: () => undefined, floorSpeaker: () => undefined },
     rooms: { playback: {}, aff: {} },
   } as unknown as Core
   const room = new RoomCore(core, 'ch-3', {})
