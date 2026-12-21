@@ -253,7 +253,7 @@ export interface Failure {
 export interface ServerConfig {
   readonly sfu_id: string
   readonly pc_mode: "1pc" | "2pc"
-  readonly ice: { readonly ip: string; readonly port: number; readonly publish_ufrag: string; readonly publish_pwd: string; readonly subscribe_ufrag: string; readonly subscribe_pwd: string; readonly tcp_port?: number }
+  readonly ice: { readonly ip: string; readonly port: number; readonly publish_ufrag: string; readonly publish_pwd: string; readonly subscribe_ufrag: string; readonly subscribe_pwd: string; readonly tcp_port?: number; readonly stun_interval_ms?: number; readonly stun_idle_interval_ms?: number }
   readonly dtls: { readonly fingerprint: string; readonly setup: "passive" }
   readonly codecs: CodecPolicy[]
   readonly codecs_sub?: CodecPolicy[]
