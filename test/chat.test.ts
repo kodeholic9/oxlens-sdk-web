@@ -499,7 +499,7 @@ test('SDK:IMPL-CHAT-API sendFile — s3 서명 주소면 토큰 없이 그대로
   g.fetch = async (url: string, init: { method: string; headers: Record<string, string> }) => {
     calls.push({ url, method: init.method, headers: init.headers })
     const reply = (status: number, j: unknown) => ({ status, text: async () => (j === null ? '' : JSON.stringify(j)) })
-    if (url.endsWith('/files')) return reply(201, { id: ID, upload: { url: `https://bkt.s3.example/${ID}/original?X-Amz-Signature=s` }, expires_at: 9 })
+    if (url.endsWith('/files')) return reply(201, { id: ID, upload: { url: `https://bkt.s3.example/${ID}/original?X-Amz-Signature=s`, headers: { 'If-None-Match': '*' } }, expires_at: 9 })
     if (init.method === 'PUT') return reply(200, null)
     return reply(200, { id: ID, name: 'a', size: 1, mime: 'x', thumb: false })
   }
@@ -507,8 +507,43 @@ test('SDK:IMPL-CHAT-API sendFile — s3 서명 주소면 토큰 없이 그대로
     const p = r.c.chat.sendFile('S', new Blob(['a']), { name: 'a' })
     for (let k = 0; k < 20 && r.ws.requests(Op.MESSAGE).length === 0; k++) await tick()
     const put = calls.find((c) => c.method === 'PUT')!
-    assert.ok(put.url.startsWith('https://bkt.s3.example/') && put.headers['Authorization'] === undefined, '연:RULE-CHAT-FILE-UPLOAD — 서명 주소는 그대로 · 토큰 없이')
+    assert.ok(put.url.startsWith('https://bkt.s3.example/') && put.headers['Authorization'] === undefined && put.headers['If-None-Match'] === '*', '연:RULE-CHAT-FILE-UPLOAD — 서명 주소는 그대로 · 토큰 없이 · 받은 머리를 싣는다')
     r.ws.reply(Op.MESSAGE, { t: 1 }); await p
+  } finally { g.fetch = saved }
+})
+
+test('SDK:IMPL-CHAT-API sendFile — 같은 msgId 로 다시 부르면 올린 파일로 메시지만 다시 · 파일이 없다는 답이면 잊는다 · 동영상 크기 w · h 는 서버 값이 없을 때만', async () => {
+  const r = await rig()
+  const g = globalThis as unknown as { fetch: unknown }
+  const saved = g.fetch
+  let n = 0
+  let shape: Record<string, number> = {}
+  g.fetch = async (url: string, init: { method: string }) => {
+    const reply = (status: number, j: unknown) => ({ status, text: async () => (j === null ? '' : JSON.stringify(j)) })
+    if (url.endsWith('/files')) { n++; return reply(201, { id: `id${n}`, upload: { url: `files/id${n}` }, expires_at: 9 }) }
+    if (init.method === 'PUT') return reply(204, null)
+    return reply(200, { id: `id${n}`, name: 'v.mp4', size: 1, mime: 'video/mp4', ...shape, thumb: false })
+  }
+  const sent = async (k: number) => { for (let i = 0; i < 30 && r.ws.requests(Op.MESSAGE).length < k; i++) await tick(); return r.ws.last(Op.MESSAGE).body as { msg_id: string; file: { id: string; w?: number; h?: number } } }
+  try {
+    const blob = new Blob(['v'], { type: 'video/mp4' })
+    const a = r.c.chat.sendFile('S', blob, { name: 'v.mp4', msgId: 'm1', w: 1920, h: 1080 }).catch((x: unknown) => x)
+    const b1 = await sent(1)
+    assert.deepEqual([b1.file.id, b1.file.w, b1.file.h], ['id1', 1920, 1080], '연:CHAT.type.FileRef — 앱이 준 동영상 크기')
+    r.ws.reply(Op.MESSAGE, { code: 3012, name: 'SPACE_NOT_FOUND', permanent: true }, false)
+    assert.ok(await a instanceof OxLensError)
+    const c = r.c.chat.sendFile('S', blob, { name: 'v.mp4', msgId: 'm1', w: 1920, h: 1080 })
+    const b2 = await sent(2)
+    assert.deepEqual([b2.msg_id, b2.file, n], ['m1', b1.file, 1], '올리기를 다시 하지 않고 같은 file 로 메시지만')
+    r.ws.reply(Op.MESSAGE, { t: 5 }); await c
+    const d = r.c.chat.sendFile('S', blob, { msgId: 'm2' }).catch((x: unknown) => x)
+    await sent(3)
+    r.ws.reply(Op.MESSAGE, { code: 3019, name: 'FILE_NOT_FOUND', permanent: true }, false); await d
+    shape = { w: 40, h: 20 }
+    const e = r.c.chat.sendFile('S', blob, { msgId: 'm2', w: 1, h: 1 })
+    const b4 = await sent(4)
+    assert.deepEqual([b4.file.id, b4.file.w, b4.file.h, n], ['id3', 40, 20, 3], '파일이 없다는 답 뒤엔 새로 올린다 · 서버가 읽은 크기가 이긴다')
+    r.ws.reply(Op.MESSAGE, { t: 6 }); await e
   } finally { g.fetch = saved }
 })
 

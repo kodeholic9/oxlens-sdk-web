@@ -158,6 +158,9 @@ export class Diagnostics {
   }
 }
 
+/** 메시지를 기다리는 첨부를 몇 개까지 기억하나 — 넘으면 오래된 것부터 버린다 */
+const UPLOADED_MAX = 64
+
 function notFound(message: string): OxLensError {
   return toError(new Fault({ code: Code.FILE_NOT_FOUND.code, name: 'FILE_NOT_FOUND', permanent: true, message }))
 }
@@ -178,21 +181,36 @@ export class Chat {
     return wrap(this.ses.blob(path))
   }
 
-  /** 첨부 — 올리기 세 걸음(만들기 · 바이트 · 끝 — 포스터가 있으면 끝 앞에) 뒤 kind:"file" 메시지 · 올리기가 실패하면 메시지를 보내지 않고 그 실패로 reject · 메시지 재시도는 send 와 같다(연:RULE-CHAT-FILE-UPLOAD · 연:RULE-CHAT-FILE-MSG · SDK:IMPL-CHAT-API) */
-  async sendFile(spaceId: string, blob: Blob, o: { name?: string; content?: string; msgId?: string; ref?: string; ext?: unknown; poster?: Blob; durationMs?: number } = {}): Promise<ChatMessage> {
+  /** 첨부 — 올리기 세 걸음(만들기 · 바이트 · 끝 — 포스터가 있으면 끝 앞에) 뒤 kind:"file" 메시지 · 올리기가 실패하면 메시지를 보내지 않고 그 실패로 reject · 메시지 재시도는 send 와 같다 · 메시지만 실패했으면 같은 msgId 로 다시 부르면 올리기 없이 메시지만 다시 · w · h 는 동영상 크기(서버가 그림에서 읽은 값이 이긴다)(연:RULE-CHAT-FILE-UPLOAD · 연:RULE-CHAT-FILE-MSG · SDK:IMPL-CHAT-API) */
+  async sendFile(spaceId: string, blob: Blob, o: { name?: string; content?: string; msgId?: string; ref?: string; ext?: unknown; poster?: Blob; durationMs?: number; w?: number; h?: number } = {}): Promise<ChatMessage> {
     const userId = await this.me()
     const name = o.name ?? (blob as Blob & { name?: string }).name ?? 'file'
-    const file = await wrap(this.upload(spaceId, blob, name, o.poster, o.durationMs))
     const msgId = o.msgId ?? this.core.newMsgId(userId)
-    return wrap(this.core.send(spaceId, o.content ?? name, msgId, userId, { file, ...(o.ref !== undefined ? { ref: o.ref } : {}), ...(o.ext !== undefined ? { ext: o.ext } : {}) }))
+    const key = JSON.stringify([spaceId, msgId])
+    const file = this.uploaded.get(key) ?? await wrap(this.upload(spaceId, blob, name, o))
+    this.uploaded.delete(key)
+    this.uploaded.set(key, file)
+    if (this.uploaded.size > UPLOADED_MAX) this.uploaded.delete(this.uploaded.keys().next().value as string)
+    try {
+      const m = await wrap(this.core.send(spaceId, o.content ?? name, msgId, userId, { file, ...(o.ref !== undefined ? { ref: o.ref } : {}), ...(o.ext !== undefined ? { ext: o.ext } : {}) }))
+      this.uploaded.delete(key)
+      return m
+    } catch (e) {
+      if (e instanceof OxLensError && e.code === Code.FILE_NOT_FOUND.code) this.uploaded.delete(key)
+      throw e
+    }
   }
 
-  private async upload(spaceId: string, blob: Blob, name: string, poster: Blob | undefined, durationMs: number | undefined): Promise<FileRef> {
+  /** 올렸으나 메시지가 아직 안 간 첨부 — 같은 (spaceId · msgId)로 다시 부르면 메시지만 다시 보낸다(새 `file.id` 면 MSG_ID_CONFLICT 다) */
+  private readonly uploaded = new Map<string, FileRef>()
+
+  private async upload(spaceId: string, blob: Blob, name: string, o: { poster?: Blob; durationMs?: number; w?: number; h?: number }): Promise<FileRef> {
     const made = (await this.ses.http('POST', '/files', { space_id: spaceId, name, size: blob.size, mime: blob.type || 'application/octet-stream' }, true)) as FileCreateRes
     await this.ses.put(made.upload.url, blob, (made.upload.headers ?? {}) as Record<string, string>)
-    if (poster) await this.ses.put(`files/${made.id}/poster`, poster)
+    if (o.poster) await this.ses.put(`files/${made.id}/poster`, o.poster)
     const done = (await this.ses.http('POST', `/files/${made.id}/done`, undefined, true)) as FileDoneRes
-    return { id: done.id, name: done.name, size: done.size, mime: done.mime, ...(done.w !== undefined ? { w: done.w } : {}), ...(done.h !== undefined ? { h: done.h } : {}), ...(durationMs !== undefined ? { duration_ms: durationMs } : {}), thumb: done.thumb }
+    const [w, h] = done.w !== undefined && done.h !== undefined ? [done.w, done.h] : [o.w, o.h]
+    return { id: done.id, name: done.name, size: done.size, mime: done.mime, ...(w !== undefined ? { w } : {}), ...(h !== undefined ? { h } : {}), ...(o.durationMs !== undefined ? { duration_ms: o.durationMs } : {}), thumb: done.thumb }
   }
 
   /** 첨부 내려받기 — `files/{id}`(+ `/thumbnail` · `/preview`)를 서버 주소 뒤에 붙여 토큰을 머리로 받는다(주소에 싣지 않는다) · 307 은 따라간다 · file 이 없거나 thumb 가 없는데 variant 면 보내지 않고 FILE_NOT_FOUND(연:RULE-CHAT-FILE-DOWNLOAD · SDK:IMPL-CHAT-API) */
