@@ -90,3 +90,27 @@ test('CHAT-04 고침 · 반응 · 지움은 원본을 가리키는 새 메시지
   const page = await c.call<{ msgs: { msgId: string; content: string; deleted: boolean }[] }>('chatHistory', space, {})
   expect(page.msgs.find((m) => m.msgId === post.msgId), '★다시 받아도 지운 본문 · 고친 본문이 없다').toMatchObject({ content: '', deleted: true })
 })
+
+test('CHAT-05 첨부 — 브라우저가 올리기 세 걸음 뒤 kind file 을 보내고 다른 멤버가 원본 · 썸네일을 받는다 · 멤버가 아니면 3013', { annotation: { type: 'spec', description: 'CP-OP-MESSAGE · CP-CODE-NOT-SPACE-MEMBER' } }, async ({ browser }) => {
+  const ctx = await browser.newContext()
+  const space = S.room(`file_${Date.now()}`)
+  await ensureSpace(space, [S.user('U06'), S.user('U07')])
+  const a = await S.open(ctx, { userId: S.user('U06') })
+  const b = await S.open(ctx, { userId: S.user('U07') })
+  const c = await S.open(ctx, { userId: S.user('U08') })
+
+  const sent = await a.call<{ msgId: string; kind: string; size: number; file: { id: string; name: string; size: number; w?: number; h?: number; thumb?: boolean } }>('chatSendFile', space, 64, 48)
+  expect([sent.kind, sent.file.name, sent.file.size, sent.file.w, sent.file.h, sent.file.thumb], '연:RULE-CHAT-FILE-DONE — 서버가 그림 머리를 읽고 썸네일을 지었다').toEqual(['file', 'qa.png', sent.size, 64, 48, true])
+
+  await expect.poll(async () => {
+    const notes = await b.call<Note[]>('events', 'chat')
+    const m = notes.flatMap((n) => n.detail.msgs).find((x) => x.msgId === sent.msgId) as { kind?: string; file?: { id: string } } | undefined
+    return m ? [m.kind, m.file?.id] : null
+  }, { message: '연:RULE-CHAT-FILE-MSG — 다른 멤버에게 kind file · file.id 가 간다' }).toEqual(['file', sent.file.id])
+
+  const orig = await b.call<{ size: number; head: string }>('chatFetchFile', sent.file)
+  expect([orig.size, orig.head], '연:RULE-CHAT-FILE-DOWNLOAD — 원본 그대로(PNG 머리)').toEqual([sent.size, '89504e47'])
+  const th = await b.call<{ type: string; head: string }>('chatFetchFile', sent.file, 'thumbnail')
+  expect([th.type, th.head.slice(0, 4)], '연:RULE-CHAT-FILE-THUMB — 썸네일은 JPEG').toEqual(['image/jpeg', 'ffd8'])
+  await expect(c.call('chatFetchFile', sent.file), '멤버가 아니면 3013').rejects.toThrow(/3013|NOT_SPACE_MEMBER/)
+})

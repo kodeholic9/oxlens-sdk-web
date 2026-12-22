@@ -418,7 +418,7 @@ test('SDK:IMPL-CHAT-API 안 읽은 수 — 발언 기록은 total 을 올린다 
   } finally { FakeWS.auto.set(Op.SPACE_LIST, { spaces: [] }) }
 })
 
-test('SDK:IMPL-CHAT-API fetchRec — talk.rec.path 를 서버 주소 뒤에 붙여 토큰은 머리로만 · rec 가 없으면 보내지 않고 REC_NOT_FOUND · 서버 404 는 REC_NOT_FOUND', async () => {
+test('SDK:IMPL-CHAT-API fetchRec — talk.rec.path 를 서버 주소 뒤에 붙여 토큰은 머리로만 · rec 가 없으면 보내지 않고 FILE_NOT_FOUND · 서버 404 는 FILE_NOT_FOUND', async () => {
   const r = await rig()
   const g = globalThis as unknown as { fetch: unknown }
   const saved = g.fetch
@@ -426,18 +426,18 @@ test('SDK:IMPL-CHAT-API fetchRec — talk.rec.path 를 서버 주소 뒤에 붙�
   let status = 200
   g.fetch = async (url: string, init: { headers: Record<string, string> }) => {
     calls.push({ url, headers: init.headers })
-    const body = status === 200 ? 'OggS' : JSON.stringify({ code: 3019, name: 'REC_NOT_FOUND', permanent: true })
+    const body = status === 200 ? 'OggS' : JSON.stringify({ code: 3019, name: 'FILE_NOT_FOUND', permanent: true })
     return { status, blob: async () => new Blob([body]), text: async () => body }
   }
   try {
-    const msg = { spaceId: 'S', msgId: 'T1', userId: 'u2', t: 1, content: '', kind: 'talk', talk: { state: 'ok', room_id: 'S', start: 1, deadline: 2, rec: { path: 'rec/S/S-T1-u2.ogg', size: 4, mime: 'audio/ogg', duration_ms: 1 } } } as const
+    const msg = { spaceId: 'S', msgId: 'T1', userId: 'u2', t: 1, content: '', kind: 'talk', talk: { state: 'ok', room_id: 'S', start: 1, deadline: 2, rec: { path: 'files/0123456789abcdef0123456789abcdef', size: 4, mime: 'audio/ogg', duration_ms: 1 } } } as const
     const blob = await r.c.chat.fetchRec(msg as never)
     assert.equal(await blob.text(), 'OggS')
-    assert.deepEqual([calls[0]!.url, calls[0]!.headers['Authorization']], ['https://hub.example/rec/S/S-T1-u2.ogg', 'Bearer tok'], '연:RULE-CHAT-REC-FILE — {base}/ 뒤에 path · 토큰은 Authorization 머리로')
+    assert.deepEqual([calls[0]!.url, calls[0]!.headers['Authorization']], ['https://hub.example/files/0123456789abcdef0123456789abcdef', 'Bearer tok'], '연:RULE-CHAT-REC-FILE — {base}/ 뒤에 path(files/{id}) · 토큰은 Authorization 머리로 · SDK 는 경로를 해석하지 않는다')
     assert.ok(!calls[0]!.url.includes('tok'), '★토큰을 주소에 싣지 않는다')
     status = 404
     const e = await r.c.chat.fetchRec(msg as never).catch((x: unknown) => x)
-    assert.ok(e instanceof OxLensError && e.code === 3019, '보관이 지났으면 REC_NOT_FOUND 로 reject')
+    assert.ok(e instanceof OxLensError && e.code === 3019 && e.name === 'FILE_NOT_FOUND', '보관이 지났으면 FILE_NOT_FOUND 로 reject')
     const n = calls.length
     const none = await r.c.chat.fetchRec({ ...msg, talk: { ...msg.talk, rec: undefined } } as never).catch((x: unknown) => x)
     assert.ok(none instanceof OxLensError && none.code === 3019 && calls.length === n, 'rec 가 없으면 보내지 않고 reject')
@@ -454,4 +454,94 @@ test('CP-CODE-SPACE-NOT-FOUND② — 3012(permanent)는 SDK 가 다시 보내지
   const e = await q
   assert.ok(e instanceof OxLensError && e.code === 3012, String(e))
   assert.equal(r.ws.requests(Op.MESSAGE).length, n + 1, 'CP-CODE-SPACE-NOT-FOUND② — 재시도 0(MESSAGE 하나)')
+})
+
+test('SDK:IMPL-CHAT-API sendFile — 만들기 · 바이트(상대 주소면 토큰 머리) · 포스터 · 끝 뒤 kind:"file" 메시지 · 실패면 메시지를 보내지 않는다', async () => {
+  const r = await rig()
+  const g = globalThis as unknown as { fetch: unknown }
+  const saved = g.fetch
+  const calls: { url: string; method: string; headers: Record<string, string>; body?: unknown }[] = []
+  let fail = false
+  const ID = 'aabbccddeeff00112233445566778899'
+  g.fetch = async (url: string, init: { method: string; headers: Record<string, string>; body?: unknown }) => {
+    calls.push({ url, method: init.method, headers: init.headers, body: init.body })
+    const reply = (status: number, j: unknown) => ({ status, text: async () => (j === null ? '' : JSON.stringify(j)), blob: async () => new Blob(['x']) })
+    if (url.endsWith('/files') && init.method === 'POST') return fail ? reply(413, { code: 4010, name: 'FILE_TOO_LARGE', permanent: false, details: { limit: 10 } }) : reply(201, { id: ID, upload: { url: `files/${ID}` }, expires_at: 9 })
+    if (init.method === 'PUT') return reply(204, null)
+    if (url.endsWith('/done')) return reply(200, { id: ID, name: 'cat.png', size: 3, mime: 'image/png', w: 4, h: 2, thumb: true })
+    return reply(404, { code: 3019, name: 'FILE_NOT_FOUND', permanent: true })
+  }
+  try {
+    const blob = new Blob(['abc'], { type: 'image/png' })
+    const p = r.c.chat.sendFile('S', blob, { name: 'cat.png', poster: new Blob(['p'], { type: 'image/jpeg' }), durationMs: 900 })
+    for (let k = 0; k < 20 && r.ws.requests(Op.MESSAGE).length === 0; k++) await tick()
+    assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), ['POST https://hub.example/files', `PUT https://hub.example/files/${ID}`, `PUT https://hub.example/files/${ID}/poster`, `POST https://hub.example/files/${ID}/done`], '연:RULE-CHAT-FILE-UPLOAD — 만들기 · 바이트 · 포스터 · 끝 차례')
+    assert.ok(calls.every((c) => c.headers['Authorization'] === 'Bearer tok' && !c.url.includes('tok')), '★Bearer 머리로만 — 세션 머리 아님 · 주소에 토큰 없음')
+    assert.deepEqual(JSON.parse(String(calls[0]!.body)), { space_id: 'S', name: 'cat.png', size: 3, mime: 'image/png' })
+    const b = r.ws.last(Op.MESSAGE).body as { kind: string; content: string; file: unknown }
+    assert.deepEqual([b.kind, b.content, b.file], ['file', 'cat.png', { id: ID, name: 'cat.png', size: 3, mime: 'image/png', w: 4, h: 2, duration_ms: 900, thumb: true }], '연:RULE-CHAT-FILE-MSG — kind file · content = 이름 · file = 끝 응답 + 길이')
+    r.ws.reply(Op.MESSAGE, { t: 77 })
+    const m = await p
+    assert.deepEqual([m.kind, m.file?.id, m.t], ['file', ID, 77], 'resolve 값에 첨부')
+    const n = r.ws.requests(Op.MESSAGE).length
+    fail = true
+    const e = await r.c.chat.sendFile('S', blob).catch((x: unknown) => x)
+    assert.ok(e instanceof OxLensError && e.code === 4010 && r.ws.requests(Op.MESSAGE).length === n, '연:RULE-CHAT-FILE-MSG — 올리기가 실패하면 메시지를 보내지 않는다 · 그 실패로 reject')
+  } finally { g.fetch = saved }
+})
+
+test('SDK:IMPL-CHAT-API sendFile — s3 서명 주소면 토큰 없이 그대로 PUT', async () => {
+  const r = await rig()
+  const g = globalThis as unknown as { fetch: unknown }
+  const saved = g.fetch
+  const calls: { url: string; method: string; headers: Record<string, string> }[] = []
+  const ID = 'aabbccddeeff00112233445566778899'
+  g.fetch = async (url: string, init: { method: string; headers: Record<string, string> }) => {
+    calls.push({ url, method: init.method, headers: init.headers })
+    const reply = (status: number, j: unknown) => ({ status, text: async () => (j === null ? '' : JSON.stringify(j)) })
+    if (url.endsWith('/files')) return reply(201, { id: ID, upload: { url: `https://bkt.s3.example/${ID}/original?X-Amz-Signature=s` }, expires_at: 9 })
+    if (init.method === 'PUT') return reply(200, null)
+    return reply(200, { id: ID, name: 'a', size: 1, mime: 'x', thumb: false })
+  }
+  try {
+    const p = r.c.chat.sendFile('S', new Blob(['a']), { name: 'a' })
+    for (let k = 0; k < 20 && r.ws.requests(Op.MESSAGE).length === 0; k++) await tick()
+    const put = calls.find((c) => c.method === 'PUT')!
+    assert.ok(put.url.startsWith('https://bkt.s3.example/') && put.headers['Authorization'] === undefined, '연:RULE-CHAT-FILE-UPLOAD — 서명 주소는 그대로 · 토큰 없이')
+    r.ws.reply(Op.MESSAGE, { t: 1 }); await p
+  } finally { g.fetch = saved }
+})
+
+test('SDK:IMPL-CHAT-API fetchFile — files/{id}(+ /thumbnail · /preview) · 토큰은 머리로 · file 이 없거나 thumb 없이 variant 면 보내지 않고 FILE_NOT_FOUND', async () => {
+  const r = await rig()
+  const g = globalThis as unknown as { fetch: unknown }
+  const saved = g.fetch
+  const urls: string[] = []
+  g.fetch = async (url: string) => { urls.push(url); return { status: 200, blob: async () => new Blob(['img']), text: async () => 'img' } }
+  try {
+    const ID = 'aabbccddeeff00112233445566778899'
+    const msg = { spaceId: 'S', msgId: 'M', userId: 'u2', t: 1, content: 'a', kind: 'file', file: { id: ID, name: 'a', size: 3, mime: 'image/png', thumb: true } } as const
+    await r.c.chat.fetchFile(msg as never)
+    await r.c.chat.fetchFile(msg as never, { variant: 'thumbnail' })
+    await r.c.chat.fetchFile(msg as never, { variant: 'preview' })
+    assert.deepEqual(urls, [`https://hub.example/files/${ID}`, `https://hub.example/files/${ID}/thumbnail`, `https://hub.example/files/${ID}/preview`], '연:RULE-CHAT-FILE-DOWNLOAD · 연:RULE-CHAT-FILE-THUMB')
+    const n = urls.length
+    const a = await r.c.chat.fetchFile({ ...msg, file: { ...msg.file, thumb: false } } as never, { variant: 'thumbnail' }).catch((x: unknown) => x)
+    const b = await r.c.chat.fetchFile({ ...msg, kind: undefined, file: undefined } as never).catch((x: unknown) => x)
+    assert.ok(a instanceof OxLensError && a.code === 3019 && b instanceof OxLensError && b.code === 3019 && urls.length === n, '보내지 않고 FILE_NOT_FOUND')
+  } finally { g.fetch = saved }
+})
+
+test('SDK:IMPL-CHAT-API 안 읽은 수 — 받은 첨부는 total 을 올리고 앱에 file 을 싣는다 · 지운 첨부엔 file 이 없다', async () => {
+  const r = await rig()
+  FakeWS.auto.set(Op.SPACE_LIST, { spaces: [{ space_id: 'S', total: 0, read: 0 }] })
+  try {
+    await r.c.chat.spaces()
+    const got: unknown[] = []
+    r.c.chat.on('messages', (_s: string, ms: readonly unknown[]) => { got.push(...ms) })
+    const file = { id: 'aabbccddeeff00112233445566778899', name: 'a.png', size: 3, mime: 'image/png', thumb: true }
+    await note(r, Op.MESSAGE, { space_id: 'S', msg_id: 'F1', user_id: 'u2', t: 100, kind: 'file', content: 'a.png', file })
+    assert.deepEqual([r.c.chat.spaceList.get('S')?.total, r.c.chat.spaceList.get('S')?.unread], [1, 1], '연:RULE-CHAT-UNREAD — 첨부는 안 읽은 수에 든다')
+    assert.deepEqual((got[0] as { file?: unknown }).file, file, '앱이 받는 첨부에 file')
+  } finally { FakeWS.auto.set(Op.SPACE_LIST, { spaces: [] }) }
 })

@@ -132,9 +132,10 @@ export const Code = {
   REF_NOT_FOUND: { code: 3016, permanent: true },
   REF_DELETED: { code: 3017, permanent: true },
   NOT_REF_SENDER: { code: 3018, permanent: true },
-  REC_NOT_FOUND: { code: 3019, permanent: true },
+  FILE_NOT_FOUND: { code: 3019, permanent: true },
   BOT_NOT_JOINED: { code: 3020, permanent: false },
   NOT_BOT_ROOM: { code: 3021, permanent: true },
+  FILE_DISABLED: { code: 3022, permanent: true },
   ROOM_FULL: { code: 4001, permanent: false },
   TRACK_LIMIT: { code: 4002, permanent: false },
   QUOTA_EXCEEDED: { code: 4003, permanent: false },
@@ -144,6 +145,7 @@ export const Code = {
   FLOW_OVERFLOW: { code: 4007, permanent: null },
   HEARTBEAT_TIMEOUT: { code: 4008, permanent: null },
   OVERLOADED: { code: 4009, permanent: false },
+  FILE_TOO_LARGE: { code: 4010, permanent: false },
   SFU_UNAVAILABLE: { code: 5001, permanent: false },
   SFU_ERROR: { code: 5002, permanent: false },
   INTERNAL_ERROR: { code: 5003, permanent: false },
@@ -159,6 +161,13 @@ export const Endpoint = {
   CREATE_SPACE: { method: 'POST', path: '/spaces', status: 201 },
   ADD_MEMBER: { method: 'POST', path: '/spaces/{space_id}/members', status: 200 },
   REMOVE_MEMBER: { method: 'DELETE', path: '/spaces/{space_id}/members/{user_id}', status: 200 },
+  FILE_CREATE: { method: 'POST', path: '/files', status: 201 },
+  FILE_PUT: { method: 'PUT', path: '/files/{id}', status: 204 },
+  FILE_POSTER: { method: 'PUT', path: '/files/{id}/poster', status: 204 },
+  FILE_DONE: { method: 'POST', path: '/files/{id}/done', status: 200 },
+  FILE_GET: { method: 'GET', path: '/files/{id}', status: 200 },
+  FILE_THUMBNAIL: { method: 'GET', path: '/files/{id}/thumbnail', status: 200 },
+  FILE_PREVIEW: { method: 'GET', path: '/files/{id}/preview', status: 200 },
   LIST_ROOMS: { method: 'GET', path: '/rooms', status: 200 },
   CREATE_ROOM: { method: 'POST', path: '/rooms', status: 201 },
   GET_ROOM: { method: 'GET', path: '/rooms/{room_id}', status: 200 },
@@ -205,12 +214,25 @@ export interface ChatMessage {
   readonly user_id: string
   readonly t: number
   readonly content: string
-  readonly kind?: "edit" | "react" | "delete" | "join" | "leave" | "add" | "remove" | "talk" | "talk_update"
+  readonly kind?: "file" | "edit" | "react" | "delete" | "join" | "leave" | "add" | "remove" | "talk" | "talk_update"
   readonly ref?: string
   readonly keys?: string[]
   readonly ext?: unknown
   readonly target?: string
   readonly talk?: TalkInfo
+  readonly file?: FileRef
+}
+
+/** CHAT.type.FileRef — 첨부 (§[CHAT.op.MESSAGE]) */
+export interface FileRef {
+  readonly id: string
+  readonly name: string
+  readonly size: number
+  readonly mime: string
+  readonly w?: number
+  readonly h?: number
+  readonly duration_ms?: number
+  readonly thumb?: boolean
 }
 
 /** CHAT.type.TalkRec — 녹취 (§[CHAT.op.MESSAGE]) */
@@ -447,6 +469,62 @@ export interface RemoveMemberParams {
 export interface RemoveMemberRes {
 }
 
+/** CHAT.http.FILE_CREATE.req — POST /files 파일 만들기 */
+export interface FileCreateReq {
+  readonly space_id: string
+  readonly name: string
+  readonly size: number
+  readonly mime: string
+}
+
+/** CHAT.http.FILE_CREATE.res — POST /files 파일 만들기 */
+export interface FileCreateRes {
+  readonly id: string
+  readonly upload: { readonly url: string; readonly headers?: unknown }
+  readonly expires_at: number
+}
+
+/** CHAT.http.FILE_PUT.params — PUT /files/{id} 파일 바이트 */
+export interface FilePutParams {
+  readonly id: string
+}
+
+/** CHAT.http.FILE_POSTER.params — PUT /files/{id}/poster 포스터 */
+export interface FilePosterParams {
+  readonly id: string
+}
+
+/** CHAT.http.FILE_DONE.params — POST /files/{id}/done 올리기 끝 */
+export interface FileDoneParams {
+  readonly id: string
+}
+
+/** CHAT.http.FILE_DONE.res — POST /files/{id}/done 올리기 끝 */
+export interface FileDoneRes {
+  readonly id: string
+  readonly name: string
+  readonly size: number
+  readonly mime: string
+  readonly w?: number
+  readonly h?: number
+  readonly thumb: boolean
+}
+
+/** CHAT.http.FILE_GET.params — GET /files/{id} 파일 내려받기 */
+export interface FileGetParams {
+  readonly id: string
+}
+
+/** CHAT.http.FILE_THUMBNAIL.params — GET /files/{id}/thumbnail 썸네일 */
+export interface FileThumbnailParams {
+  readonly id: string
+}
+
+/** CHAT.http.FILE_PREVIEW.params — GET /files/{id}/preview 미리보기 */
+export interface FilePreviewParams {
+  readonly id: string
+}
+
 /** ROOM.http.LIST_ROOMS.res — GET /rooms 방 목록 */
 export interface ListRoomsRes {
   readonly rooms: RoomSummary[]
@@ -582,11 +660,12 @@ export type TaskRes = Record<string, never>
 export interface MessageReq {
   readonly space_id: string
   readonly msg_id: string
-  readonly kind?: "edit" | "react" | "delete"
+  readonly kind?: "file" | "edit" | "react" | "delete"
   readonly ref?: string
   readonly content?: string
   readonly keys?: string[]
   readonly ext?: unknown
+  readonly file?: FileRef
 }
 
 /** CHAT.op.MESSAGE.res — 0x0501 메시지 */

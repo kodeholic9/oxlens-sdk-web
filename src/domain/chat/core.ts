@@ -2,7 +2,7 @@
 // spec: v1.2 @d626fda · SDK:IMPL-CHAT-API · SDK:IMPL-CHAT-CATCHUP · SDK:IMPL-CHAT-FOLD · SDK:RULE-API-ASYNC 재시도 · SDK:RULE-MOD-AREA-MIRROR domain/chat · 연:RULE-CHAT-MSG-ID · 연:RULE-CHAT-SEND · 연:RULE-CHAT-RECV · 연:RULE-CHAT-MISSED · 연:RULE-CHAT-CATCHUP · 연:RULE-CHAT-CATCHUP-BUNDLE · 연:RULE-CHAT-MEMBER-NOTICE · 연:RULE-CHAT-UNREAD · 연:RULE-CHAT-DISABLED · 연:RULE-CHAT-KIND · 연:RULE-CHAT-REPLY · 연:RULE-CHAT-EDIT · 연:RULE-CHAT-REACT · 연:RULE-CHAT-DELETE · 연:RULE-CHAT-FOLD · 연:RULE-CHAT-UNKNOWN-KIND · 연:RULE-CHAT-EXT · 연:RULE-CHAT-CONTENT · 연:RULE-CHAT-TALK · 연:RULE-CHAT-TALK-UPDATE · model: claude-opus-5-5
 // 채팅 — 방 핸들과 따로 산다(연:RULE-CHAT-SPACE). 위가 상태기를 두지 않는다 — 공간 보관본 · msg_id 거르기 · 관계 메시지 접기를 여기서 든다. 따라잡기는 앱이 부른다(SDK 는 스스로 부르지 않는다).
 // 영역 관계 CHAT → SES(tools/sdk_deps.json) — 요청은 시그널링(internal)에 직접 · 통지는 세션이 넣는 통(Queue)에서 직접 꺼낸다(콜백 주입 없음 · 세션은 채팅을 모른다).
-import { Code, type ChatMessage as WireMessage, type SpaceEntry, type SpaceHistoryRes, type SpaceListRes, type SpaceViewRes, type MessageRes, type OpName, type TalkInfo } from '../../internal/wire/ws.js'
+import { Code, type ChatMessage as WireMessage, type FileRef, type SpaceEntry, type SpaceHistoryRes, type SpaceListRes, type SpaceViewRes, type MessageRes, type OpName, type TalkInfo } from '../../internal/wire/ws.js'
 import type { Signaling } from '../../internal/ses/signaling.js'
 import { LADDER } from '../gen/session_client.js'
 import { Emitter } from '../../platform/emitter.js'
@@ -33,9 +33,11 @@ export interface ChatMessage {
   readonly reactions?: Readonly<Record<string, readonly string[]>>
   /** 무전 발언 기록(`kind:"talk"`)의 상태 — 갱신(`talk_update`)을 접은 마지막 전체 상태 · `deadline` 이 지난 `talking` 은 `lost`(SDK:IMPL-CHAT-FOLD · 연:CHAT.type.TalkInfo) */
   readonly talk?: TalkInfo
+  /** 첨부(`kind:"file"`) — 파일 id · 보내는 쪽이 적은 메타 · 지웠으면 없다(연:RULE-CHAT-FILE-MSG · 연:RULE-CHAT-DELETE) */
+  readonly file?: FileRef
 }
 
-export type { TalkInfo }
+export type { TalkInfo, FileRef }
 
 export interface Space {
   readonly spaceId: string
@@ -106,6 +108,7 @@ function folded(w: WireMessage, f: Fold | undefined): ChatMessage {
     ...(f?.edit ? { edited: true as const } : {}),
     ...(Object.keys(reactions).length ? { reactions } : {}),
     ...(talk ? { talk } : {}),
+    ...(w.kind === 'file' && w.file !== undefined ? { file: w.file } : {}),
   }
 }
 
@@ -174,11 +177,12 @@ export class ChatCore {
   }
 
   /** 글 · 답장 — ref 가 있으면 답장(연:RULE-CHAT-REPLY) */
-  async send(spaceId: string, content: string, msgId: string, userId: string, o: { ref?: string; ext?: unknown } = {}): Promise<ChatMessage> {
-    const body = { space_id: spaceId, msg_id: msgId, content, ...(o.ref !== undefined ? { ref: o.ref } : {}), ...(o.ext !== undefined ? { ext: o.ext } : {}) }
+  async send(spaceId: string, content: string, msgId: string, userId: string, o: { ref?: string; ext?: unknown; file?: FileRef } = {}): Promise<ChatMessage> {
+    const extra = { ...(o.file !== undefined ? { kind: 'file' as const, file: o.file } : {}), ...(o.ref !== undefined ? { ref: o.ref } : {}), ...(o.ext !== undefined ? { ext: o.ext } : {}) }
+    const body = { space_id: spaceId, msg_id: msgId, content, ...extra }
     try {
       const r = (await this.ask('MESSAGE', body)) as MessageRes
-      const w: WireMessage = { space_id: spaceId, msg_id: msgId, user_id: userId, t: r.t, content, ...(o.ref !== undefined ? { ref: o.ref } : {}), ...(o.ext !== undefined ? { ext: o.ext } : {}) }
+      const w: WireMessage = { space_id: spaceId, msg_id: msgId, user_id: userId, t: r.t, content, ...extra }
       this.own(w)
       return folded(w, undefined)
     } catch (e) { throw withMsgId(e, msgId) }
@@ -273,12 +277,12 @@ export class ChatCore {
     else capped(table, ref, f)
   }
 
-  /** 받은 메시지를 보관본에 — 글과 발언 기록만 total 을 올린다 · ★목록이 이미 센 것(`t` ≤ 그 목록의 `last_t`)은 빼고 · 내 발언 기록은 읽은 것으로(서버도 화자의 read 를 올린다)(연:RULE-CHAT-UNREAD · SDK:IMPL-CHAT-API) */
+  /** 받은 메시지를 보관본에 — 글 · 첨부 · 발언 기록만 total 을 올린다 · ★목록이 이미 센 것(`t` ≤ 그 목록의 `last_t`)은 빼고 · 내 발언 기록은 읽은 것으로(서버도 화자의 read 를 올린다)(연:RULE-CHAT-UNREAD · SDK:IMPL-CHAT-API) */
   private count(msgs: readonly ChatMessage[]): void {
     let changed = false
     for (const m of msgs) {
       const s = this.spaceList.get(m.spaceId)
-      if (!s || (m.kind !== undefined && m.kind !== 'talk') || m.t <= (this.listed.get(m.spaceId) ?? 0)) continue
+      if (!s || (m.kind !== undefined && m.kind !== 'talk' && m.kind !== 'file') || m.t <= (this.listed.get(m.spaceId) ?? 0)) continue
       const total = s.total + 1
       const read = m.kind === 'talk' && m.userId === this.who.userId ? total : s.read
       this.spaceList.set(m.spaceId, { ...s, total, read, unread: total - read, lastT: Math.max(s.lastT ?? m.t, m.t) })

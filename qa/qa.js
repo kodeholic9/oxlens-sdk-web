@@ -133,7 +133,7 @@ const qa = {
     client.diagnostics.setLogLevel('debug')
     client.diagnostics.on('transition', (t) => { state.transitions.push(t); if (state.transitions.length > 2000) state.transitions.shift() })
     client.on('session', (s) => note('session', { state: s.state, recovering: s.recovering }))
-    client.chat.on('messages', (spaceId, msgs, source) => note('chat', { spaceId, source, msgs: msgs.map((m) => ({ msgId: m.msgId, userId: m.userId, t: m.t, content: m.content, ...(m.kind ? { kind: m.kind, target: m.target } : {}), ...(m.ref ? { ref: m.ref } : {}), ...(m.edited ? { edited: true } : {}), ...(m.deleted ? { deleted: true } : {}), ...(m.reactions && Object.keys(m.reactions).length ? { reactions: m.reactions } : {}) })) }))
+    client.chat.on('messages', (spaceId, msgs, source) => note('chat', { spaceId, source, msgs: msgs.map((m) => ({ msgId: m.msgId, userId: m.userId, t: m.t, content: m.content, ...(m.kind ? { kind: m.kind, target: m.target } : {}), ...(m.ref ? { ref: m.ref } : {}), ...(m.file ? { file: m.file } : {}), ...(m.edited ? { edited: true } : {}), ...(m.deleted ? { deleted: true } : {}), ...(m.reactions && Object.keys(m.reactions).length ? { reactions: m.reactions } : {}) })) }))
     client.chat.on('spaces', (spaces) => note('chatSpaces', spaces))
     client.chat.on('updates', (spaceId, msgs) => note('chatUpdates', { spaceId, msgs: msgs.map((m) => ({ msgId: m.msgId, content: m.content, edited: !!m.edited, deleted: !!m.deleted, reactions: m.reactions ?? {} })) }))
     await client.connect()
@@ -172,6 +172,23 @@ const qa = {
   async chatEdit(spaceId, msgId, content) { await state.client.chat.edit(spaceId, msgId, content) },
   async chatReact(spaceId, msgId, keys) { await state.client.chat.react(spaceId, msgId, keys) },
   async chatDelete(spaceId, msgId) { await state.client.chat.delete(spaceId, msgId) },
+
+  /** 연:RULE-CHAT-FILE-UPLOAD · 연:RULE-CHAT-FILE-MSG — 브라우저가 그린 PNG 를 올리기 세 걸음 뒤 첨부로(SDK sendFile) */
+  async chatSendFile(spaceId, w, h) {
+    const cv = new OffscreenCanvas(w, h)
+    const g = cv.getContext('2d')
+    g.fillStyle = '#3a7'; g.fillRect(0, 0, w, h); g.fillStyle = '#fff'; g.fillRect(0, 0, w / 2, h / 2)
+    const blob = await cv.convertToBlob({ type: 'image/png' })
+    const m = await state.client.chat.sendFile(spaceId, blob, { name: 'qa.png' })
+    return { msgId: m.msgId, t: m.t, kind: m.kind, size: blob.size, file: m.file }
+  },
+
+  /** 연:RULE-CHAT-FILE-DOWNLOAD — 첨부 내려받기(SDK fetchFile) · 크기 · 종류 · 앞 바이트 */
+  async chatFetchFile(file, variant) {
+    const b = await state.client.chat.fetchFile({ spaceId: '', msgId: '', userId: '', t: 0, content: '', kind: 'file', file }, variant ? { variant } : {})
+    const head = Array.from(new Uint8Array(await b.slice(0, 4).arrayBuffer())).map((x) => x.toString(16).padStart(2, '0')).join('')
+    return { size: b.size, type: b.type, head }
+  },
 
   async chatSpaces() { return state.client.chat.spaces() },
 

@@ -8,7 +8,7 @@ import type { RoomCore } from '../domain/room/core.js'
 import type { RemoteCore, RemoteInfo } from '../domain/trk/remote.js'
 import type { TrackOptions } from '../domain/pub/local.js'
 import { ChatCore, type ChatMessage, type Space, type MessageSource, type HistoryQuery, type CatchupQuery } from '../domain/chat/core.js'
-import type { RoomSummary, GetRoomRes } from '../internal/wire/ws.js'
+import type { RoomSummary, GetRoomRes, FileCreateRes, FileDoneRes, FileRef } from '../internal/wire/ws.js'
 import type { PermState } from '../platform/env.js'
 import type { Level, LogEntry } from '../platform/log.js'
 import type { Talk } from '../domain/diag.js'
@@ -158,6 +158,10 @@ export class Diagnostics {
   }
 }
 
+function notFound(message: string): OxLensError {
+  return toError(new Fault({ code: Code.FILE_NOT_FOUND.code, name: 'FILE_NOT_FOUND', permanent: true, message }))
+}
+
 /** 채팅 — 방 입장과 무관하다(SDK:IMPL-CHAT-API) · 세션이 넣는 통에서 통지 · 세션 사실을 직접 꺼낸다 */
 export class Chat {
   /** @internal */
@@ -166,12 +170,38 @@ export class Chat {
     this.core = new ChatCore(ses.sig, ses.chatInbox, ses)
   }
 
-  /** 녹취 — `msg.talk.rec.path` 를 서버 주소 뒤에 붙여 토큰을 머리로 실어 받는다(주소에 싣지 않는다) · rec 가 없으면 보내지 않고 REC_NOT_FOUND · 보관이 지났으면 서버의 REC_NOT_FOUND(연:CHAT.http.REC_FILE · SDK:IMPL-CHAT-API) */
+  /** 녹취 — `msg.talk.rec.path` 를 서버 주소 뒤에 붙여 토큰을 머리로 실어 받는다(주소에 싣지 않는다) · rec 가 없으면 보내지 않고 FILE_NOT_FOUND · 보관이 지났으면 서버의 FILE_NOT_FOUND(연:RULE-CHAT-REC-FILE · SDK:IMPL-CHAT-API) */
   async fetchRec(msg: ChatMessage): Promise<Blob> {
     if (inHandler()) await nextTick()
     const path = msg.talk?.rec?.path
-    if (!path) throw toError(new Fault({ code: Code.REC_NOT_FOUND.code, name: 'REC_NOT_FOUND', permanent: true, message: 'no recording on this talk' }))
+    if (!path) throw notFound('no recording on this talk')
     return wrap(this.ses.blob(path))
+  }
+
+  /** 첨부 — 올리기 세 걸음(만들기 · 바이트 · 끝 — 포스터가 있으면 끝 앞에) 뒤 kind:"file" 메시지 · 올리기가 실패하면 메시지를 보내지 않고 그 실패로 reject · 메시지 재시도는 send 와 같다(연:RULE-CHAT-FILE-UPLOAD · 연:RULE-CHAT-FILE-MSG · SDK:IMPL-CHAT-API) */
+  async sendFile(spaceId: string, blob: Blob, o: { name?: string; content?: string; msgId?: string; ref?: string; ext?: unknown; poster?: Blob; durationMs?: number } = {}): Promise<ChatMessage> {
+    const userId = await this.me()
+    const name = o.name ?? (blob as Blob & { name?: string }).name ?? 'file'
+    const file = await wrap(this.upload(spaceId, blob, name, o.poster, o.durationMs))
+    const msgId = o.msgId ?? this.core.newMsgId(userId)
+    return wrap(this.core.send(spaceId, o.content ?? name, msgId, userId, { file, ...(o.ref !== undefined ? { ref: o.ref } : {}), ...(o.ext !== undefined ? { ext: o.ext } : {}) }))
+  }
+
+  private async upload(spaceId: string, blob: Blob, name: string, poster: Blob | undefined, durationMs: number | undefined): Promise<FileRef> {
+    const made = (await this.ses.http('POST', '/files', { space_id: spaceId, name, size: blob.size, mime: blob.type || 'application/octet-stream' }, true)) as FileCreateRes
+    await this.ses.put(made.upload.url, blob, (made.upload.headers ?? {}) as Record<string, string>)
+    if (poster) await this.ses.put(`files/${made.id}/poster`, poster)
+    const done = (await this.ses.http('POST', `/files/${made.id}/done`, undefined, true)) as FileDoneRes
+    return { id: done.id, name: done.name, size: done.size, mime: done.mime, ...(done.w !== undefined ? { w: done.w } : {}), ...(done.h !== undefined ? { h: done.h } : {}), ...(durationMs !== undefined ? { duration_ms: durationMs } : {}), thumb: done.thumb }
+  }
+
+  /** 첨부 내려받기 — `files/{id}`(+ `/thumbnail` · `/preview`)를 서버 주소 뒤에 붙여 토큰을 머리로 받는다(주소에 싣지 않는다) · 307 은 따라간다 · file 이 없거나 thumb 가 없는데 variant 면 보내지 않고 FILE_NOT_FOUND(연:RULE-CHAT-FILE-DOWNLOAD · SDK:IMPL-CHAT-API) */
+  async fetchFile(msg: ChatMessage, o: { variant?: 'thumbnail' | 'preview' } = {}): Promise<Blob> {
+    if (inHandler()) await nextTick()
+    const f = msg.file
+    if (!f) throw notFound('no file on this message')
+    if (o.variant && !f.thumb) throw notFound('no thumbnail for this file')
+    return wrap(this.ses.blob(`files/${f.id}${o.variant ? '/' + o.variant : ''}`))
   }
 
   get enabled(): boolean { return this.core.enabled }

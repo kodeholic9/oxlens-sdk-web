@@ -11,7 +11,7 @@ import { sessionFingerprint } from '../../platform/sha256.js'
 import { LogBook, type Logger } from '../../platform/log.js'
 import { Timer } from '../../platform/clock.js'
 import { Fault, fromFailure, closedFault } from '../../platform/fault.js'
-import { httpBlob, httpJson, httpUrl } from '../../platform/net.js'
+import { httpBlob, httpJson, httpPut, httpUrl } from '../../platform/net.js'
 import { decide } from '../../platform/capability.js'
 import { pageTarget } from '../../platform/env.js'
 import { settle, opusFmtpLine, type ClientOptions, type Settings } from '../defaults.js'
@@ -516,6 +516,15 @@ export class Core {
     if (r.status === 401) this.events.emit('tokenRequired', { cause: 'expired' })
     if (r.status >= 400) throw fromFailure(r.body)
     return r.body
+  }
+
+  /** 파일 바이트 보내기 — `files/{id}` 꼴이면 `{base}/` 뒤에 붙여 토큰을 머리로 · `https://` 면 저장소의 서명 주소라 그대로 · 토큰 없이(연:RULE-CHAT-FILE-UPLOAD) · 401 이면 tokenRequired */
+  async put(url: string, body: Blob, headers: Readonly<Record<string, string>> = {}): Promise<void> {
+    const signed = /^https?:\/\//.test(url)
+    const at = signed ? url : httpUrl(this.cfg.base, '/' + url.replace(/^\/+/, ''))
+    const r = await httpPut(at, signed ? { ...headers } : { ...headers, Authorization: `Bearer ${this.token}` }, body)
+    if (r.status === 401) this.events.emit('tokenRequired', { cause: 'expired' })
+    if (r.status >= 300) throw fromFailure(r.body)
   }
 
   /** 녹취 받기 — `{base}/{path}` · 토큰은 머리로만(주소에 싣지 않는다 — 연:RULE-CHAT-REC-FILE) · 401 이면 tokenRequired */

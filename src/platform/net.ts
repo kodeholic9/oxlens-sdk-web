@@ -36,6 +36,17 @@ export async function httpBlob(url: string, headers: Record<string, string>): Pr
   return { status: res.status, body }
 }
 
+/** 바이트 보내기(파일 바이트 · 포스터 — 연:CHAT.http.FILE_PUT · 연:CHAT.http.FILE_POSTER · s3 서명 주소) — 몸은 Blob 그대로 · 실패면 몸통을 JSON 으로 읽는다 */
+export async function httpPut(url: string, headers: Record<string, string>, body: Blob): Promise<HttpReply> {
+  const res = await fetch(url, { method: 'PUT', headers: { 'content-type': body.type || 'application/octet-stream', ...headers }, body })
+  const text = await res.text()
+  let parsed: unknown = null
+  if (text.length) {
+    try { parsed = JSON.parse(text) } catch { parsed = text }
+  }
+  return { status: res.status, body: parsed }
+}
+
 export async function httpJson(method: string, url: string, headers: Record<string, string>, body?: unknown): Promise<HttpReply> {
   const init: RequestInit = { method, headers: { ...headers } }
   if (body !== undefined) {
