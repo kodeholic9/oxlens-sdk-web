@@ -261,6 +261,9 @@ export class FloorCore {
   queuePosition(): void { this.enter('queuePosition', 'resync', [], { quiet: true }) }
   pubSelect(): void { this.enter('pubSelect', 'aff', []) }
   pubAway(): void { this.enter('pubAway', 'aff', [], { end: this.holding('moved') }) }
+  /** 내 반이중 트랙이 전이중이 됐다 — 서버는 쥔 발언권을 통지 없이 거둔다(연:FLR.S.ws.half_away · 화자에게 따로 알리지 않는다) ·
+   *  위는 발행 → 발언권 이음매를 두지 않는다(연:DEV-FLR-RECVONLY-TRIGGER) — SDK 가 말끝 없이 입구 release 를 넣어 스스로 내린다 · 요청 중 · 줄 선 것도 같이(그 사이 난 허가가 응답 뒤에 닿을 수 있다 · SDK:RULE-PUB-DUPLEX-SWITCH 발언권 행) */
+  halfAway(): void { this.enter('release', 'pub.half_away', [], { quiet: true, end: this.holding('released') }) }
   leave(): void { this.enter('leave', 'room', [], { end: this.holding('left') }) }
   join(): void { this.enter('join', 'room', []) }
   down(): void { this.enter('down', 'rebuild', [], { end: this.holding('rebuilt') }) }

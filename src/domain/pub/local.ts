@@ -249,7 +249,7 @@ export class LocalCore {
     if (this.st.ps === 'STAGED' && this.st.nego && !prev.nego) this.acquireSlot()
     for (const a of plan.actions) this.action(a)
     for (const sm of plan.seams) this.seam(sm.fx)
-    for (const e of plan.events) this.emit(e)
+    for (const e of plan.events) this.emit(e, prev)
     // 발행 등록이 섰다 — Encoder 가 sender 에 트랙을 얹는다(입구 attach 의 사실)
     if (prev.ps === 'STAGED' && plan.state.ps === 'REGISTERED' && this.st === plan.state) void this.attach()
     for (const tx of plan.send) this.send(tx)
@@ -273,7 +273,8 @@ export class LocalCore {
     }
   }
 
-  private emit(e: PBn.PubEvent): void {
+  /** prev = 이 걸음 앞의 상태 */
+  private emit(e: PBn.PubEvent, prev: PUB.St): void {
     switch (e) {
       case 'published': this.events.emit('published'); this.settle(null); return
       case 'publishFailed': {
@@ -295,7 +296,7 @@ export class LocalCore {
       }
       // 권한 회수 — 게이트 닫기 → inactive 는 동작이 했다 · Source 를 멈춘다(핸들이 끝나 아무도 못 놓는다 — SDK:RULE-MOD-TEARDOWN 권한 회수 행)
       case 'ended': this.finish('revoked', this.owner !== 'app'); return
-      case 'duplexApplied': this.duplexApplied(); return
+      case 'duplexApplied': this.duplexApplied(prev.half && !this.st.half); return
       case 'duplexFailed': {
         // 그 사이 발행이 끝났으면 closed · 아니면 실패 응답의 분류(SDK:IMPL-PUB-API 효과 표 app.duplex_failed)
         const live = this.st.ps === 'REGISTERED' || this.st.ps === 'SENDING'
@@ -337,8 +338,8 @@ export class LocalCore {
     if (f) w.reject(f); else w.resolve()
   }
 
-  /** duplex 전환 응답이 적용됐다(효과 app.duplex → duplexApplied = 기다리던 setDuplex() resolve · 앱 이벤트는 없다 — 속성 state 만, SDK:IMPL-API-EVENT-MAP) — 게이트는 동작이 했다 · 나머지 손잡이(enabled · 프로필 · 전원 · 발언권 표면)는 SDK:RULE-PUB-DUPLEX-SWITCH 표대로 */
-  private duplexApplied(): void {
+  /** duplex 전환 응답이 적용됐다(효과 app.duplex → duplexApplied = 기다리던 setDuplex() resolve · 앱 이벤트는 없다 — 속성 state 만, SDK:IMPL-API-EVENT-MAP) — 게이트는 동작이 했다 · 나머지 손잡이(enabled · 프로필 · 전원 · 발언권 표면)는 SDK:RULE-PUB-DUPLEX-SWITCH 표대로 · halfAway = 이 걸음이 반이중을 전이중으로 바꿨다 */
+  private duplexApplied(halfAway: boolean): void {
     this.muted = false
     this.track.enabled = true
     // 전환이 음소거를 풀었다 — 음소거로 멈춘 카메라는 다시 잡는다(SDK:RULE-SRC-CAMERA-MUTE · 실패하면 캡처 없이 남는다)
@@ -347,7 +348,10 @@ export class LocalCore {
     else this.coldTimer.stop()
     const sender = this.sender
     if (sender) void this.applyEncoding(sender)
-    for (const f of this.media.floorsOn(this.sfuId)) f.surface()
+    for (const f of this.media.floorsOn(this.sfuId)) {
+      if (halfAway) f.halfAway()
+      f.surface()
+    }
     this.settleDuplex(null)
   }
 
