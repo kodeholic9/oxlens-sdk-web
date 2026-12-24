@@ -206,8 +206,6 @@ export class MediaRegistry {
 
   // ── 발언권(FLR)이 부르는 것 — 반이중 마이크 · mic.open · mic.close ─────────
 
-  /** 그 서버에 반이중 발행이 하나라도 있나(마이크 · 카메라) — 하나도 없으면 말할 트랙이 없다 */
-  hasHalf(sfuId: string | null): boolean { return this.on(sfuId).some((t) => t.duplex === 'half' && t.st.ps !== 'IDLE') }
   hasHalfMic(sfuId: string | null): boolean { return this.on(sfuId).some((t) => t.kind === 'audio' && t.duplex === 'half' && t.st.ps !== 'IDLE') }
   halfMic(sfuId: string | null): LocalCore | undefined { return this.on(sfuId).find((t) => t.kind === 'audio' && t.duplex === 'half' && !t.ended) }
   halfMicCold(sfuId: string | null): boolean { return this.halfMic(sfuId)?.cold ?? false }

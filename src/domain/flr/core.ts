@@ -261,9 +261,9 @@ export class FloorCore {
   queuePosition(): void { this.enter('queuePosition', 'resync', [], { quiet: true }) }
   pubSelect(): void { this.enter('pubSelect', 'aff', []) }
   pubAway(): void { this.enter('pubAway', 'aff', [], { end: this.holding('moved') }) }
-  /** 어긋남 막이 — 이 서버의 마지막 반이중 발행이 전이중이 됐다. 말하는 중 · 줄 선 중의 전환은 서버가 거절하므로(FLOOR_ENGAGED · 연:RULE-PUB-SET-PROC) 적용됐다면 서버에는 내 발언권도 차례도 없다.
-   *  그런데 발언 단계가 남아 있으면 서버가 이미 거둔 통지가 아직 안 닿은 것이다 — 보낼 반이중 트랙이 없어 다시 알 길이 없으니 말끝 없이 입구 release 로 내린다(SDK:RULE-PUB-DUPLEX-SWITCH 발언권 행 · 이미 no_permission 이면 아무 일도 없다) */
-  lastHalfAway(): void { this.enter('release', 'pub.last_half_away', [], { quiet: true, end: this.holding('released') }) }
+  /** 내 반이중 트랙이 전이중이 됐다 — 서버는 쥔 발언권을 통지 없이 거둔다(연:FLR.S.ws.half_away · 화자에게 따로 알리지 않는다) ·
+   *  위는 발행 → 발언권 이음매를 두지 않는다(연:DEV-FLR-RECVONLY-TRIGGER) — SDK 가 말끝 없이 입구 release 를 넣어 스스로 내린다 · 요청 중 · 줄 선 것도 같이(그 사이 난 허가가 응답 뒤에 닿을 수 있다 · SDK:RULE-PUB-DUPLEX-SWITCH 발언권 행) */
+  halfAway(): void { this.enter('release', 'pub.half_away', [], { quiet: true, end: this.holding('released') }) }
   leave(): void { this.enter('leave', 'room', [], { end: this.holding('left') }) }
   join(): void { this.enter('join', 'room', []) }
   down(): void { this.enter('down', 'rebuild', [], { end: this.holding('rebuilt') }) }

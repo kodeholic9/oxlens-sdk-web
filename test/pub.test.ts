@@ -1620,7 +1620,7 @@ test('SD-API-LOCAL-TRACK-GET-STATS · SD-KNOB-GET-STATS(송신) — LocalTrack.g
   assert.deepEqual([await marks(m), await marks(c)], [['mic'], ['cam']], 'SD-API-LOCAL-TRACK-GET-STATS · SD-KNOB-GET-STATS — 송신 = 그 트랙 sender.getStats · 트랙 단위 report(다른 트랙 줄 0)')
 })
 
-// ══ half → full 과 발언권(SDK:RULE-PUB-DUPLEX-SWITCH) — 말하는 중 · 줄 선 중은 서버가 FLOOR_ENGAGED 로 거절한다(연:RULE-PUB-SET-PROC · 202612/20261224c) ══
+// ══ half → full 의 발언권 행(SDK:RULE-PUB-DUPLEX-SWITCH) — 서버는 통지 없이 거둔다(연:FLR.S.ws.half_away) · SDK 가 스스로 내린다(202612/20261224c) ══
 
 /** 말할 준비 — 반이중 마이크 + 반이중 카메라 · DC 로 나간 RELEASE 수 */
 async function radioVideo(): Promise<{ x: X; micCore: LocalCore; cam: LocalTrack; releases(): number; toFull(id: 't-hcam' | 't-half'): Promise<void>; rx(m: Record<string, unknown>): void }> {
@@ -1641,6 +1641,94 @@ async function radioVideo(): Promise<{ x: X; micCore: LocalCore; cam: LocalTrack
     rx: (m) => x.room.core.floor.receive(m as never),
   }
 }
+
+test('SDK:RULE-PUB-DUPLEX-SWITCH 발언권 행 — 말하는 중 반이중 카메라를 전이중으로 바꾸면 응답 뒤 발언권이 내려간다 · 마이크 게이트 닫힘 · 카메라는 계속 나간다 · lastEnd released · 다시 누르면 요청한다', async () => {
+  const w = await radioVideo()
+  const f = w.x.room.core.floor
+  grant(w.x)
+  assert.deepEqual([f.phase, w.micCore.gateOpen, w.cam.core.gateOpen], ['has_permission', true, true], '판정 불가 — 말하는 중이 아니다')
+  const d = w.cam.setDuplex('full'); await tick()
+  assert.deepEqual([f.phase, w.micCore.gateOpen, w.releases()], ['has_permission', true, 0], '응답 전에는 발언권을 건드리지 않는다')
+  answerLast(w.x, Op.TRACK_SET, { ssrc: 1, duplex: 'full' }); await d; await tick(5)
+  assert.deepEqual([f.phase, w.micCore.gateOpen, w.cam.core.gateOpen, w.releases()], ['pending_release', false, true, 1], '응답 뒤 — 말끝 없이 곧바로 놓기 · 마이크는 닫히고 전이중 카메라는 열려 있다')
+  w.rx({ t: 'IDLE', prev: 'u1', seq: 3 })
+  assert.deepEqual([f.phase, f.snapshot().lastEnd, f.snapshot().canRequest], ['no_permission', 'released', true], '반이중 마이크가 남았다 — off 가 아니라 no_permission')
+  // 누른 채였던 버튼을 뗀다 — 아무 일도 없다 · 다시 누르면 새 요청
+  await w.x.room.ptt.release()
+  assert.deepEqual([f.phase, w.releases()], ['no_permission', 1], '늦은 뗌은 두 번째 RELEASE 를 내지 않는다')
+  await w.x.room.ptt.press(); await tick(5)
+  assert.equal(f.phase, 'pending_request', '다시 누르면 요청한다')
+})
+
+test('SDK:RULE-PUB-DUPLEX-SWITCH 발언권 행 — 말하는 중 반이중 마이크 자체를 전이중으로 바꾸면 발언권은 내려가고 마이크는 계속 나간다 · 반이중 마이크가 안 남아 off', async () => {
+  const w = await radioVideo()
+  const f = w.x.room.core.floor
+  grant(w.x)
+  await w.toFull('t-half'); await tick(5)
+  assert.deepEqual([f.phase, w.micCore.duplex, w.micCore.gateOpen, w.cam.core.gateOpen, w.releases()], ['pending_release', 'full', true, false, 1], '전이중 마이크의 게이트는 열린 채 · 남은 반이중 카메라는 닫힌다')
+  w.rx({ t: 'ACK', of: 4 })
+  assert.deepEqual([f.phase, f.snapshot().lastEnd, w.micCore.gateOpen], ['off', 'released', true])
+})
+
+test('SDK:RULE-PUB-DUPLEX-SWITCH 발언권 행 — 응답과 발언권 통지의 앞뒤가 바뀌어도 has_permission 에 남지 않는다(IDLE 먼저 · 남의 TAKEN 먼저 · 허가가 응답 뒤에 닿음)', async () => {
+  for (const early of [{ t: 'IDLE', prev: 'u1', seq: 3 }, { t: 'TAKEN', speaker: 'u2', seq: 3 }]) {
+    const w = await radioVideo()
+    grant(w.x)
+    const d = w.cam.setDuplex('full'); await tick()
+    w.rx(early)
+    answerLast(w.x, Op.TRACK_SET, { ssrc: 1, duplex: 'full' }); await d; await tick(5)
+    w.rx({ t: 'ACK', of: 4 })
+    assert.deepEqual([w.x.room.core.floor.phase, w.micCore.gateOpen], ['no_permission', false], `${early.t} 가 응답보다 먼저`)
+  }
+  // 서버는 허가를 냈다가 전환으로 거뒀는데 클라는 응답을 먼저 받았다 — 늦은 허가가 말하는 중을 만들지 않는다
+  for (const cs of ['PREQ', 'QUEUED']) {
+    const w = await radioVideo()
+    const f = w.x.room.core.floor
+    injectFloor(f, { cs, sub: 'WAIT', want: true })
+    await w.toFull('t-hcam'); await tick(5)
+    w.rx({ t: 'GRANTED', priority: 0, duration: 30 })
+    assert.deepEqual([f.phase, w.micCore.gateOpen], ['pending_release', false], `${cs} — 늦은 허가`)
+    w.rx({ t: 'IDLE', prev: 'u1', seq: 4 })
+    assert.equal(f.phase, 'no_permission', `${cs} — 끝`)
+  }
+})
+
+test('SDK:RULE-PUB-DUPLEX-SWITCH 발언권 행 — 줄 선 채 반이중 마이크를 전이중으로 바꾸면 대기를 철회한다 · 전환이 실패하면 발언권은 그대로 · full → half 는 남의 발언권을 건드리지 않는다', async () => {
+  const w = await radioVideo()
+  const f = w.x.room.core.floor
+  injectFloor(f, { cs: 'QUEUED', sub: 'WAIT', want: true })
+  await w.toFull('t-half'); await tick(5)
+  assert.deepEqual([f.phase, w.releases()], ['pending_release', 1], '대기 철회 — 반이중 마이크 없는 사람이 줄에 남지 않는다')
+  w.rx({ t: 'ACK', of: 4 })
+  assert.equal(f.phase, 'off')
+
+  const v = await radioVideo()
+  grant(v.x)
+  const d = v.cam.setDuplex('full').catch((e: unknown) => e); await tick()
+  answerLast(v.x, Op.TRACK_SET, FAIL(3006, 'TRACK_OP_UNSUPPORTED'), false); await d
+  assert.deepEqual([v.x.room.core.floor.phase, v.micCore.gateOpen, v.releases()], ['has_permission', true, 0], '실패 — 말하던 것을 잇는다')
+
+  const u = await pubUp()
+  await halfMic(u)
+  const cp = u.r.c.media.enableCamera({})
+  await settlePublish(u, 't-cam')
+  const c = await cp
+  grant(u)
+  const h = c.setDuplex('half'); await tick()
+  answerLast(u, Op.TRACK_SET, { ssrc: 1, duplex: 'half' }); await h
+  assert.equal(u.room.core.floor.phase, 'has_permission', 'full → half 는 쥔 발언권을 그대로 둔다')
+})
+
+test('SDK:RULE-PUB-DUPLEX-SWITCH 발언권 행 — 손 뗀 뒤 말끝을 보내는 중에 전환되면 말끝을 거두고 한 번만 놓는다', async () => {
+  const w = await radioVideo()
+  grant(w.x)
+  const r = w.x.room.ptt.release()
+  await w.toFull('t-hcam'); await tick(5)
+  assert.deepEqual([w.x.room.core.floor.phase, w.releases()], ['pending_release', 1])
+  await r
+  w.rx({ t: 'ACK', of: 4 })
+  assert.deepEqual([w.x.room.core.floor.phase, w.releases()], ['no_permission', 1], 'RELEASE 하나')
+})
 
 test('CP-CODE-FLOOR-ENGAGED · SDK:RULE-PUB-DUPLEX-SWITCH 발언 중 행 — 말하는 중 · 줄 선 중의 setDuplex(full) 은 서버의 거절 그대로 reject 하고 게이트 · 발언 단계 · 놓기가 그대로다 · 스스로 다시 보내지 않는다 · 놓은 뒤 다시 하면 된다', async () => {
   for (const id of ['t-hcam', 't-half'] as const) for (const cs of ['PERM', 'QUEUED']) {
@@ -1668,32 +1756,4 @@ test('CP-CODE-FLOOR-ENGAGED · SDK:RULE-PUB-DUPLEX-SWITCH 발언 중 행 — 말
   assert.equal(f.phase, 'no_permission')
   await w.toFull('t-hcam'); await tick(5)
   assert.deepEqual([f.phase, w.cam.core.duplex, w.cam.core.gateOpen, w.releases()], ['no_permission', 'full', true, 1], '놓은 뒤 — 바뀐다 · 놓기는 한 번뿐')
-})
-
-test('SDK:RULE-PUB-DUPLEX-SWITCH 발언권 행(어긋남 막이) — 서버가 이미 거둔 통지가 안 닿은 채 마지막 반이중이 전이중이 되면 스스로 내린다 · 반이중이 남아 있으면 건드리지 않는다', async () => {
-  const w = await radioVideo()
-  const f = w.x.room.core.floor
-  grant(w.x)
-  await w.toFull('t-hcam'); await tick(5)
-  assert.deepEqual([f.phase, w.micCore.gateOpen, w.cam.core.gateOpen, w.releases()], ['has_permission', true, true, 0], '반이중 마이크가 남았다 — 그 사이 새로 난 허가일 수 있으니 그대로')
-  await w.toFull('t-half'); await tick(5)
-  assert.deepEqual([f.phase, w.micCore.gateOpen, w.releases()], ['pending_release', true, 1], '마지막 반이중 — 말끝 없이 곧바로 놓기 · 전이중 마이크는 열린 채')
-  w.rx({ t: 'ACK', of: 4 })
-  assert.deepEqual([f.phase, f.snapshot().lastEnd], ['off', 'released'])
-  // 쥔 것이 없으면 아무 일도 없다
-  const v = await radioVideo()
-  await v.toFull('t-hcam'); await v.toFull('t-half'); await tick(5)
-  assert.deepEqual([v.x.room.core.floor.phase, v.x.room.core.floor.snapshot().lastEnd ?? null, v.releases()], ['off', null, 0], '발언 단계가 없으면 RELEASE 0')
-})
-
-test('SDK:RULE-PUB-DUPLEX-SWITCH 발언권 행 — full → half 는 쥔 발언권을 그대로 둔다', async () => {
-  const u = await pubUp()
-  await halfMic(u)
-  const cp = u.r.c.media.enableCamera({})
-  await settlePublish(u, 't-cam')
-  const c = await cp
-  grant(u)
-  const h = c.setDuplex('half'); await tick()
-  answerLast(u, Op.TRACK_SET, { ssrc: 1, duplex: 'half' }); await h
-  assert.equal(u.room.core.floor.phase, 'has_permission', '방 전체 발언권은 그대로')
 })

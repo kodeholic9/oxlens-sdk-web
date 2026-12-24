@@ -296,7 +296,7 @@ export class LocalCore {
       }
       // 권한 회수 — 게이트 닫기 → inactive 는 동작이 했다 · Source 를 멈춘다(핸들이 끝나 아무도 못 놓는다 — SDK:RULE-MOD-TEARDOWN 권한 회수 행)
       case 'ended': this.finish('revoked', this.owner !== 'app'); return
-      case 'duplexApplied': this.duplexApplied(prev.half && !this.st.half && !this.media.hasHalf(this.sfuId)); return
+      case 'duplexApplied': this.duplexApplied(prev.half && !this.st.half); return
       case 'duplexFailed': {
         // 그 사이 발행이 끝났으면 closed · 아니면 실패 응답의 분류(SDK:IMPL-PUB-API 효과 표 app.duplex_failed)
         const live = this.st.ps === 'REGISTERED' || this.st.ps === 'SENDING'
@@ -338,8 +338,8 @@ export class LocalCore {
     if (f) w.reject(f); else w.resolve()
   }
 
-  /** duplex 전환 응답이 적용됐다(효과 app.duplex → duplexApplied = 기다리던 setDuplex() resolve · 앱 이벤트는 없다 — 속성 state 만, SDK:IMPL-API-EVENT-MAP) — 게이트는 동작이 했다 · 나머지 손잡이(enabled · 프로필 · 전원 · 발언권 표면)는 SDK:RULE-PUB-DUPLEX-SWITCH 표대로 · lastHalfAway = 이 걸음이 그 서버의 마지막 반이중 발행을 전이중으로 바꿨다(발언권 행의 어긋남 막이) */
-  private duplexApplied(lastHalfAway: boolean): void {
+  /** duplex 전환 응답이 적용됐다(효과 app.duplex → duplexApplied = 기다리던 setDuplex() resolve · 앱 이벤트는 없다 — 속성 state 만, SDK:IMPL-API-EVENT-MAP) — 게이트는 동작이 했다 · 나머지 손잡이(enabled · 프로필 · 전원 · 발언권 표면)는 SDK:RULE-PUB-DUPLEX-SWITCH 표대로 · halfAway = 이 걸음이 반이중을 전이중으로 바꿨다 */
+  private duplexApplied(halfAway: boolean): void {
     this.muted = false
     this.track.enabled = true
     // 전환이 음소거를 풀었다 — 음소거로 멈춘 카메라는 다시 잡는다(SDK:RULE-SRC-CAMERA-MUTE · 실패하면 캡처 없이 남는다)
@@ -349,7 +349,7 @@ export class LocalCore {
     const sender = this.sender
     if (sender) void this.applyEncoding(sender)
     for (const f of this.media.floorsOn(this.sfuId)) {
-      if (lastHalfAway) f.lastHalfAway()
+      if (halfAway) f.halfAway()
       f.surface()
     }
     this.settleDuplex(null)
