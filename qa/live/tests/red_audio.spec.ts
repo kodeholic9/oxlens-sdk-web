@@ -45,6 +45,7 @@ function publishedOpus(ctx: BrowserContext): { red: string[]; plain: string[] } 
   ctx.on('page', (page) => page.on('websocket', (ws) => ws.on('framesent', (f) => {
     const s = f.payload.toString()
     for (const m of s.matchAll(/\{[^{}]*"kind":"audio"[^{}]*\}/g)) {
+      if (!m[0].includes('"ssrc"')) continue   // ROOM_JOIN 의 코덱 목록(1pc)은 신고가 아니다 — ssrc 가 없다
       const fmtp = /"fmtp":"([^"]*)"/.exec(m[0])?.[1]
       if (fmtp !== undefined) (m[0].includes('"red_pt"') ? out.red : out.plain).push(fmtp)
     }
