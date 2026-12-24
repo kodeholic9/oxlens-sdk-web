@@ -453,7 +453,9 @@ export class PeerLink {
     const ssrc = slot.simulcast ? 0 : own!
     const t: { kind: 'audio' | 'video'; ssrc: number; mid: string; pt: number; codec?: string; fmtp?: string; rtx_pt?: number; red_pt?: number; rtx_ssrc?: number } = { kind: slot.kind, ssrc, mid: slot.mid, pt: c.pt }
     t.codec = Sdp.codecName(c)
-    if (c.fmtp) t.fmtp = c.fmtp
+    // opus 의 받는 쪽 선호는 서버 쪽(우리가 지은 절 = 원격 설명)이 정한 값이다 — 1pc 의 answer 는 브라우저가 지어 제 받는 선호를 싣는다(연:RULE-LINK-SDP-PUB-MLINE 예외)
+    const fmtp = slot.kind === 'audio' ? remote.media.find((m) => m.mid === slot.mid)?.codecs.find((x) => x.pt === c.pt)?.fmtp : c.fmtp
+    if (fmtp) t.fmtp = fmtp
     if (c.rtx !== undefined) t.rtx_pt = c.rtx
     if (slot.kind === 'audio' && c.red !== undefined) t.red_pt = c.red
     if (!slot.simulcast && mine.fid) t.rtx_ssrc = mine.fid[1]

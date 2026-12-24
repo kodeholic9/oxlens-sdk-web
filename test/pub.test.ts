@@ -1223,6 +1223,71 @@ test('PL-SDK-MIC-COLD-AFTER-MS⑤ — keepWarm(Infinity) · setTimeout 상한을
   assert.deepEqual([h.cold, dev0.stops], [true, 1], 'PL-SDK-MIC-COLD-AFTER-MS⑤ — 대조군: keepWarm(5) 는 5 에 cold')
 })
 
+test('PL-SDK-MIC-COLD-AFTER-MS⑥ — keepWarm 값은 다시 부를 때까지 남는다: 말하고 놓아도 · 남의 말이 끝나도 그 값으로 센다 · keepWarm(0) 이면 클라이언트 값으로 돌아간다', async () => {
+  const x = await pubUp({ pttTailMs: 0 })
+  x.r.core.media.coldAfter = 10
+  const h = await halfMic(x)
+  const f = x.room.core.floor
+  x.room.ptt.keepWarm(Infinity)
+  grant(x); await tick(5)
+  await talkEnd(x)
+  await tick(40)
+  assert.equal(h.cold, false, 'PL-SDK-MIC-COLD-AFTER-MS⑥ — 말하고 놓은 뒤에도 keepWarm(Infinity) 는 cold 로 내리지 않는다')
+  f.receive({ t: 'TAKEN', ack: true, speaker: 'u9', seq: 1 } as never)
+  await tick()
+  f.receive({ t: 'IDLE', seq: 2 } as never)
+  await tick(40)
+  assert.equal(h.cold, false, 'PL-SDK-MIC-COLD-AFTER-MS⑥ — 남의 말이 끝난 뒤에도 keepWarm(Infinity) 는 cold 로 내리지 않는다')
+  x.room.ptt.keepWarm(0)
+  await tick(40)
+  assert.equal(h.cold, true, 'PL-SDK-MIC-COLD-AFTER-MS⑥ — keepWarm(0) 은 클라이언트 값(10)으로 돌아간다')
+})
+
+/** 무발화 시계를 건 횟수 */
+function coldStarts(h: LocalCore): () => number {
+  const t = (h as unknown as { coldTimer: { start(ms: number, f: () => void): void } }).coldTimer
+  const start = t.start.bind(t)
+  let n = 0
+  t.start = (ms, f) => { n++; start(ms, f) }
+  return () => n
+}
+
+test('SDK:RULE-FLR-MIC-POWER 판정은 상태로 — micColdAfterMs 0 이어도 남이 말하는 동안 시계를 되풀이해 걸지 않는다 · 남의 말이 끝나면 곧바로 cold', async () => {
+  const x = await pubUp({ micColdAfterMs: 0 })
+  const f = x.room.core.floor
+  f.receive({ t: 'TAKEN', ack: true, speaker: 'u9', seq: 1 } as never)
+  const h = await halfMic(x)
+  const n = coldStarts(h)
+  injectFloor(f, { cs: 'PREQ' })
+  f.receive({ t: 'DENY', cause: 3 } as never)
+  assert.deepEqual([f.st.cs, f.speaking], ['NOPERM', true], '판정 불가 — 남이 말하는 동안 거절됐다')
+  await tick(60)
+  assert.ok(n() <= 1, `SDK:RULE-FLR-MIC-POWER — 남이 말하는 60ms 동안 시계를 건 횟수 ${n()}(사건 하나에 하나)`)
+  assert.equal(h.cold, false, 'SDK:RULE-FLR-MIC-POWER — 화자가 있는 동안 cold 0')
+  f.receive({ t: 'IDLE', seq: 2 } as never)
+  await tick(10)
+  assert.equal(h.cold, true, 'PL-SDK-MIC-COLD-AFTER-MS — 0 = 남의 말이 끝나면 곧바로 cold')
+})
+
+test('SDK:RULE-FLR-MIC-POWER — 화자가 있던 서버를 떠나 화자 없는 서버로 옮긴 반이중 마이크도 무발화 창이 지나면 cold', async () => {
+  const x = await pubUp()
+  x.r.core.media.coldAfter = 10
+  const h = await halfMic(x)
+  await enter(x.r, 'r3', { sc: SB })
+  wire(x.r, SB, x.log)
+  x.room.core.floor.receive({ t: 'TAKEN', ack: true, speaker: 'u9', seq: 1 } as never)
+  const sw = x.r.c.setSpeakingRoom('r3')
+  await affAnswer(x, { sub_rooms: ['r1'], pub_room: null, cause: 'user' })
+  answerLast(x, Op.PUBLISH_TRACKS, { action: 'remove' }); await tick(); await tick()
+  await affAnswer(x, { sub_rooms: ['r3'], pub_room: 'r3', cause: 'user' })
+  await sw
+  await drain(x.r, SB)
+  answerAdd(x, 't-half-b'); await tick(); await tick()
+  assert.deepEqual([h.server, h.state], ['sfu-b', 'registered'], '판정 불가 — 반이중 마이크가 새 서버에 섰다')
+  await tick(40)
+  assert.equal(h.cold, true, 'SDK:RULE-FLR-MIC-POWER — 새 서버에는 화자가 없다 · 옛 서버의 화자가 시계를 멈춘 채 두지 않는다')
+})
+
 test('SD-KNOB-LOCAL-TRACK-STOP — 순서: replaceTrack(null) → remove → Source.stop · 트랜시버 잔존(방향 그대로 — inactive 로 돌리지 않는다)', async () => {
   const x = await pubUp()
   const t = await mic(x)

@@ -128,6 +128,8 @@ export class MediaRegistry {
   readonly ids = new Ids()
   readonly opusLine: string
   coldAfter: number
+  /** ptt.keepWarm 이 준 cold 시계 값 — null = 클라이언트 값 coldAfter */
+  keepWarmMs: number | null = null
   /** 장치 바뀜 견줌의 기준 목록 — 주인은 observe 하나(SDK:RULE-SRC-DEVICE-WATCH) */
   private lastDevices: MediaDeviceInfo[] = []
   /** 견줌 줄 — 만들 때 기준을 한 번 세고(안 세면 첫 devicechange 가 있던 장치까지 added 로 낸다) 그 뒤 견줌이 차례로 선다 */

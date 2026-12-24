@@ -460,10 +460,10 @@ export class LocalCore {
     return fitLayers(sorted, Math.max(s.width ?? 0, s.height ?? 0), DEFAULTS.cameraCapture.width)
   }
 
-  /** opus answer fmtp — 방 고정값 하나 · 트랙별 dtx · fec · stereo 는 wire 에 닿지 않는다(로그 — SDK:RULE-SRC-PROFILE 증상) */
+  /** opus answer fmtp — 클라이언트 값 하나(정책:sdk.opusFmtpDefault · RED 면 조립이 useinbandfec 를 뺀다) · 트랙별 dtx · fec · stereo 는 wire 에 닿지 않는다(로그 — SDK:RULE-SRC-PROFILE 증상) */
   private opusLine(): string {
     const e = this.opts.encoding ?? {}
-    if (this.kind === 'audio' && (e.dtx !== undefined || e.fec !== undefined || e.stereo !== undefined)) this.media.log.info('opus dtx/fec/stereo 는 answer 고정값(minptime=10;useinbandfec=1)이 정한다 — 무시한다', { track: this.key })
+    if (this.kind === 'audio' && (e.dtx !== undefined || e.fec !== undefined || e.stereo !== undefined)) this.media.log.info('opus dtx/fec/stereo 는 클라이언트의 받는 선호(opusFmtpDefault)가 정한다 — 트랙 값은 무시한다', { track: this.key, opus: this.media.opusLine })
     return this.media.opusLine
   }
 
@@ -843,15 +843,16 @@ export class LocalCore {
 
   private armCold(): void {
     if (this.duplex !== 'half' || this.kind !== 'audio' || this.owner !== 'sdk' || this.ended) return
-    this.coldWhy = 'idle'
-    this.startCold(this.media.coldAfter)
+    const keep = this.media.keepWarmMs
+    this.coldWhy = keep === null ? 'idle' : 'keep_warm'
+    this.startCold(keep ?? this.media.coldAfter)
   }
 
-  /** 0 = 클라이언트 값(createClient micColdAfterMs) */
+  /** 다시 부를 때까지 이 값으로 센다 · 0 = 클라이언트 값(createClient micColdAfterMs)으로 되돌린다 */
   keepWarm(ms: number): void {
     if (this.duplex !== 'half') return
-    this.coldWhy = 'keep_warm'
-    this.startCold(ms > 0 ? ms : this.media.coldAfter)
+    this.media.keepWarmMs = ms > 0 ? ms : null
+    this.armCold()
   }
 
   /** Infinity(setTimeout 상한을 넘는 값)는 시계를 걸지 않는다 — 걸면 setTimeout 이 곧바로 쏜다 */
@@ -862,8 +863,8 @@ export class LocalCore {
 
   private goCold(): void {
     if (this.st.ps === 'SENDING' || this.owner !== 'sdk' || this.ended || this.cold) return
-    // 누름 응답 · 줄 서기 중 · 그 서버에 화자가 있으면 곧 말한다 — 반납하면 허가 순간 재획득 360~640ms 로 첫 음절이 잘린다(SDK:RULE-FLR-MIC-POWER) · 시계는 화자가 모두 없어질 때 floorSpeaker(false) 가 새로 켠다
-    if (this.media.floorsOn(this.sfuId).some((f) => f.wantsFloor || f.speaking)) { this.armCold(); return }
+    // 누름 응답 · 줄 서기 중 · 그 서버에 화자가 있으면 곧 말한다 — 반납하면 허가 순간 재획득 360~640ms 로 첫 음절이 잘린다(SDK:RULE-FLR-MIC-POWER) · 여기서 다시 걸지 않는다: 시계는 발언권이 no_permission 으로 돌아올 때 floorIdle · 화자가 모두 없어질 때 floorSpeaker(false) 가 새로 켠다
+    if (this.media.floorsOn(this.sfuId).some((f) => f.wantsFloor || f.speaking)) return
     this.capture = 'cold'
     this.track.stop()
     this.media.book.record('PUB', this.key, 'hot_standby', 'cold', 'SDK.cold', this.coldWhy)

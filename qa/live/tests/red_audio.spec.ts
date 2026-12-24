@@ -4,7 +4,7 @@
 // ★판정 수단 — 엔진 통계의 코덱 칸은 RED 로 보내도 감싸인 코덱(opus)이다(libwebrtc 송신 통계 · 3층 첫 판 live-20261215-081605 실측).
 //   그래서 ①협상된 송신 코덱 차례(앞이 red 면 RED 로 보낸다) ②패킷당 본문 바이트 — RED 는 앞 프레임을 한 번 더 싣는다 — 를
 //   같은 방 · 같은 가짜 마이크의 RED 끈 발행자와 견준다(비 · 대조군이 같은 판 안에 있다).
-import { test } from '@playwright/test'
+import { test, type BrowserContext } from '@playwright/test'
 import { Scope, ensureRoom, expect, type Participant } from '../fixtures/scope.js'
 import { TrackStat } from '../fixtures/delta.js'
 
@@ -39,9 +39,23 @@ async function recvRate(p: Participant): Promise<Map<string, { per: number; n: n
   return out
 }
 
+/** 그 문맥의 페이지들이 보낸 발행 신고(PUBLISH_TRACKS)의 음성 fmtp — 페이지를 열기 전에 건다 */
+function publishedOpus(ctx: BrowserContext): { red: string[]; plain: string[] } {
+  const out = { red: [] as string[], plain: [] as string[] }
+  ctx.on('page', (page) => page.on('websocket', (ws) => ws.on('framesent', (f) => {
+    const s = f.payload.toString()
+    for (const m of s.matchAll(/\{[^{}]*"kind":"audio"[^{}]*\}/g)) {
+      const fmtp = /"fmtp":"([^"]*)"/.exec(m[0])?.[1]
+      if (fmtp !== undefined) (m[0].includes('"red_pt"') ? out.red : out.plain).push(fmtp)
+    }
+  })))
+  return out
+}
+
 for (const pcMode of ['2pc', '1pc'] as const) {
   test(`RED-AUDIO-01 ${pcMode} — RED 발행자는 red 를 앞에 협상해 앞 프레임을 한 번 더 싣고 · RED 를 받는 구독자는 그대로 받아 디코딩한다`, { annotation: { type: 'spec', description: 'PL-SDK-AUDIO-RED①② · 연:RULE-LINK-SDP-PUB-MLINE · 연:RULE-LINK-SDP-SUB-MLINE · 정:IMPL-FWD-AUDIO-RED' } }, async ({ browser }) => {
     const ctx = await browser.newContext()
+    const told = publishedOpus(ctx)
     const ROOM = S.room(pcMode)
     await ensureRoom(ROOM)
     const lis = await S.open(ctx, { userId: S.user(`L${pcMode}`), pcMode })
@@ -58,6 +72,9 @@ for (const pcMode of ['2pc', '1pc'] as const) {
     const [r, q] = await Promise.all([sendRate(red), sendRate(plain)])
     expect(r.codecs[0], 'RED 발행자의 협상된 송신 코덱 맨 앞 — 1pc 는 첫 협상이 inactive 라 실제 송신은 재협상 뒤다').toBe('audio/red')
     expect(q.codecs[0], '끈 발행자는 opus 가 맨 앞').toBe('audio/opus')
+    const fec = (l: string[]): boolean[] => l.map((x) => x.includes('useinbandfec=1'))
+    expect(fec(told.red), `RED 발행의 신고 fmtp 는 useinbandfec 를 뺀 값 — 두 모드 같다(${told.red.join(' | ')})`).toEqual([false])
+    expect(fec(told.plain), `끈 발행의 신고 fmtp 는 그대로(${told.plain.join(' | ')})`).toEqual([true])
     expect(r.n > 50 && q.n > 50, '두 발행자 모두 보낸다(3초)').toBe(true)
     expect(r.per / q.per, `★패킷당 본문 바이트 — RED ${r.per.toFixed(1)} · opus ${q.per.toFixed(1)}(앞 프레임 하나를 더 싣는다)`).toBeGreaterThan(1.6)
 

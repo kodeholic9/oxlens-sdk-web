@@ -580,6 +580,33 @@ test('CP-OP-PUBLISH-TRACKS② — 발행 신고 항목: video 는 codec 을 싣�
   p1.close()
 })
 
+test('연:RULE-LINK-SDP-PUB-MLINE RED 행 — 1pc 재협상에서도 발행 신고의 opus fmtp 는 서버 쪽이 정한 받는 쪽 선호다(브라우저 answer 의 제 값이 아니다) · RED 면 useinbandfec 없음 · usedtx 있음', async () => {
+  const OFFER = PUB_OFFER.replace(/(m=audio 9 UDP\/TLS\/RTP\/SAVPF) 111/, '$1 111 63').replace('a=rtpmap:111 opus/48000/2', 'a=rtpmap:63 red/48000/2\r\na=fmtp:63 111/111\r\na=rtpmap:111 opus/48000/2')
+  const RSC = { ...SC, pc_mode: '1pc' as const, codecs: SC.codecs.map((c) => (c.kind === 'audio' ? { ...c, red: true } : c)) }
+  const proto = FakePC.prototype as unknown as { createAnswer: () => Promise<Desc> }
+  const orig = proto.createAnswer
+  // ★크롬의 answer 는 opus fmtp 에 제 받는 선호(minptime=10;useinbandfec=1)를 싣는다 — 받은 offer 의 값을 되돌려 주지 않는다(1pc 회차 실측 20261224)
+  proto.createAnswer = async function (this: FakePC) { const d = await orig.call(this); return { ...d, sdp: (d.sdp ?? '').split('\r\n').flatMap((l) => (/^a=mid:\d+$/.test(l) ? [l, `a=ssrc:${7000 + Number(l.slice(6))} cname:cli`] : l.startsWith('a=fmtp:111 ') ? ['a=fmtp:111 minptime=10;useinbandfec=1'] : [l])).join('\r\n') } }
+  try {
+    for (const on of [true, false]) {
+      FakePC.made.length = 0
+      const p1 = new PeerLink('1pc', null, 'minptime=10;useinbandfec=1;usedtx=1', log, null, on)
+      const pc1 = FakePC.made[0]!
+      pc1.createOffer = async () => ({ type: 'offer', sdp: OFFER })
+      await p1.first1pc()
+      assert.equal((await p1.complete1pc(RSC)).ok, true)
+      const aud = p1.acquireSlot('audio', false, [], { name: 'opus' }, '')
+      assert.equal((await p1.negotiate()).ok, true)
+      const asked = /a=fmtp:111 ([^\r]*)/.exec(pc1.remoteDescription?.sdp ?? '')?.[1]
+      const want = on ? 'minptime=10;usedtx=1' : 'minptime=10;useinbandfec=1;usedtx=1'
+      assert.equal(asked, want, '전제 — 브라우저에 준 받는 쪽 선호')
+      const t = p1.sendInfo(aud)!.track as { fmtp?: string; red_pt?: number }
+      assert.deepEqual([t.fmtp, t.red_pt], [want, on ? 63 : undefined], `연:RULE-LINK-SDP-PUB-MLINE — 신고값 = 브라우저에 준 선호(red ${on ? '켬' : '끔'})`)
+      p1.close()
+    }
+  } finally { proto.createAnswer = orig }
+})
+
 test('C-sym-RULE-LINK-SDP-1PC-PROC-2 — 1pc 첫 협상: negotiationneeded 로 시작된 협상 0(듣지 않는다 · 큐 밖 브라우저 offer 0) · 뒤 협상의 발행 절 코덱 = 확정본(answer) 것 — offer 에만 있던 코덱 되살아남 0', async () => {
   FakePC.made.length = 0
   const p1 = new PeerLink('1pc', null, 'minptime=10;useinbandfec=1', log)
