@@ -136,6 +136,7 @@ export const Code = {
   BOT_NOT_JOINED: { code: 3020, permanent: false },
   NOT_BOT_ROOM: { code: 3021, permanent: true },
   FILE_DISABLED: { code: 3022, permanent: true },
+  FLOOR_ENGAGED: { code: 3023, permanent: false },
   ROOM_FULL: { code: 4001, permanent: false },
   TRACK_LIMIT: { code: 4002, permanent: false },
   QUOTA_EXCEEDED: { code: 4003, permanent: false },

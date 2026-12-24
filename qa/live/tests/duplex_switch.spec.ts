@@ -1,10 +1,10 @@
 // author: kodeholic (powered by Claude)
 // 연:PUB.op.TRACK_SET duplex — 산 마이크를 전이중 → 반이중 → 전이중으로 바꾼다. 웹 SDK setDuplex 를 실브라우저로 지나는 3층 칸
-// (2층 conf_duplex · peer_agent_duplex 는 봇 · oxpeer 라 이 SDK 를 안 지난다).
+// (2층 conf_duplex · floor_duplex_engaged · peer_agent_duplex 는 봇 · oxpeer 라 이 SDK 를 안 지난다).
 // 판정은 셋을 교차한다 — 받는 쪽 실수신 차분(trackStats) · 보내는 쪽 송신 차분(localTracks) · 서버 사실(받는 쪽 m-line 배정 · 방 스냅숏).
 import { test } from '@playwright/test'
 import { Participant, Scope, ensureRoom, expect } from '../fixtures/scope.js'
-import { flowOf, TrackStat } from '../fixtures/delta.js'
+import { flowOf, msOf, TrackStat } from '../fixtures/delta.js'
 import { ROOT } from '../fixtures/env.js'
 
 const S = new Scope('duplex_switch')
@@ -99,8 +99,16 @@ test('DUPLEX-SWITCH-01 전이중 → 반이중이면 누를 때만 흐르고 · 
   expect((await snap()).active, '서버 — A 의 개인 트랙이 다시 산다').not.toBe(false)
 })
 
-// 서버는 반이중 → 전이중에서 발언권을 통지 없이 거둔다(연:FLR.S.ws.half_away — 화자도 되풀이 Floor Idle 만 받는다 · 연:FLR.C.PERM.rx_IDLE 은 상태를 안 바꾼다). SDK 가 스스로 내리지 않으면 「말하는 중」에 굳는다.
-test('DUPLEX-SWITCH-02 말하는 중에 반이중 트랙을 전이중으로 바꾸면 화자와 서버가 함께 발언권을 내린다 · 다시 누르면 다시 말한다', { annotation: { type: 'spec', description: 'SD-KNOB-SET-DUPLEX② · SD-EFFECT-PUB-APP-DUPLEX②' } }, async ({ browser }) => {
+/** setDuplex 를 부르고 거절이면 앱이 받는 값을 준다(null = 됐다) */
+const refusal = (p: Participant, trackId: string, d: 'full' | 'half'): Promise<unknown> => p.page.evaluate(async ([id, to]) => {
+  try { await (window as unknown as { qa: { setLocalDuplex(i: string, d: string): Promise<unknown> } }).qa.setLocalDuplex(id!, to!); return null } catch (e) {
+    const f = e as { code?: number; name?: string; category?: string; permanent?: boolean }
+    return { code: f.code ?? null, name: f.name ?? null, category: f.category ?? null, permanent: f.permanent ?? null }
+  }
+}, [trackId, d])
+
+// 말하는 중 · 차례를 기다리는 중의 반이중 → 전이중은 서버가 거절한다(연:RULE-PUB-SET-PROC · 202612/20261224c) — SDK 는 그대로 reject 하고 아무것도 바꾸지 않는다.
+test('DUPLEX-SWITCH-02 말하는 중에 반이중 트랙을 전이중으로 바꾸면 FLOOR_ENGAGED 로 거절되고 소리가 계속 들린다 · 놓은 뒤 다시 하면 된다', { annotation: { type: 'spec', description: 'CP-CODE-FLOOR-ENGAGED①②③ · C-sym-R-PUB-SET-SYMPTOMS-5 · SD-KNOB-SET-DUPLEX②' } }, async ({ browser }) => {
   const ctx = await browser.newContext()
   await ensureRoom(ROOM)
   const a = await S.open(ctx, { userId: S.user('U01') })
@@ -111,29 +119,48 @@ test('DUPLEX-SWITCH-02 말하는 중에 반이중 트랙을 전이중으로 바�
   const cam = await a.call<{ id: string }>('enableCamera', { simulcast: false })
   await a.call('setLocalDuplex', cam.id, 'half')
   const micId = (await a.call<{ id: string; kind: string }[]>('localTracks')).find((t) => t.kind === 'audio')!.id
-  const speaker = (): Promise<string | null> => snap().then((s) => s.speaker)
+  const engaged = { code: 3023, name: 'FLOOR_ENGAGED', category: 'state', permanent: false }
+  const heard = async (): Promise<{ packets: number; filledMs: number; energy: number }> => {
+    const t = (await b.call<TrackStat[]>('trackStats')).find(slot)
+    return { packets: t?.packets ?? 0, filledMs: msOf(t?.concealed ?? 0), energy: t?.energy ?? 0 }
+  }
 
-  // ① 말하는 중에 카메라만 전이중으로 — 버튼은 누른 채
+  // ① 말하는 중 — 버튼은 누른 채 카메라 · 마이크를 차례로
   await a.call('press', ROOM)
   await expect.poll(() => phase(a), { message: '허가가 난다' }).toBe('has_permission')
   expect(await received(b, slot), '① 말하는 중 — 슬롯으로 흐른다').toBeGreaterThan(0)
-  await a.call('setLocalDuplex', cam.id, 'full')
-  await expect.poll(speaker, { message: '서버 — 발언권을 거뒀다', timeout: 3_000 }).toBeNull()
-  await expect.poll(() => phase(a), { message: '① 화자도 내려간다(버튼이 「말하는 중」에 굳지 않는다)', timeout: 3_000 }).toBe('no_permission')
-  expect(await sent(a, micId), '① 마이크가 멈춘다').toBe(0)
-  expect(await sent(a, cam.id), '① 전이중이 된 카메라는 계속 나간다').toBeGreaterThan(0)
+  const before = await heard()
+  const t0 = Date.now()
+  for (const [what, id] of [['카메라', cam.id], ['마이크', micId]] as const) {
+    expect(await refusal(a, id, 'full'), `① ${what} — 앱이 받는 거절`).toEqual(engaged)
+    expect(await sent(a, micId, 1_000), `① ${what} — 마이크는 계속 나간다`).toBeGreaterThan(30)
+  }
+  const after = await heard()
+  const secs = (Date.now() - t0) / 1000
+  const got = after.packets - before.packets
+  console.log(`[duplex_switch] 거절 두 번을 지나는 ${secs.toFixed(1)}s 동안 받은 소리 ${got}(20ms 마다 하나면 ${Math.round(secs * 50)}) · 비어서 메운 소리 ${Math.round(after.filledMs - before.filledMs)}ms · 소리 에너지 ${(after.energy - before.energy).toExponential(1)}`)
+  expect(got, '① 받는 쪽 — 거절을 지나는 동안 소리가 안 끊긴다(20ms 마다 하나의 8할)').toBeGreaterThan(secs * 50 * 0.8)
+  expect(after.filledMs - before.filledMs, '① 받는 쪽 — 비어서 메운 소리가 한 마디(200ms)도 안 된다').toBeLessThan(200)
+  expect(after.energy - before.energy, '① 받는 쪽 — 실제 소리가 난다').toBeGreaterThan(0)
+  const held = await snap()
+  expect([held.speaker, held.slotAudio, await phase(a)], '① 서버 · 화자 — 발언권 그대로').toEqual([a.userId, a.userId, 'has_permission'])
+  expect((await a.call<{ id: string; duplex: string }[]>('localTracks')).map((t) => t.duplex), '① 두 트랙 다 반이중 그대로').toEqual(['half', 'half'])
 
-  // ② 누른 채였던 버튼을 떼고 다시 누른다 — 남은 반이중 마이크로 말한다
+  // ② 놓는다 — 같은 요청이 된다
   await a.call('release', ROOM)
-  expect(await phase(a), '② 늦은 뗌은 아무것도 바꾸지 않는다').toBe('no_permission')
-  await a.call('press', ROOM)
-  await expect.poll(() => phase(a), { message: '② 다시 누르면 허가가 난다' }).toBe('has_permission')
-  expect(await speaker(), '② 서버 — 화자').toBe(a.userId)
-  expect(await received(b, slot), '② 슬롯으로 다시 흐른다').toBeGreaterThan(0)
+  await expect.poll(() => phase(a), { message: '② 발언권이 끝난다' }).toBe('no_permission')
+  await expect.poll(() => snap().then((s) => s.speaker), { message: '② 서버 — 발언권이 비었다' }).toBeNull()
+  expect(await refusal(a, cam.id, 'full'), '② 놓은 뒤 카메라 — 된다').toBeNull()
+  expect(await sent(a, cam.id), '② 전이중이 된 카메라가 나간다').toBeGreaterThan(0)
 
-  // ③ 말하는 중에 마이크 자체를 전이중으로 — 발언권은 끝나고 소리는 개인 트랙으로 이어진다
-  await a.call('setLocalDuplex', micId, 'full')
-  await expect.poll(speaker, { message: '③ 서버 — 발언권을 거뒀다', timeout: 3_000 }).toBeNull()
+  // ③ 남은 반이중 마이크로 다시 말할 수 있고 · 놓은 뒤 마이크도 바꾸면 개인 트랙으로 들린다
+  await a.call('press', ROOM)
+  await expect.poll(() => phase(a), { message: '③ 다시 누르면 허가가 난다' }).toBe('has_permission')
+  expect(await received(b, slot), '③ 슬롯으로 다시 흐른다').toBeGreaterThan(0)
+  await a.call('release', ROOM)
+  await expect.poll(() => phase(a), { message: '③ 발언권이 끝난다' }).toBe('no_permission')
+  await expect.poll(() => snap().then((s) => s.speaker), { message: '③ 서버 — 발언권이 비었다' }).toBeNull()
+  expect(await refusal(a, micId, 'full'), '③ 놓은 뒤 마이크 — 된다').toBeNull()
   await expect.poll(() => phase(a), { message: '③ 반이중 마이크가 안 남았다', timeout: 3_000 }).toBe('off')
   await expect.poll(() => received(b, own), { message: '③ 전이중 마이크로 흐른다', timeout: 15_000 }).toBeGreaterThan(0)
 })
