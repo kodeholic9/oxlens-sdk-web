@@ -229,7 +229,7 @@ test('C-proc-ROOM.C.NONE.join①③④ — 세션 active 전 join() 은 기다�
   const dcs: FakePC[] = []
   proto.createDataChannel = function (this: FakePC, ...a: unknown[]) { dcs.push(this); return orig.apply(this, a) }
   try {
-    const c = createClient({ base: 'https://hub.example', token: 'tok', pcMode: 'auto', massJitterMs: 0 })
+    const c = createClient({ base: 'https://hub.example', tokenProvider: async () => 'tok', pcMode: 'auto', massJitterMs: 0 })
     const conn = c.connect()
     await tick()
     const ws = FakeWS.made[0]!
@@ -381,7 +381,7 @@ test('SD-API-MEDIA-PERMISSIONS — 권한 state 는 표준 셋(granted · denied
   const n = globalThis.navigator as unknown as { permissions: unknown }
   const saved = n.permissions
   try {
-    const c = createClient({ base: 'https://hub.example', token: 'tok' })
+    const c = createClient({ base: 'https://hub.example', tokenProvider: async () => 'tok' })
     const want: Record<string, string> = { microphone: 'denied', camera: 'prompt' }
     n.permissions = { query: async (d: { name: string }) => ({ state: want[d.name] }) }
     assert.deepEqual(await c.media.permissions(), { microphone: 'denied', camera: 'prompt' }, 'SD-API-MEDIA-PERMISSIONS — denied · prompt 그대로')

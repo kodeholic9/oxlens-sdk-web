@@ -319,7 +319,7 @@ test('SD-ENTRY-LINK-LINK-EVENT①②③ — LINK_EVENT{suspect} 가 ENTRY.linkEv
   } finally { spy.restore() }
 })
 
-test('SD-ENTRY-LINK-ONLINE①② — 브라우저 online 이 연결마다 ENTRY.online 하나 · ①쉬는 연결 → WS 점검(HEARTBEAT) 뒤 restarting ②복구 중 → 흡수(새 복구 0)', async () => {
+test('SD-ENTRY-LINK-ONLINE①② — 브라우저 online 이 연결마다 ENTRY.online 하나 · ①쉬는 연결 → WS 점검(HEARTBEAT) 뒤 restarting ②복구 중 → 흡수(새 복구 0) · WS 점검은 세션과 연결이 하나를 같이 쓴다', async () => {
   const g = globalThis as unknown as { window?: unknown }
   const prev = g.window
   const win = new EventTarget()
@@ -334,6 +334,7 @@ test('SD-ENTRY-LINK-ONLINE①② — 브라우저 online 이 연결마다 ENTRY.
     assert.equal(spy.n('online'), 1, 'SD-ENTRY-LINK-ONLINE — 사건 하나에 ENTRY.online 하나')
     await until(() => heartbeats(x) > hb0)
     await until(() => x.link.state === 'restarting')
+    assert.equal(heartbeats(x), hb0 + 1, 'SD-ENTRY-LINK-ONLINE① — WS 점검 하나')
     assert.equal(x.link.state, 'restarting', 'SD-ENTRY-LINK-ONLINE① — 쉬던 연결은 WS 부터 확인하고 재시작으로 간다')
     await x.r.c.close()
 
@@ -345,7 +346,8 @@ test('SD-ENTRY-LINK-ONLINE①② — 브라우저 online 이 연결마다 ENTRY.
     await tick()
     assert.equal(spy.n('online'), 1)
     assert.equal(y.link.state, 'wobbly', 'SD-ENTRY-LINK-ONLINE② — 복구(기다림) 중이면 흡수')
-    assert.equal(heartbeats(y), hb1, 'SD-ENTRY-LINK-ONLINE② — 흡수 — 새 복구 0')
+    await tick(20)
+    assert.deepEqual([heartbeats(y), restarts(y), y.link.state], [hb1 + 1, 0, 'wobbly'], 'SD-ENTRY-LINK-ONLINE② — 흡수 — 새 복구 0(HEARTBEAT 하나는 세션의 WS 점검)')
     await y.r.c.close()
   } finally { spy.restore(); g.window = prev }
 })
@@ -1490,7 +1492,7 @@ async function failGaps(x: X, n: number): Promise<number[]> {
 }
 
 test('PL-SDK-ICE-RESTART-BACKOFF-MS — 기본은 세션 사다리 칸값(10 칸) · 칸을 다 쓰면 끝 칸 되풀이 · 연속 실패에도 재구축 승격 0', async () => {
-  assert.deepEqual(settle({ base: 'b', token: 't' }).iceRestartBackoffMs, SES.LADDER.waits, 'PL-SDK-ICE-RESTART-BACKOFF-MS — 기본 = 연:RULE-SES-BACKOFF-LADDER 칸값')
+  assert.deepEqual(settle({ base: 'b', tokenProvider: async () => 't' }).iceRestartBackoffMs, SES.LADDER.waits, 'PL-SDK-ICE-RESTART-BACKOFF-MS — 기본 = 연:RULE-SES-BACKOFF-LADDER 칸값')
   assert.equal(SES.LADDER.waits.length, 10, 'PL-SDK-ICE-RESTART-BACKOFF-MS — 사다리 10 칸 · 11번째부터 끝 칸')
   const x = await upLink({ iceRestartBackoffMs: [0, 60, 120] })
   await toRestart(x)
@@ -1606,3 +1608,159 @@ test('PL-SDK-PLAYOUT-DELAY-MS — 기본은 설정하지 않음(null) · 수신 
     await x.r.c.close()
   } finally { FakePC.prototype.setRemoteDescription = orig }
 })
+
+// ══ 되살리기 횟수와 포기(연:DEV-LINK-GIVE-UP) ═══════════════════════════════════════════════════
+
+/** ICE_RESTART 가 번번이 실패해 횟수를 다 쓴다 — 서버 · 방은 멀쩡하고 미디어만 안 된다. 보낸 ICE_RESTART 수를 돌려준다 */
+async function exhaustLink(x: X): Promise<number> {
+  const n0 = restarts(x)
+  x.pc.ice('failed')
+  for (let i = 0; i < 60 && x.link.state !== 'lost'; i++) {
+    const n = restarts(x)
+    if (n > n0 + i) await answerRestart(x, { code: 5001, name: 'INTERNAL', permanent: false }, false)
+    else { i--; await tick(5) }
+  }
+  assert.equal(x.link.state, 'lost', 'stand check — 포기했다')
+  return restarts(x) - n0
+}
+
+const snap = (id: string, epoch = 'e1', seq = 1): Record<string, unknown> => ({ [id]: { participants: [mem('u1')], me: mem('u1'), tracks: [], version: { epoch, seq } } })
+
+/** 끊고 다시 붙는다 — body 가 null 이면 서버가 세션을 새로 지었다 */
+async function rebind(x: X, body: unknown): Promise<FakeWS> {
+  const old = x.r.ws
+  old.close()
+  await until(() => FakeWS.made.at(-1) !== old && FakeWS.made.at(-1)!.readyState === 0)
+  const ws = FakeWS.made.at(-1)!
+  ws.open(); await tick()
+  ws.reply(Op.BIND, body === null ? { ...BIND_OK, session_id: 's-2' } : BIND_OK); await tick(); await tick()
+  if (body !== null) { ws.reply(Op.RESUME, body); await tick(); await tick() }
+  x.r.ws = ws
+  return ws
+}
+
+test('C-cond-COND-LINK-RECOVER-AS-SESSION-1 — 미디어 연결의 되살리기 횟수와 간격 표가 세션 재접속과 같다', () => {
+  assert.equal(LINK.COUNTS.CRecover, SES.COUNTS.CBackoff, 'C-cond-COND-LINK-RECOVER-AS-SESSION-1① — 횟수')
+  const cfg = settle({ base: 'https://hub.example', tokenProvider: async () => 'tok' })
+  assert.deepEqual([...cfg.iceRestartBackoffMs], [...SES.LADDER.waits], 'C-cond-COND-LINK-RECOVER-AS-SESSION-1② — 간격 표')
+})
+
+test('SD-EFFECT-LINK-APP-LINK-FAILED①②③ — 되살리기를 열 번 하고도 안 되면 link{lost} 하나 · health offline · 방과 WS 는 그대로 · 그 뒤 망 신호 · 통지 · 이어받기에 재시작 · 재입장 0', async () => {
+  const g = globalThis as unknown as { window?: unknown }
+  const prev = g.window
+  const win = new EventTarget()
+  g.window = win
+  try {
+    const x = await upLink()
+    x.links.length = 0
+    assert.equal(await exhaustLink(x), LINK.COUNTS.CRecover, '재시작을 정한 횟수만큼만 한다')
+    const lost = x.links.filter((l) => l.state === 'lost')
+    assert.deepEqual([lost.length, lost[0]?.server, x.r.c.health], [1, 'sfu-a', 'offline'], 'SD-EFFECT-LINK-APP-LINK-FAILED①')
+    assert.deepEqual([x.room.state, x.room.link, x.r.c.session.state, x.r.ws.requests(Op.ROOM_LEAVE).length, x.pc.closed], ['joined', 'lost', 'active', 0, true], 'SD-EFFECT-LINK-APP-LINK-FAILED② — 방 · WS 그대로 · 미디어 연결만 닫힘')
+    const seen = (): number[] => [restarts(x), x.r.ws.requests(Op.ROOM_JOIN).length, FakePC.made.length]
+    const before = seen()
+    win.dispatchEvent(new Event('online')); await tick(30)
+    await note(x.r, Op.LINK_EVENT, { type: 'suspect', sfu_id: 'sfu-a', ufrag: 'pubUf' })
+    await note(x.r, Op.LINK_EVENT, { type: 'dead', sfu_id: 'sfu-a', ufrag: 'pubUf' }); await tick(30)
+    assert.deepEqual([seen(), x.link.state], [before, 'lost'], 'SD-EFFECT-LINK-APP-LINK-FAILED③ — 망 신호 · 통지')
+    const ws = await rebind(x, { snapshot: snap('r1'), publications: [], mline_tables: [] })
+    await tick(30)
+    assert.deepEqual([ws.requests(Op.ICE_RESTART).length, ws.requests(Op.ROOM_JOIN).length, FakePC.made.length, x.link.state, x.room.state], [0, 0, before[2], 'lost', 'joined'], 'SD-EFFECT-LINK-APP-LINK-FAILED③ — 이어받기')
+    await note(x.r, Op.PARTICIPANT_EVENT, { type: 'joined', room_id: 'r1', user_id: 'u7', select: false, participant_type: 0, version: { epoch: 'e1', seq: 2 } })
+    assert.ok(x.room.participants.some((q) => q.userId === 'u7'), 'SD-EFFECT-LINK-APP-LINK-FAILED② — 명단은 계속 온다')
+    await x.r.c.close()
+  } finally { g.window = prev }
+})
+
+test('SD-ENTRY-LINK-STABLE①② — 선 뒤 recoveryStableMs 동안 안 끊기면 ENTRY.stable 하나 · 횟수 0 · 그 전에 끊기면 0 · 횟수가 이어진다', async () => {
+  const spy = spyOn()
+  const heal = async (x: X): Promise<void> => {
+    await toRestart(x); await answerRestart(x)
+    x.pc.ice('checking'); await tick(); x.pc.ice('connected'); await tick(); await tick()
+    assert.equal(x.link.state, 'up', 'stand check')
+  }
+  try {
+    const x = await upLink({ recoveryStableMs: 60 })
+    spy.reset()
+    await heal(x)
+    assert.equal(x.link.st.tries, 1)
+    x.pc.ice('failed'); await tick(80)
+    assert.equal(spy.n('stable'), 0, 'SD-ENTRY-LINK-STABLE② — 유예 전에 끊겼다')
+    await until(() => x.link.st.tries === 2)
+    await answerRestart(x)
+    x.pc.ice('checking'); await tick(); x.pc.ice('connected'); await tick(); await tick()
+    assert.deepEqual([x.link.state, x.link.st.tries], ['up', 2], 'SD-ENTRY-LINK-STABLE② — 횟수가 이어진다')
+    await until(() => spy.n('stable') === 1)
+    assert.equal(x.link.st.tries, 0, 'SD-ENTRY-LINK-STABLE①')
+    await tick(80)
+    assert.equal(spy.n('stable'), 1)
+    await x.r.c.close()
+  } finally { spy.restore() }
+})
+
+test('SD-ENTRY-LINK-REVIVE①② — 포기한 서버의 방에 앱이 다시 들어오면 ENTRY.revive 하나 · 그 서버를 다시 세운다(남은 방도 함께) · 포기하지 않은 서버면 재구축 0', async () => {
+  const spy = spyOn()
+  try {
+    assert.deepEqual(LINK.REACTS.revive, ['ROOM:link.revive'], '위가 정한 부르는 곳 하나')
+    const x = await upLink()
+    const second = async (): Promise<Room> => {
+      const p = x.r.c.join('r2'); await tick()
+      x.r.ws.answer(joinFrame(x.r.ws, 'r2'), joinBody(x.r, 'r2')); await tick()
+      return p
+    }
+    const pcs = FakePC.made.length
+    let h2 = await second()
+    assert.deepEqual([x.link.state, FakePC.made.length], ['up', pcs], 'SD-ENTRY-LINK-REVIVE② — 멀쩡한 서버면 재구축 0')
+    await exhaustLink(x)
+    const left = h2.leave(); await tick()
+    x.r.ws.answer(leaveFrame(x.r.ws, 'r2'), {}); await left
+    assert.deepEqual([x.link.state, x.room.state], ['lost', 'joined'], '방 하나가 나가도 남은 방은 그대로 · lost 그대로')
+    spy.reset()
+    const made = FakePC.made.length
+    const joins = (id: string): number => x.r.ws.requests(Op.ROOM_JOIN).filter((f) => (f.body as { room_id: string }).room_id === id).length
+    const before = [joins('r1'), joins('r2')]
+    const p = x.r.c.join('r2'); await tick()
+    x.r.ws.answer(joinFrame(x.r.ws, 'r2'), joinBody(x.r, 'r2')); await tick(); await tick()
+    assert.equal(spy.n('revive'), 1, 'SD-ENTRY-LINK-REVIVE① — 입구 하나')
+    for (let i = 0; i < 4; i++) {
+      for (const id of ['r1', 'r2']) { const f = joinFrame(x.r.ws, id); if (joins(id) > before[id === 'r1' ? 0 : 1]!) x.r.ws.answer(f, joinBody(x.r, id, { subs: ['r1', 'r2'] })) }
+      await tick(5)
+      await stand(FakePC.made.slice(made))
+    }
+    h2 = await p
+    await until(() => x.r.core.links.get('sfu-a')?.state === 'up')
+    assert.equal(joins('r1') - before[0]!, 1, 'SD-ENTRY-LINK-REVIVE① — 남은 방도 그 서버 재구축에 한 번 다시 들어간다')
+    assert.deepEqual([x.room.state, h2.state, FakePC.made.length > made], ['joined', 'joined', true])
+    await x.r.c.close()
+  } finally { spy.restore() }
+})
+
+for (const how of ['server restart', 'new session'] as const) {
+  test(`SD-ENTRY-LINK-REVIVE③ — 포기한 뒤 ${how}: SDK 가 방에는 스스로 다시 들어가지만 미디어는 lost 그대로 · 앱이 나갔다 들어오면 선다`, async () => {
+    const spy = spyOn()
+    try {
+      const x = await upLink()
+      await exhaustLink(x)
+      spy.reset()
+      const made = FakePC.made.length
+      let ws = x.r.ws
+      let n0 = 0
+      if (how === 'server restart') { n0 = ws.requests(Op.ROOM_JOIN).length; await note(x.r, Op.TRACK_EVENT, trackEvent('add', [tr('t5')], 2, 'e2')) }
+      else ws = await rebind(x, null)
+      await until(() => ws.requests(Op.ROOM_JOIN).length === n0 + 1)
+      ws.answer(joinFrame(ws, 'r1'), joinBody(x.r, 'r1', { epoch: 'e2' })); await tick(20)
+      const link = x.r.core.links.get('sfu-a')!
+      assert.deepEqual([ws.requests(Op.ROOM_JOIN).length - n0, x.room.state, x.room.rebuilding, link.state, FakePC.made.length - made, spy.n('revive')], [1, 'joined', false, 'lost', 0, 0], 'SD-ENTRY-LINK-REVIVE③')
+      await note(x.r, Op.PARTICIPANT_EVENT, { type: 'joined', room_id: 'r1', user_id: 'u7', select: false, participant_type: 0, version: { epoch: 'e2', seq: 2 } })
+      assert.ok(x.room.participants.some((q) => q.userId === 'u7'), '명단은 온다')
+      const bye = x.room.leave(); await tick()
+      ws.answer(leaveFrame(ws, 'r1'), {}); await bye
+      const p = x.r.c.join('r1'); await tick()
+      ws.answer(joinFrame(ws, 'r1'), joinBody(x.r, 'r1', { epoch: 'e2', seq: 3 })); await tick()
+      await stand(FakePC.made.slice(made))
+      const h = await p
+      await until(() => h.link === 'up')
+      await x.r.c.close()
+    } finally { spy.restore() }
+  })
+}

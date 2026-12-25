@@ -4,7 +4,7 @@
 import { test, afterEach, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { FakeWS, tick } from './_ws.js'
-import { SA, up, linkOf, enter, drain, joinBody, joinFrame, leaveFrame, FAIL, httpMock, type Rig } from './_rig.js'
+import { BIND_OK, SA, up, linkOf, enter, drain, joinBody, joinFrame, leaveFrame, FAIL, httpMock, type Rig } from './_rig.js'
 import { Op, Code } from '../src/internal/wire/ws.js'
 import { createClient, OxLensError, type OxLensClient } from '../src/index.js'
 import { LocalCore } from '../src/domain/pub/local.js'
@@ -55,7 +55,7 @@ afterEach(async () => {
   for (const c of clients.splice(0)) await c.close().catch(() => undefined)
   for (const r of rigs.splice(0)) await r.c.close().catch(() => undefined)
 })
-function client(o: Record<string, unknown> = {}): OxLensClient { const c = createClient({ base: 'https://hub.example', token: 'tok', ...o }); clients.push(c); return c }
+function client(o: Record<string, unknown> = {}): OxLensClient { const c = createClient({ base: 'https://hub.example', tokenProvider: async () => 'tok', ...o }); clients.push(c); return c }
 async function rig(o: Record<string, unknown> = {}): Promise<Rig> { const r = await up(o); rigs.push(r); return r }
 
 /** 획득 하나를 깨고 받은 OxLensError */
@@ -98,25 +98,31 @@ test('SD-CATEGORY-BUG — 1xxx 는 재시도 0(permanent 가 거짓으로 와도
   assert.equal(r.ws.requests(Op.ROOM_JOIN).length, 1, 'SD-CATEGORY-BUG — 재시도 0 · C-sym-R-ERR-SYMPTOMS-1 · C-proc-RULE-ERR-CLIENT-FAIL-DEFAULT①')
 })
 
-test('SD-CATEGORY-AUTH — 2xxx 는 auth · 재접속 중의 2003 은 tokenRequired 가 먼저 받는다(앱 reject 0 · 새 토큰으로 이어간다)', async () => {
-  const r = await rig()
+test('SD-CATEGORY-AUTH — 2xxx 는 auth · 재접속 중의 2003 은 앱에 오지 않는다(토큰 함수가 받아 이어간다) · 끝내 못 구하면 TOKEN_REFUSED', async () => {
+  let give: string | null = 'tok'
+  const r = await rig({ tokenProvider: async () => give })
   await enter(r, 'r1')
   const http = httpMock(() => ({ status: 400, body: FAIL(2006, 'NOT_AUTHORIZED') }))
   const e = await r.c.listRooms().then(() => null, (x: unknown) => x).finally(() => http.restore())
   assert.ok(e instanceof OxLensError && e.category === 'auth', '2xxx → auth')
-  const tokens: unknown[] = []
-  const closed: unknown[] = []
-  r.c.on('tokenRequired', (t) => tokens.push(t))
+  const closed: { name: string }[] = []
   r.c.on('closed', (x) => closed.push(x))
+  give = 'tok-2'
   r.ws.close(); await tick(5)
   const ws2 = FakeWS.made.at(-1)!
   ws2.open(); await tick()
   ws2.reply(Op.BIND, FAIL(2003, 'TOKEN_EXPIRED'), false); await tick(5)
-  assert.deepEqual([tokens, closed], [[{ cause: 'expired' }], []], 'SD-CATEGORY-AUTH — 재접속 갈래의 2003 → tokenRequired(closed 0) · CP-CODE-TOKEN-EXPIRED②')
-  r.c.setToken('tok-2'); await tick(5)
   const ws3 = FakeWS.made.at(-1)!
   ws3.open(); await tick()
-  assert.equal((ws3.last(Op.BIND).body as { token: string }).token, 'tok-2', 'SD-CATEGORY-AUTH — 새 토큰으로 재접속을 잇는다')
+  assert.deepEqual([(ws3.last(Op.BIND).body as { token: string }).token, closed.length], ['tok-2', 0], 'SD-CATEGORY-AUTH · CP-CODE-TOKEN-EXPIRED② — 새 토큰으로 재접속을 잇는다 · 앱 이벤트 0')
+  ws3.reply(Op.BIND, { ...BIND_OK, session_id: 's-2' }); await tick(5)
+  ws3.close()
+  for (let i = 0; i < 100 && FakeWS.made.at(-1) === ws3; i++) await tick(10)
+  give = null
+  const ws4 = FakeWS.made.at(-1)!
+  ws4.open(); await tick()
+  ws4.reply(Op.BIND, FAIL(2003, 'TOKEN_EXPIRED'), false); await tick(5)
+  assert.deepEqual(closed.map((x) => x.name), ['TOKEN_REFUSED'], 'SD-CATEGORY-AUTH — 함수가 더는 줄 수 없다고 하면 TOKEN_REFUSED')
 })
 
 test('SD-CATEGORY-STATE — 3xxx 는 state(code 그대로) · wire 를 안 탄 상태 오류는 code 0 + STATE_* name', async () => {

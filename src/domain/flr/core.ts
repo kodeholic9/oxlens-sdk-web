@@ -16,7 +16,7 @@ import { TalkTail, tailPlan, type TailDrop } from './tail.js'
 
 export type Phase = 'off' | 'no_permission' | 'pending_request' | 'has_permission' | 'pending_release' | 'queued'
 export type LastEnd = 'released' | 'revoked' | 'denied' | 't132_expired' | 'no_response' | 'moved' | 'left' | 'rebuilt' | 'arm_failed'
-export type ArmingStage = 'register' | 'select' | 'transport' | 'recovering'
+export type ArmingStage = 'register' | 'select' | 'transport'
 export type PressSource = 'user' | 'accessory' | 'app'
 
 export interface PttState {
@@ -61,7 +61,7 @@ type Args<K extends Entry> = (typeof PB.ENTRY)[K] extends (s: FLR.Cl, ...a: infe
 export interface FlrSettings { readonly wakeDetectMs: number; readonly pttTailMs: number }
 
 const PHASE: Record<FLR.CState, Phase> = { NOPERM: 'no_permission', PREQ: 'pending_request', PERM: 'has_permission', PREL: 'pending_release', QUEUED: 'queued' }
-/** arming 의 DC 열림 · 연결 복구 기다림을 다시 보는 간격 — 시한은 없다(연결 복구가 판정한다) */
+/** arming 의 DC 열림 기다림을 다시 보는 간격 — 시한은 없다(연결 복구가 판정한다) */
 const ARM_POLL_MS = 50
 
 /**
@@ -83,6 +83,8 @@ export class FloorCore {
   private arming = false
   private armingStage: ArmingStage | undefined
   private cancel = false
+  /** 지금 arming 의 번호 — 복구 중이 되어 거절하면 올린다(떠 있던 단계가 돌아와도 이어 가지 않는다) */
+  private armSeq = 0
   private source: PressSource | undefined
   private lastEnd: LastEnd | undefined
   private lastDeny: { cause: number; text?: string } | undefined
@@ -121,7 +123,7 @@ export class FloorCore {
 
   get canRequest(): boolean {
     const p = this.phase
-    return this.room.st.rs === 'JOINED' && this.trusted && this.room.permission.floorRequest && (p === 'off' || p === 'no_permission') && !this.t9.armed && !this.room.rebuilding && !this.arming
+    return this.room.st.rs === 'JOINED' && this.trusted && this.room.permission.floorRequest && (p === 'off' || p === 'no_permission') && !this.t9.armed && this.blocked() === null && !this.arming
   }
 
   /** 발언권을 원하거나 쥔 중(no_permission 밖) — 마이크를 반납하지 않는다(SDK:RULE-FLR-MIC-POWER) */
@@ -175,42 +177,56 @@ export class FloorCore {
     // arming 중 다시 누름 — 앞의 release 가 건 취소를 되살린다(버튼은 눌려 있다 · 연:RULE-FLR-PROC-PRESS)
     if (this.arming) { this.cancel = false; return }
     if (this.st.cs !== 'NOPERM') { this.enter('press', 'press', [this.priority]); return }
+    const no = this.blocked()
+    if (no) { this.refuse(no); return }
     this.arming = true
     this.cancel = false
     this.lastError = undefined
     this.surface()
-    void this.arm()
+    void this.arm(++this.armSeq)
   }
 
-  /** arming — 발언 방 → 반이중 발행(없을 때만) → DC 열림 · 연결 복구 대기 → 입구 press(시한 없음 · 단계 차례는 위가 정한다)
+  /** 복구 중이라 지금 할 수 없는 누름인가 — 발언 방이 이 방이고 마이크가 이미 발행돼 있으면 WS 없이도 된다(발언권은 DC 로 간다) */
+  private blocked(): Fault | null {
+    return this.room.floorBlocked(this.aff.speakingRoom !== this.room.id || !this.media.halfMicReady(this.room.sfuId))
+  }
+
+  /** 누름을 그 자리에서 거절한다 — 기억했다가 복구 뒤에 넣지 않는다(SDK:RULE-API-ASYNC 복구 중 입력) */
+  private refuse(f: Fault): void {
+    this.armSeq++
+    this.arming = false
+    this.armingStage = undefined
+    this.cancel = false
+    this.lastEnd = 'arm_failed'
+    this.lastError = f
+    this.surface()
+  }
+
+  /** arming — 발언 방 → 반이중 발행(없을 때만) → DC 열림(처음 세우는 중) → 입구 press(시한 없음 · 단계 차례는 위가 정한다)
    *  ★먼저 고른다 — 서버를 건너면 내 반이중이 따라오므로 그래도 없을 때만 올린다(반이중은 사용자당 하나 · 연:RULE-FLR-PROC-PRESS 0 · 1) */
-  private async arm(): Promise<void> {
+  private async arm(run: number): Promise<void> {
     try {
       this.stage('select')
       if (this.aff.speakingRoom !== this.room.id) await this.aff.setSpeakingRoom(this.room.id)
-      if (this.stopIfCancelled()) return
+      if (this.stopIfCancelled(run)) return
       this.stage('register')
       await this.media.ensureHalfMic(this.room.id)
-      if (this.stopIfCancelled()) return
+      if (this.stopIfCancelled(run)) return
       for (;;) {
         if (this.disposed || this.room.closed) throw closedFault('CLOSED')
         const path = this.room.floorPath()
         if (path === 'open') break
         this.stage(path)
         await sleep(ARM_POLL_MS)
-        if (this.stopIfCancelled()) return
+        if (this.stopIfCancelled(run)) return
       }
       await this.media.warmHalf(this.room.sfuId)
-      if (this.stopIfCancelled()) return
+      if (this.stopIfCancelled(run)) return
       this.arming = false
       this.armingStage = undefined
       this.enter('press', 'press', [this.priority])
     } catch (e) {
-      this.arming = false
-      this.armingStage = undefined
-      this.lastEnd = 'arm_failed'
-      this.lastError = e instanceof Fault ? e : new Fault({ code: 0, name: 'ARM_FAILED', category: 'bug', cause: e })
-      this.surface()
+      if (run === this.armSeq) this.refuse(e instanceof Fault ? e : new Fault({ code: 0, name: 'ARM_FAILED', category: 'bug', cause: e }))
     }
   }
 
@@ -221,8 +237,10 @@ export class FloorCore {
   }
 
   /** arming 중 release — 진행 중인 단계는 끝내고(절반 상태 금지) 누름을 넣지 않는다 */
-  private stopIfCancelled(): boolean {
+  private stopIfCancelled(run: number): boolean {
+    if (run !== this.armSeq) return true
     if (!this.cancel) return false
+    this.armSeq++
     this.arming = false
     this.armingStage = undefined
     this.cancel = false
@@ -282,8 +300,13 @@ export class FloorCore {
   /** 들고 있던 발언권 · 대기를 잃으면 끝난 이유(lastEnd) — 들고 있지 않았으면 그대로 */
   private holding(e: LastEnd): LastEnd | undefined { return this.st.cs !== 'NOPERM' ? e : undefined }
 
-  /** 그 서버 연결 상태가 바뀌었다 — canRequest · trusted 표시를 다시 잰다 */
-  linkChanged(): void { this.surface() }
+  /** 그 서버 연결 · 세션 · 재구축이 바뀌었다 — canRequest · trusted 표시를 다시 잰다 · arming 중에 할 수 없게 됐으면 거기서 끝낸다 */
+  linkChanged(): void {
+    const no = this.arming ? this.blocked() : null
+    if (!no) { this.surface(); return }
+    // 그 사이 손을 뗐으면 거절이 아니라 취소다
+    if (!this.stopIfCancelled(this.armSeq)) this.refuse(no)
+  }
 
   /** 받는 트랙 목록이 바뀌었다 — 화자의 슬롯 트랙이 늦게 오면 speaker 를 다시 낸다 */
   speakerTracks(): void {

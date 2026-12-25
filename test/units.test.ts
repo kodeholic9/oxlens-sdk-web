@@ -28,7 +28,7 @@ test('SDK:RULE-PLAT-PC-MODE — auto 는 1pc 를 받는 브라우저에서도 2p
 })
 
 test('정책:sdk — 안 준 칸(undefined · null)은 기본값 · 묶음은 묶음마다 병합 · 주입이 이긴다', () => {
-  const s = settle({ base: 'https://x', token: 't', wobblyGraceMs: null, publishDefaults: { screenShare: { maxFramerate: 5 } }, dcReopen: { tries: 9 } })
+  const s = settle({ base: 'https://x', tokenProvider: async () => 't', wobblyGraceMs: null, publishDefaults: { screenShare: { maxFramerate: 5 } }, dcReopen: { tries: 9 } })
   assert.equal(s.wobblyGraceMs, DEFAULTS.wobblyGraceMs)
   assert.equal(s.screenShare.maxFramerate, 5)
   assert.equal(s.screenShare.contentHint, 'detail')

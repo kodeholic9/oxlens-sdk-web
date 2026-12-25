@@ -553,7 +553,7 @@ test('SD-API-LOCAL-TRACK-ON-SILENCE — 전이중 audio 는 첫 송신 뒤 · �
 })
 
 test('SD-API-MEDIA-ACQUIRE — 접속 전 acquire 는 LocalTrack[](acquired · server null · owner app) · 하나가 실패하면 획득한 것은 전부 stop 하고 device(details.kind)로 reject', async () => {
-  const c = createClient({ base: 'https://hub.example', token: 'tok' })
+  const c = createClient({ base: 'https://hub.example', tokenProvider: async () => 'tok' })
   const ts = await c.media.acquire({ microphone: true, camera: true })
   assert.deepEqual(ts.map((t) => [t.kind, t.state, t.server, t.owner]), [['audio', 'acquired', null, 'app'], ['video', 'acquired', null, 'app']], 'SD-API-MEDIA-ACQUIRE — 접속 전 · 상태 acquired · server null · owner app(SDK §8 — 항목서의 idle 은 acquired 로 읽는다)')
   nav.failKind = 'video'

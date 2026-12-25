@@ -131,7 +131,7 @@ const qa = {
     // 연:RULE-LINK-SDP-1PC-MODE — `pc_mode` 는 붙기 전에 정해진다. 시험이 모드를 지정하는 자리가 여기다.
     // ★`iceTcp` 는 QA 스위치(__qaSetTcpCandidate) — 서버가 알린 tcp_port 를 후보로 낼지.
     // ★`pttTailMs` · `sdkFrameTap` 는 SDK 옵션 그대로(말끝 길이 · SDK 프레임 통과 변환 켬/끔 — 결함 주입 · 부하 A/B) · `frameTap` 은 이 하네스의 시험 계측(위)
-    const client = createClient({ base, token, ...(pcMode ? { pcMode } : {}), ...(publishDefaults ? { publishDefaults } : {}), ...(adaptiveStream === false ? { adaptiveStream: false } : {}), ...(typeof pttTailMs === 'number' ? { pttTailMs } : {}), ...(typeof sdkFrameTap === 'boolean' ? { frameTap: sdkFrameTap } : {}), ...(typeof audioRed === 'boolean' ? { audioRed } : {}), ...(opusFmtpDefault ? { opusFmtpDefault } : {}) })
+    const client = createClient({ base, tokenProvider: async () => state.token, ...(pcMode ? { pcMode } : {}), ...(publishDefaults ? { publishDefaults } : {}), ...(adaptiveStream === false ? { adaptiveStream: false } : {}), ...(typeof pttTailMs === 'number' ? { pttTailMs } : {}), ...(typeof sdkFrameTap === 'boolean' ? { frameTap: sdkFrameTap } : {}), ...(typeof audioRed === 'boolean' ? { audioRed } : {}), ...(opusFmtpDefault ? { opusFmtpDefault } : {}) })
     state.client = client
     client.on('track', (room, t) => {
       state.tracks.set(t.id, { track: t, roomId: room.id })

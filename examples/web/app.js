@@ -84,13 +84,16 @@ let entered = new AbortController()
 
 async function enter(userId, roomId, mode) {
   entered.abort(); entered = new AbortController()
-  const { token, base } = await fetchToken(userId, roomId)
-  client = createClient({ base, token })
+  const first = await fetchToken(userId, roomId)   // base 를 알아야 만들 수 있다 — 같이 온 토큰은 처음 접속에 쓴다
+  let ready = first.token
+  client = createClient({
+    base: first.base,
+    tokenProvider: async () => { const t = ready ?? (await fetchToken(userId, roomId)).token; ready = null; return t },   // 만료 — SDK 가 다시 부른다
+  })
 
   client.on('session', (s) => {
     ui.status.textContent = `${s.state}${s.recovering ? ' (recovering)' : ''}${s.reason ? ` · ${s.reason.name}` : ''} · ${userId} @ ${roomId} · ${mode}`
   })
-  client.on('tokenRequired', async () => { client.setToken((await fetchToken(userId, roomId)).token) })   // 만료 — 새 토큰으로 다시 붙는다
   client.on('closed', (e) => log(e.retryable ? 'warn' : 'error', `closed ${e.code} ${e.name} retryable=${e.retryable}`))
   client.on('link', (l) => log('info', `link ${l.server ?? ''} ${l.state}`))
   client.on('audioPlayback', (ok) => { ui.banner.style.display = ok ? 'none' : 'block' })   // 브라우저 자동재생 정책
@@ -115,12 +118,7 @@ async function enter(userId, roomId, mode) {
     t.on('ended', () => { if (slot) { t.detach(slot.video); slot.remove(); slot = null } })
   })
 
-  try {
-    await client.connect()
-  } catch (e) {
-    if (e instanceof OxLensError && e.code === 2003) { client.setToken((await fetchToken(userId, roomId)).token); await client.connect() }
-    else throw e
-  }
+  await client.connect()
 
   const room = await client.join(roomId, { mode: 'talk' })   // 말하기 모드 = 이 방이 발언 방. 기본은 'listen'(듣기만)
   const roster = (list) => {

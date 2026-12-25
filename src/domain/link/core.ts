@@ -12,7 +12,7 @@ import { Fault, fromFailure } from '../../platform/fault.js'
 import type { Core } from '../ses/core.js'
 import { TableStore } from './table.js'
 
-export type LinkState = 'connecting' | 'up' | 'wobbly' | 'restarting' | 'rebuilding' | 'closed'
+export type LinkState = 'connecting' | 'up' | 'wobbly' | 'restarting' | 'rebuilding' | 'lost' | 'closed'
 
 export interface LinkInfo {
   readonly server: string
@@ -39,6 +39,8 @@ export class LinkCore {
   sdpArev = 0
   /** path_unreachable 를 드러냈다(효과 표 app.link_blocked 덧붙임) */
   blocked = false
+  /** 이 서버와 한 번이라도 섰다 — 재구축이 위 everUp 을 내려도 남는다(처음 세우는 중과 복구 중을 가른다 · SDK:IMPL-FLR-BUTTON) */
+  stood = false
   negoFault: Fault | null = null
   private negotiating = false
   /** 재구축 끝(rebuilt)이 지운 협상 큐 — 새 연결은 지금 보관본으로 짓는다(연:LINK.C.REBUILD.rebuilt) · 떠 있는 협상이 끝나면 한 번 더 */
@@ -217,6 +219,7 @@ export class LinkCore {
     const prev = this.st
     this.st = { ...this.st, everUp: true }
     this.core.record('LINK', this.server, prev.ls, this.st.ls, 'SDK.first_up', 'ice+dc', { rung: this.rung, attempt: this.attempt })
+    this.stood = true
     this.blockedSeen = 0
     this.blocked = false
     this.surface()
@@ -234,7 +237,10 @@ export class LinkCore {
     if (this.stepping > 0) { this.renegoAsked = true; return }
     this.enter('renego', 'seam', [])
   }
-  closeAll(): void { this.enter('closeAll', 'session', []) }
+  /** SES media.close_all — 읽는 값 over = 세션이 끝났다(그때만 포기한 연결도 지운다) */
+  closeAll(): void { this.enter('closeAll', 'session', [this.core.ses.cs === 'DISCONNECTED']) }
+  /** ROOM link.revive — 앱이 시킨 입장이 됐다 · 포기한 서버면 여기서 다시 세운다(연:DEV-LINK-GIVE-UP) */
+  revive(): void { this.enter('revive', 'join', []) }
   repair(): void { this.enter('repair', 'resume', []) }
   epochChanged(): void { this.enter('epochChanged', 'epoch', []) }
   pubLost(): void { this.enter('pubLost', 'resume', []) }
@@ -282,7 +288,7 @@ export class LinkCore {
   }
 
   /** 브라우저 `online` — 망이 바뀌었다(위 입구 `online` — 연결이 쉬면 WS 부터 확인 · 복구 중이면 흡수) */
-  online(): void { this.enter('online', 'online', []) }
+  online(): void { if (this.st.ls !== 'LOST') this.enter('online', 'online', []) }
 
   /** LINK_EVENT{suspect} — ufrag 가 그 연결의 지금 자격 둘 중 하나면 지금 세대, 아니면 옛 세대 */
   linkEvent(ufrag: string): void {
@@ -351,10 +357,12 @@ export class LinkCore {
     // 협상 중에 받은 새 자격 — 위는 큐에 적기만 한다(restart_ok_queued) · 다음 협상이 싣도록 연결에 넘긴다
     if (ls === 'APPLY' && prev.ls === 'RESTART' && !plan.actions.includes('sdp.restart')) this.loadCreds()
     if (ls !== 'REOPEN') { this.reopenTimer.stop(); this.reopenTries = 0 }
-    if (ls === 'OK' && prev.ls !== 'OK' && prev.ls !== 'NONE') this.stableTimer.start(this.core.cfg.recoveryStableMs, () => { this.rung = 0; this.attempt = 0 })
+    // 선 뒤 안정 유예 — 되살리기 횟수를 처음으로(위 입구 stable · 세지 않은 연결이면 위가 받을 것이 없다)
+    if (ls === 'OK' && prev.ls !== 'OK' && prev.ls !== 'NONE') this.stableTimer.start(this.core.cfg.recoveryStableMs, () => { this.rung = 0; this.attempt = 0; if (this.st.tries > 0) this.enter('stable', 'timer', []) })
     else if (ls !== 'OK') this.stableTimer.stop()
     if (ls !== 'CHECK') this.checkTimer.stop()
-    if (ls === 'OK' && this.st.everUp && this.blocked) { this.blocked = false; this.blockedSeen = 0 }
+    if (ls === 'OK' && this.st.everUp) this.stood = true
+    if (((ls === 'OK' && this.st.everUp) || ls === 'LOST') && this.blocked) { this.blocked = false; this.blockedSeen = 0 }
     if (plan.events.length || prev.ls !== ls || this.lastState !== this.state) this.surface()
     if (prev.ls === 'REBUILD' && ls === 'OK' && prev.dirty) this.rebuildOwed = true
     if (this.rebuildOwed && !this.negotiating && !this.st.nego) { this.rebuildOwed = false; this.renego() }
@@ -434,16 +442,16 @@ export class LinkCore {
     }
   }
 
-  /** WS 점검 — 같은 치료를 다시 할 때의 간격은 사다리 칸값(정책:sdk.iceRestartBackoffMs) · ★시도 번호 = 칸 번호(첫 점검 칸[0] · n 번째 다시 하기 칸[n] — 연:RULE-LINK-RECOVERY-UNIT) · 끝 칸 되풀이 · 상한 없음.
-   *  `rung` = 이번 점검이 쓴 칸 · `attempt` = 점검 수. 간격 뒤 보내는 순간에 세션이 ACTIVE 인지 다시 본다 — 아니면 보내지 않고 세션 층 복구 뒤로 미룬다(연:RULE-SES-BIND-PROC · 연:RULE-TRN-FLOW-CONTROL) */
+  /** WS 점검 — 같은 치료를 다시 할 때의 간격은 사다리 칸값(정책:sdk.iceRestartBackoffMs) · ★시도 번호 = 칸 번호(첫 점검 칸[0] · n 번째 다시 하기 칸[n] — 연:RULE-LINK-RECOVERY-UNIT) · 끝 칸 되풀이 · 횟수와 포기는 위 상태 tries 가 정한다(연:DEV-LINK-GIVE-UP).
+   *  `rung` = 이번 점검이 쓴 칸 · `attempt` = 이번이 몇 번째인가. 간격 뒤 보내는 순간에 세션이 ACTIVE 인지 다시 본다 — 아니면 보내지 않고 세션 층 복구 뒤로 미룬다(연:RULE-SES-BIND-PROC · 연:RULE-TRN-FLOW-CONTROL) */
   private wsCheck(): void {
     if (this.closedForApp) return
     if (this.core.ses.cs !== 'ACTIVE') { this.pendingCheck = true; return }
     const ladder = this.core.cfg.iceRestartBackoffMs
     const before = { attempt: this.attempt, rung: this.rung }
-    this.rung = Math.min(this.attempt, ladder.length - 1)
+    this.rung = Math.min(this.st.tries, ladder.length - 1)
     const wait = ladder[this.rung] ?? 7000
-    this.attempt++
+    this.attempt = this.st.tries + 1
     this.checkTimer.start(wait, () => {
       if (this.st.ls !== 'CHECK' || this.closedForApp) return
       if (this.core.ses.cs !== 'ACTIVE') {
@@ -452,11 +460,7 @@ export class LinkCore {
         this.pendingCheck = true
         return
       }
-      void this.core.sig.probe(this.core.cfg.wsProbeTimeoutMs).then((alive) => {
-        if (this.st.ls !== 'CHECK') return
-        if (alive) this.enter('hbRes', 'HEARTBEAT', [{}])
-        else { this.core.log.warn('WS 점검 실패 — 소켓을 LEAVE 없이 닫는다'); this.core.sig.close() }
-      })
+      void this.core.probeWs().then((alive) => { if (alive && this.st.ls === 'CHECK') this.enter('hbRes', 'HEARTBEAT', [{}]) })
     })
   }
 
@@ -470,6 +474,7 @@ export class LinkCore {
       case 'floor.dc_up': for (const r of rooms) r.floor.dcUp(); break
       case 'floor.down_server': for (const r of rooms) r.floor.down(); break
       case 'pub.drop_server': for (const l of locals) l.dropServer(); break
+      case 'pub.link_lost': for (const l of locals) l.linkLost(); break
       case 'pub.nego_ok': for (const l of locals) l.nego(true); break
       case 'pub.nego_fail': for (const l of locals) l.nego(false); break
       case 'pub.reregister_server': core.media.reregisterAll(this.server); break
@@ -516,6 +521,7 @@ export class LinkCore {
   get state(): LinkState {
     const ls = this.st.ls
     if (ls === 'NONE') return 'closed'
+    if (ls === 'LOST') return 'lost'
     if (ls === 'REBUILD') return 'rebuilding'
     if (ls === 'WAIT' || ls === 'REOPEN') return 'wobbly'
     if (ls === 'CHECK' || ls === 'RESTART' || ls === 'APPLY') return 'restarting'
@@ -529,7 +535,13 @@ export class LinkCore {
   /** link 이벤트는 값이 바뀔 때마다 — 위 앱 효과는 그 바뀜의 부분이다(REOPEN 진입처럼 효과 없는 바뀜도 알린다) */
   private surface(): void {
     const s = this.state
-    if (s !== this.lastState) { this.lastState = s; this.since = wall(); this.cause = this.st.cause === 'NONE' ? null : this.st.cause.toLowerCase() }
+    if (s !== this.lastState) {
+      // 포기 — 까닭은 포기하기 직전의 것(효과 표 app.link_failed)
+      if (s === 'lost') this.cause ??= this.lastState
+      else this.cause = this.st.cause === 'NONE' ? null : this.st.cause.toLowerCase()
+      this.lastState = s
+      this.since = wall()
+    }
     this.core.emitLink(this.info())
     for (const r of this.core.roomsOn(this.server)) r.floor.linkChanged()
   }

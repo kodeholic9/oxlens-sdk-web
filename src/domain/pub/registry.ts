@@ -141,7 +141,7 @@ export class MediaRegistry {
   private lead: MediaStreamTrack | null = null
   /** 여는 중인 앞 마이크 — 겹친 join 이 같은 여닫음을 기다린다 */
   private leading: Promise<void> | null = null
-  /** close() 뒤 — 여는 중이던 앞 마이크는 열리는 대로 닫는다 */
+  /** 세션이 끝난 뒤 — 여는 중이던 앞 마이크는 열리는 대로 닫는다 */
   private shut = false
 
   constructor(readonly cfg: PubSettings, readonly book: LogBook, readonly links: ReadonlyMap<string, LinkCore>, private readonly rooms: RoomTable) {
@@ -204,12 +204,13 @@ export class MediaRegistry {
   inRoom(roomId: string): LocalCore[] { return [...this.tracks].filter((t) => t.roomId === roomId) }
   byTrackId(id: string): LocalCore | undefined { return [...this.tracks].find((t) => t.trackId === id) }
   ownsTrack(id: string): boolean { return this.byTrackId(id) !== undefined }
-  anyPublished(): boolean { return [...this.tracks].some((t) => t.st.ps !== 'IDLE') }
 
   // ── 발언권(FLR)이 부르는 것 — 반이중 마이크 · mic.open · mic.close ─────────
 
   hasHalfMic(sfuId: string | null): boolean { return this.on(sfuId).some((t) => t.kind === 'audio' && t.duplex === 'half' && t.st.ps !== 'IDLE') }
   halfMic(sfuId: string | null): LocalCore | undefined { return this.on(sfuId).find((t) => t.kind === 'audio' && t.duplex === 'half' && !t.ended) }
+  /** 그 서버에 발행이 끝난 내 반이중 마이크가 있다 — 누름이 발행을 새로 하지 않아도 된다 */
+  halfMicReady(sfuId: string | null): boolean { const t = this.halfMic(sfuId); return t !== undefined && (t.st.ps === 'REGISTERED' || t.st.ps === 'SENDING') }
   halfMicCold(sfuId: string | null): boolean { return this.halfMic(sfuId)?.cold ?? false }
 
   /** press 의 발행 단계(발언 방을 고른 뒤) · ptt.enable — 그 방 서버에 반이중 마이크가 없으면 획득해(track 이면 그 외부 트랙으로) 발행한다(기준 방 = 그 방).
@@ -217,7 +218,7 @@ export class MediaRegistry {
    *  ★서버를 건너는 고르기가 옮겨 온 마이크는 아직 새 서버 발행 중(STAGED)이다 — 그 발행이 끝나기를 기다린다(누름은 발행 응답 뒤 · 연:RULE-FLR-PROC-PRESS 2) */
   async ensureHalfMic(roomId: string, o: TrackOptions & { track?: MediaStreamTrack } = {}): Promise<LocalCore> {
     const room = this.pubRoom(roomId)
-    if (!room) throw stateFault('STATE_NOT_JOINED', { room: roomId })
+    if (!room) throw this.notJoined(roomId)
     const have = this.halfMic(room.sfuId)
     if (have && have.st.ps !== 'IDLE') {
       if (Object.keys(o).length) this.log.info('그 서버에 반이중 마이크가 이미 있다 — 첫 enable 의 옵션이 이긴다(뒤 것은 무시)', { server: room.sfuId, room: roomId })
@@ -451,7 +452,13 @@ export class MediaRegistry {
     return { microphone: await permission('microphone'), camera: await permission('camera') }
   }
 
-  /** client.close() — 통보는 LEAVE 하나(이미 나갔다) · 로컬만 내린다 · 앱 소유 획득 트랙은 남긴다(SDK:RULE-MOD-TEARDOWN) */
+  /** 발행할 방이 없다 — 장치를 여는 동안 세션이 끝났으면 closed(SDK:RULE-API-ASYNC) */
+  notJoined(roomId: string): Fault { return this.shut ? closedFault() : stateFault('STATE_NOT_JOINED', { room: roomId }) }
+
+  /** connect() — 다시 접속한 클라이언트는 앞 마이크를 다시 열 수 있다 */
+  openForApp(): void { this.shut = false }
+
+  /** 세션이 끝났다(client.close() · SDK 의 포기) — 통보는 LEAVE 하나(이미 나갔다) · 로컬만 내린다 · SDK 가 연 장치만 놓는다: 앱 소유 획득 트랙과 앱이 넣은 external 은 그대로(SDK:RULE-MOD-TEARDOWN) */
   closeForApp(): void {
     for (const t of [...this.tracks]) t.dispose(t.owner !== 'app')
     this.shut = true

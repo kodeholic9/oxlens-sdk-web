@@ -1,17 +1,18 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/link/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 f18d347fd3827a94 · 영역 LINK 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 89a445a4dbfa3691 · 영역 LINK 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
-export type LinkSt = 'OK' | 'WAIT' | 'CHECK' | 'RESTART' | 'APPLY' | 'REOPEN' | 'REBUILD' | 'NONE'
+export type LinkSt = 'OK' | 'WAIT' | 'CHECK' | 'RESTART' | 'APPLY' | 'REOPEN' | 'REBUILD' | 'NONE' | 'LOST'
 export type Ice = 'OK' | 'DISC' | 'FAILED'
-export type RebuildCause = 'NONE' | 'RESTART_3XXX' | 'ASSOC' | 'DC_EXHAUST' | 'EPOCH' | 'PUB_LOST'
+export type RebuildCause = 'NONE' | 'RESTART_3XXX' | 'ASSOC' | 'DC_EXHAUST' | 'EPOCH' | 'PUB_LOST' | 'REVIVE'
 export type MTrack = 'A' | 'B' | 'Sa' | 'Sb'
 export type RoomSt = 'NONE' | 'JOINING' | 'JOINED' | 'LEAVING'
+export type Conn = 'DISCONNECTED' | 'CONNECTING' | 'ACTIVE' | 'RESUMING'
 export type Part = 'req' | 'res' | 'fail' | 'body'
 export type Reopen = 'ok' | 'fail' | 'exhausted'
-export type Fx = 'app.link_blocked' | 'app.link_ok' | 'app.link_rebuilding' | 'app.link_reviving' | 'app.link_shaky' | 'conn.close' | 'dc.reopen' | 'sdp.restart'
-export type SeamFx = 'floor.dc_down' | 'floor.dc_up' | 'floor.down_server' | 'pub.drop_server' | 'pub.nego_fail' | 'pub.nego_ok' | 'pub.reregister_server' | 'rooms.rejoin_server' | 'store.drop_server' | 'sub.nego_fail' | 'sub.nego_ok' | 'sub.table_changed' | 'sub.table_rebound'
+export type Fx = 'app.link_blocked' | 'app.link_failed' | 'app.link_ok' | 'app.link_rebuilding' | 'app.link_reviving' | 'app.link_shaky' | 'conn.close' | 'dc.reopen' | 'sdp.restart'
+export type SeamFx = 'floor.dc_down' | 'floor.dc_up' | 'floor.down_server' | 'pub.drop_server' | 'pub.link_lost' | 'pub.nego_fail' | 'pub.nego_ok' | 'pub.reregister_server' | 'rooms.rejoin_server' | 'store.drop_server' | 'sub.nego_fail' | 'sub.nego_ok' | 'sub.table_changed' | 'sub.table_rebound'
 export type TimerName = never
 
 /** 클라 상태 — 원천 LINK K */
@@ -40,6 +41,8 @@ export interface St {
   readonly dirty: boolean
   /** 이 연결이 한 번이라도 섰다(ICE 가 열렸다) — 막힌 망이면 서지 못한 채 되살리기가 되풀이된다(RULE-LINK-RECOVERY-NEVER-UP) */
   readonly everUp: boolean
+  /** 되살리려 한 횟수 — WS 점검 뒤 ICE 재시작을 보내거나 고장으로 재구축을 시작할 때 하나씩 · RESUME 뒤의 되살림과 서버가 나를 잊어 하는 재구축은 세지 않는다 · 선 뒤 안정 유예가 지나면 0(DEV-LINK-GIVE-UP) */
+  readonly tries: number
   /** 재구축을 확정한 사건 */
   readonly cause: RebuildCause
   /** 배정표의 사본 — 그 트랙이 실린 줄의 mid(0 = 줄이 없다) · ★연결마다 하나(방 둘의 트랙이 한 표에) · MLINE_EVENT 와 입장 · RESUME 응답만 고친다(202610/20261017c · 20261018b) */
@@ -49,7 +52,7 @@ export interface St {
   /** 받은 배정표의 차례 번호(arev) — 이보다 큰 표만 받는다 */
   readonly arev: number
 }
-export const initial = (): St => ({ ls: 'OK', ice: 'OK', assoc: true, dc: true, gen: 1, pgen: 0, req: 0, rid: 0, sync: true, nego: false, dirty: false, everUp: true, cause: 'NONE', mid: {A: 0, B: 0, Sa: 1, Sb: 2}, rows: 2, arev: 0 })
+export const initial = (): St => ({ ls: 'OK', ice: 'OK', assoc: true, dc: true, gen: 1, pgen: 0, req: 0, rid: 0, sync: true, nego: false, dirty: false, everUp: true, tries: 0, cause: 'NONE', mid: {A: 0, B: 0, Sa: 1, Sb: 2}, rows: 2, arev: 0 })
 
 /** 이 상태기가 내는 것 */
 export type Tx =
@@ -67,6 +70,7 @@ export const SEAMS = {
   'floor.dc_up': { to: 'FLR', react: ['CDcUp'] },
   'floor.down_server': { to: 'FLR', react: ['CDown'] },
   'pub.drop_server': { to: 'PUB', react: ['CDropServer'] },
+  'pub.link_lost': { to: 'PUB', react: ['CLinkLost'] },
   'pub.nego_fail': { to: 'PUB', react: ['CNego'] },
   'pub.nego_ok': { to: 'PUB', react: ['CNego'] },
   'pub.reregister_server': { to: 'PUB', react: ['CReregister'] },
@@ -83,6 +87,7 @@ export const REACTS = {
   closeAll: ['SES:media.close_all'],
   roomLeft: ['ROOM:link.room_left'],
   repair: ['SES:media.repair'],
+  revive: ['ROOM:link.revive'],
   epochChanged: ['ROOM:link.epoch_changed'],
   pubLost: ['PUB:link.pub_lost'],
   renego: ['ROOM:sdp.rebuild', 'PUB:sdp.rebuild', 'SUB:sdp.rebuild'],
@@ -94,11 +99,13 @@ export const READS = {
   'waitOver.leaving': ['ROOM.rs'],
   'assocLost.leaving': ['ROOM.rs'],
   'dcClosed.leaving': ['ROOM.rs'],
+  'closeAll.over': ['SES.cs'],
 } as const
 
 /** 원장 — 타이머(ms) · 횟수 */
 export const TIMER_MS: Partial<Record<TimerName, number>> = {  }
-export const COUNTS = {  } as const
+export const COUNTS = { CRecover: 10 } as const
+const cap = (n: keyof typeof COUNTS): number => COUNTS[n]
 const recEq = <K extends string, V>(a: Readonly<Record<K, V>>, b: Readonly<Record<K, V>>): boolean => Object.keys(a).length === Object.keys(b).length && (Object.keys(a) as K[]).every((k) => k in b && a[k] === b[k])
 
 const done = (prev: St, s: St, label: string, out: Tx[], fx: Fx[], seams: Seam[], start: TimerName[]): Step => {
@@ -170,8 +177,11 @@ export function online(s: St): Step {
 
 /** WS 점검의 HEARTBEAT 응답 — 무엇이든 받았다(WS 가 산다) (받음: HEARTBEAT) */
 export function hbRes(s: St, m: {  }): Step {
+  if (s.ls === 'CHECK' && s.tries >= cap('CRecover')) {
+    return done(s, { ...s, ls: 'LOST', cause: 'NONE', dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0 }, 'LINK.C.CHECK.exhaust', [], ['conn.close', 'app.link_failed'], [{ fx: 'floor.dc_down', to: 'FLR', at: 'sameServer' }, { fx: 'floor.down_server', to: 'FLR', at: 'sameServer' }, { fx: 'pub.link_lost', to: 'PUB', at: 'sameServer' }], [])
+  }
   if (s.ls === 'CHECK') {
-    return done(s, { ...s, ls: 'RESTART', rid: s.rid + 1, req: s.rid + 1 }, 'LINK.C.CHECK.ws_alive', [{ ws: 'ICE_RESTART', part: 'req' }], ['app.link_reviving'], [], [])
+    return done(s, { ...s, ls: 'RESTART', tries: s.tries + 1, rid: s.rid + 1, req: s.rid + 1 }, 'LINK.C.CHECK.ws_alive', [{ ws: 'ICE_RESTART', part: 'req' }], ['app.link_reviving'], [], [])
   }
   return done(s, s, 'LINK.C.any.hb_res', [], [], [], [])
 }
@@ -216,10 +226,16 @@ export function assocLost(s: St, leaving: boolean): Step {
   if (leaving && s.ls !== 'REBUILD') {
     return done(s, s, 'LINK.C.any.assoc_lost_leaving', [], [], [], [])
   }
+  if (s.ls === 'LOST') {
+    return done(s, s, 'LINK.C.LOST.assoc_lost', [], [], [], [])
+  }
   if (s.ls === 'REBUILD') {
     return done(s, { ...s, assoc: false, dc: false }, 'LINK.C.REBUILD.assoc_lost_absorbed', [], [], [], [])
   }
-  return done(s, { ...s, ls: 'REBUILD', cause: 'ASSOC', assoc: false, dc: false, sync: false, pgen: 0, req: 0 }, 'LINK.C.any.assoc_lost', [], ['conn.close', 'app.link_rebuilding'], [{ fx: 'floor.dc_down', to: 'FLR', at: 'sameServer' }, { fx: 'floor.down_server', to: 'FLR', at: 'sameServer' }, { fx: 'store.drop_server', to: 'ROOM', at: 'sameServer' }, { fx: 'rooms.rejoin_server', to: 'ROOM', at: 'sameServer' }, { fx: 'pub.reregister_server', to: 'PUB', at: 'sameServer' }], [])
+  if (s.tries >= cap('CRecover')) {
+    return done(s, { ...s, ls: 'LOST', cause: 'NONE', dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0, assoc: false }, 'LINK.C.any.assoc_exhaust', [], ['conn.close', 'app.link_failed'], [{ fx: 'floor.dc_down', to: 'FLR', at: 'sameServer' }, { fx: 'floor.down_server', to: 'FLR', at: 'sameServer' }, { fx: 'pub.link_lost', to: 'PUB', at: 'sameServer' }], [])
+  }
+  return done(s, { ...s, ls: 'REBUILD', tries: s.tries + 1, cause: 'ASSOC', assoc: false, dc: false, sync: false, pgen: 0, req: 0 }, 'LINK.C.any.assoc_lost', [], ['conn.close', 'app.link_rebuilding'], [{ fx: 'floor.dc_down', to: 'FLR', at: 'sameServer' }, { fx: 'floor.down_server', to: 'FLR', at: 'sameServer' }, { fx: 'store.drop_server', to: 'ROOM', at: 'sameServer' }, { fx: 'rooms.rejoin_server', to: 'ROOM', at: 'sameServer' }, { fx: 'pub.reregister_server', to: 'PUB', at: 'sameServer' }], [])
 }
 
 /** DC 채널만 닫혔다(연관은 산다) (바깥: DC 채널만 닫혔다) · 읽는 것: leaving = ROOM.rs */
@@ -242,7 +258,10 @@ export function reopened(s: St, r: Reopen): Step | null {
   if (r === 'fail') {
     return done(s, s, 'LINK.C.REOPEN.reopen_retry', [], ['dc.reopen'], [], [])
   }
-  return done(s, { ...s, ls: 'REBUILD', cause: 'DC_EXHAUST' }, 'LINK.C.REOPEN.reopen_exhaust', [], ['conn.close', 'app.link_rebuilding'], [{ fx: 'floor.dc_down', to: 'FLR', at: 'sameServer' }, { fx: 'floor.down_server', to: 'FLR', at: 'sameServer' }, { fx: 'store.drop_server', to: 'ROOM', at: 'sameServer' }, { fx: 'rooms.rejoin_server', to: 'ROOM', at: 'sameServer' }, { fx: 'pub.reregister_server', to: 'PUB', at: 'sameServer' }], [])
+  if (s.tries >= cap('CRecover')) {
+    return done(s, { ...s, ls: 'LOST', cause: 'NONE', dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0 }, 'LINK.C.REOPEN.reopen_give_up', [], ['conn.close', 'app.link_failed'], [{ fx: 'floor.dc_down', to: 'FLR', at: 'sameServer' }, { fx: 'floor.down_server', to: 'FLR', at: 'sameServer' }, { fx: 'pub.link_lost', to: 'PUB', at: 'sameServer' }], [])
+  }
+  return done(s, { ...s, ls: 'REBUILD', tries: s.tries + 1, cause: 'DC_EXHAUST' }, 'LINK.C.REOPEN.reopen_exhaust', [], ['conn.close', 'app.link_rebuilding'], [{ fx: 'floor.dc_down', to: 'FLR', at: 'sameServer' }, { fx: 'floor.down_server', to: 'FLR', at: 'sameServer' }, { fx: 'store.drop_server', to: 'ROOM', at: 'sameServer' }, { fx: 'rooms.rejoin_server', to: 'ROOM', at: 'sameServer' }, { fx: 'pub.reregister_server', to: 'PUB', at: 'sameServer' }], [])
 }
 
 /** 그 서버 재구축이 끝났다 — 새 연결 · 다시 입장 · 다시 발행(g = 새 연결의 세대 · stood = 새 연결의 ICE 가 열렸다) (받음: ROOM_JOIN) — 받는 상태 밖이면 null(사건이 없던 것) */
@@ -265,26 +284,41 @@ export function serverIce(s: St, fresh: boolean, g: number): Step {
   if (s.ls === 'NONE') {
     return done(s, s, 'LINK.C.NONE.server_ice_closed', [], [], [], [])
   }
-  return done(s, { ...s, ls: 'OK', ice: 'OK', assoc: true, dc: true, gen: g, pgen: 0, req: 0, sync: true, cause: 'NONE', nego: false, dirty: false, everUp: true }, 'LINK.C.any.peer_replaced', [], ['app.link_ok'], [{ fx: 'floor.dc_down', to: 'FLR', at: 'sameServer' }, { fx: 'floor.down_server', to: 'FLR', at: 'sameServer' }, { fx: 'pub.reregister_server', to: 'PUB', at: 'sameServer' }, { fx: 'floor.dc_up', to: 'FLR', at: 'sameServer' }], [])
+  if (s.ls === 'LOST') {
+    return done(s, s, 'LINK.C.LOST.server_ice_lost', [], [], [], [])
+  }
+  return done(s, { ...s, ls: 'OK', ice: 'OK', assoc: true, dc: true, gen: g, tries: 0, pgen: 0, req: 0, sync: true, cause: 'NONE', nego: false, dirty: false, everUp: true }, 'LINK.C.any.peer_replaced', [], ['app.link_ok'], [{ fx: 'floor.dc_down', to: 'FLR', at: 'sameServer' }, { fx: 'floor.down_server', to: 'FLR', at: 'sameServer' }, { fx: 'pub.reregister_server', to: 'PUB', at: 'sameServer' }, { fx: 'floor.dc_up', to: 'FLR', at: 'sameServer' }], [])
 }
 
-/** 세션이 미디어 연결을 전부 닫는다(RULE-SES-REBUILD 2 · RULE-SES-ON-DROP 2·3) */
-export function closeAll(s: St): Step {
-  return done(s, { ...s, ls: 'NONE', dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0 }, 'LINK.C.any.close_all', [], ['conn.close'], [{ fx: 'pub.drop_server', to: 'PUB', at: 'sameServer' }], [])
+/** 세션이 미디어 연결을 전부 닫는다(RULE-SES-REBUILD 2 · RULE-SES-ON-DROP 2·3) — over = 세션이 끝났다 · 읽는 것: over = SES.cs */
+export function closeAll(s: St, over: boolean): Step {
+  if (s.ls === 'LOST' && !over) {
+    return done(s, s, 'LINK.C.LOST.close_all_lost', [], [], [{ fx: 'pub.drop_server', to: 'PUB', at: 'sameServer' }], [])
+  }
+  return done(s, { ...s, ls: 'NONE', tries: 0, dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0 }, 'LINK.C.any.close_all', [], ['conn.close'], [{ fx: 'pub.drop_server', to: 'PUB', at: 'sameServer' }], [])
 }
 
 /** 그 서버의 방 하나를 떠났다 — last = 그 서버에 남은 방이 없다(RULE-ROOM-LEAVE-RES 2) */
 export function roomLeft(s: St, last: boolean): Step {
   if (last) {
-    return done(s, { ...s, ls: 'NONE', dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0 }, 'LINK.C.any.last_room_left', [], ['conn.close'], [{ fx: 'pub.drop_server', to: 'PUB', at: 'sameServer' }], [])
+    return done(s, { ...s, ls: 'NONE', tries: 0, dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0 }, 'LINK.C.any.last_room_left', [], ['conn.close'], [{ fx: 'pub.drop_server', to: 'PUB', at: 'sameServer' }], [])
   }
   return done(s, s, 'LINK.C.any.room_left', [], [], [], [])
 }
 
 /** RESUME 뒤 죽은 연결을 층별 판정대로 되살린다(RULE-SES-RES-RESUME-OK 4 · RULE-LINK-RECOVERY-UNIT — 처음부터 다시 판정) */
 export function repair(s: St): Step {
+  if (s.ls === 'NONE' || s.ls === 'LOST') {
+    return done(s, s, 'LINK.C.any.repair_closed', [], [], [], [])
+  }
+  if (s.ls === 'REBUILD') {
+    return done(s, s, 'LINK.C.REBUILD.repair_absorbed', [], [], [], [])
+  }
+  if (!s.assoc && s.tries >= cap('CRecover')) {
+    return done(s, { ...s, ls: 'LOST', cause: 'NONE', dc: false, sync: false, nego: false, dirty: false, pgen: 0, req: 0 }, 'LINK.C.any.repair_give_up', [], ['conn.close', 'app.link_failed'], [{ fx: 'floor.dc_down', to: 'FLR', at: 'sameServer' }, { fx: 'floor.down_server', to: 'FLR', at: 'sameServer' }, { fx: 'pub.link_lost', to: 'PUB', at: 'sameServer' }], [])
+  }
   if (!s.assoc) {
-    return done(s, { ...s, ls: 'REBUILD', cause: 'ASSOC', dc: false, sync: false, pgen: 0, req: 0 }, 'LINK.C.any.repair_rebuild', [], ['conn.close', 'app.link_rebuilding'], [{ fx: 'floor.dc_down', to: 'FLR', at: 'sameServer' }, { fx: 'floor.down_server', to: 'FLR', at: 'sameServer' }, { fx: 'store.drop_server', to: 'ROOM', at: 'sameServer' }, { fx: 'rooms.rejoin_server', to: 'ROOM', at: 'sameServer' }, { fx: 'pub.reregister_server', to: 'PUB', at: 'sameServer' }], [])
+    return done(s, { ...s, ls: 'REBUILD', tries: s.tries + 1, cause: 'ASSOC', dc: false, sync: false, pgen: 0, req: 0 }, 'LINK.C.any.repair_rebuild', [], ['conn.close', 'app.link_rebuilding'], [{ fx: 'floor.dc_down', to: 'FLR', at: 'sameServer' }, { fx: 'floor.down_server', to: 'FLR', at: 'sameServer' }, { fx: 'store.drop_server', to: 'ROOM', at: 'sameServer' }, { fx: 'rooms.rejoin_server', to: 'ROOM', at: 'sameServer' }, { fx: 'pub.reregister_server', to: 'PUB', at: 'sameServer' }], [])
   }
   if (s.ice !== 'OK') {
     return done(s, { ...s, ls: 'RESTART', rid: s.rid + 1, req: s.rid + 1 }, 'LINK.C.any.repair_restart', [{ ws: 'ICE_RESTART', part: 'req' }], ['app.link_reviving'], [], [])
@@ -295,10 +329,27 @@ export function repair(s: St): Step {
   return done(s, s, 'LINK.C.any.repair_ok', [], [], [], [])
 }
 
+/** 선 연결이 안정 유예를 넘겼다 — 되살리기 횟수를 처음으로 돌린다(RULE-LINK-RECOVERY-TIERS · 세션의 T-stable 과 같은 꼴) (바깥: 연결이 선 뒤 안정 유예(세션의 T-stable 과 같은 값) 동안 끊기지 않았다) — 받는 상태 밖이면 null(사건이 없던 것) */
+export function stable(s: St): Step | null {
+  if (!(s.ls === 'OK' && s.tries > 0)) return null
+  return done(s, { ...s, tries: 0 }, 'LINK.C.OK.stable', [], [], [], [])
+}
+
+/** 그 서버 방의 입장 응답을 다 반영했다 — 미디어를 포기한 서버면 그 서버를 재구축한다(앱이 방에 다시 들어온 것이 다시 하는 길이다 · DEV-LINK-GIVE-UP) */
+export function revive(s: St): Step {
+  if (s.ls === 'LOST') {
+    return done(s, { ...s, ls: 'REBUILD', cause: 'REVIVE', tries: 0, dc: false, sync: false, pgen: 0, req: 0 }, 'LINK.C.LOST.revive', [], ['conn.close', 'app.link_rebuilding'], [{ fx: 'floor.dc_down', to: 'FLR', at: 'sameServer' }, { fx: 'floor.down_server', to: 'FLR', at: 'sameServer' }, { fx: 'store.drop_server', to: 'ROOM', at: 'sameServer' }, { fx: 'rooms.rejoin_server', to: 'ROOM', at: 'sameServer' }, { fx: 'pub.reregister_server', to: 'PUB', at: 'sameServer' }], [])
+  }
+  return done(s, s, 'LINK.C.any.revive_other', [], [], [], [])
+}
+
 /** 그 서버의 방 version.epoch 가 바뀌었다 — 서버가 재기동돼 그 연결을 모른다 · 그 서버만 재구축한다(RULE-SES-RES-RESUME-OK 4 · RULE-LINK-RECOVERY-UNIT) */
 export function epochChanged(s: St): Step {
   if (s.ls === 'REBUILD') {
     return done(s, s, 'LINK.C.REBUILD.epoch_absorbed', [], [], [], [])
+  }
+  if (s.ls === 'LOST') {
+    return done(s, s, 'LINK.C.LOST.epoch_rejoin', [], [], [{ fx: 'store.drop_server', to: 'ROOM', at: 'sameServer' }, { fx: 'rooms.rejoin_server', to: 'ROOM', at: 'sameServer' }, { fx: 'pub.drop_server', to: 'PUB', at: 'sameServer' }], [])
   }
   return done(s, { ...s, ls: 'REBUILD', cause: 'EPOCH', dc: false, sync: false, pgen: 0, req: 0 }, 'LINK.C.any.epoch_rebuild', [], ['conn.close', 'app.link_rebuilding'], [{ fx: 'floor.dc_down', to: 'FLR', at: 'sameServer' }, { fx: 'floor.down_server', to: 'FLR', at: 'sameServer' }, { fx: 'store.drop_server', to: 'ROOM', at: 'sameServer' }, { fx: 'rooms.rejoin_server', to: 'ROOM', at: 'sameServer' }, { fx: 'pub.reregister_server', to: 'PUB', at: 'sameServer' }], [])
 }
@@ -308,11 +359,17 @@ export function pubLost(s: St): Step {
   if (s.ls === 'REBUILD') {
     return done(s, s, 'LINK.C.REBUILD.publost_absorbed', [], [], [], [])
   }
+  if (s.ls === 'LOST') {
+    return done(s, s, 'LINK.C.LOST.publost_lost', [], [], [{ fx: 'pub.drop_server', to: 'PUB', at: 'sameServer' }], [])
+  }
   return done(s, { ...s, ls: 'REBUILD', cause: 'PUB_LOST', dc: false, sync: false, pgen: 0, req: 0 }, 'LINK.C.any.publost_rebuild', [], ['conn.close', 'app.link_rebuilding'], [{ fx: 'floor.dc_down', to: 'FLR', at: 'sameServer' }, { fx: 'floor.down_server', to: 'FLR', at: 'sameServer' }, { fx: 'store.drop_server', to: 'ROOM', at: 'sameServer' }, { fx: 'rooms.rejoin_server', to: 'ROOM', at: 'sameServer' }, { fx: 'pub.reregister_server', to: 'PUB', at: 'sameServer' }], [])
 }
 
 /** 구독 · 발행 SDP 를 다시 조립해 협상한다(RULE-LINK-SDP-RENEGOTIATE · 그 서버 전체 — RULE-TRK-TRACK-EVENT-PROC) */
 export function renego(s: St): Step {
+  if (s.ls === 'LOST') {
+    return done(s, s, 'LINK.C.LOST.renego_closed', [], [], [], [])
+  }
   if (s.ls === 'NONE') {
     return done(s, s, 'LINK.C.NONE.renego_closed', [], [], [], [])
   }

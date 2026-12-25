@@ -1,9 +1,10 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/pub/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 f18d347fd3827a94 · 영역 PUB 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 89a445a4dbfa3691 · 영역 PUB 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
 export type PubSt = 'IDLE' | 'STAGED' | 'REGISTERED' | 'SENDING'
+export type Ice = 'OK' | 'DISC' | 'FAILED'
 export type Part = 'req' | 'res' | 'fail' | 'body'
 export type PubAction = 'add' | 'remove'
 export type Duplex = 'full' | 'half'
@@ -61,13 +62,16 @@ export const REACTS = {
   floorClose: ['FLR:mic.close'],
   resumeCheck: ['SES:pub.resume_check'],
   dropServer: ['LINK:pub.drop_server'],
+  linkLost: ['LINK:pub.link_lost'],
   roomGone: ['ROOM:pub.room_gone', 'ROOM:pub.room_left'],
   moveOut: ['AFF:pub.move_out'],
   moveIn: ['AFF:pub.move_in'],
 } as const
 /** 읽는 것 — 판단이 다른 영역 상태를 읽는 인자(부르는 쪽이 넣는다 · 무엇을 읽는지는 위가 정한다) */
 export const READS = {
+  'on.gone': ['LINK.ls'],
   'moveOut.here': ['AFF.pub', 'AFF.want', 'ROOM.sfu'],
+  'moveIn.gone': ['LINK.ls'],
 } as const
 
 /** 원장 — 타이머(ms) · 횟수 */
@@ -85,11 +89,14 @@ export function armed(s: St): TimerName[] {
   return on
 }
 
-/** 앱이 카메라 · 마이크를 켰다(§[PUB.C.IDLE.on]) (앱: 앱이 카메라 · 마이크를 켰다) — 받는 상태 밖이면 null(사건이 없던 것) */
-export function on(s: St): Step | null {
+/** 앱이 카메라 · 마이크를 켰다(§[PUB.C.IDLE.on]) (앱: 앱이 카메라 · 마이크를 켰다) — 받는 상태 밖이면 null(사건이 없던 것) · 읽는 것: gone = LINK.ls */
+export function on(s: St, gone: boolean): Step | null {
   if (!(s.ps === 'IDLE')) return null
   if (s.mv) {
     return done(s, { ...s, want: true }, 'PUB.C.IDLE.on_moving', [], [], [], [])
+  }
+  if (gone) {
+    return done(s, { ...s, want: false }, 'PUB.C.IDLE.on_lost', [], ['app.publish_failed'], [], [])
   }
   return done(s, { ...s, ps: 'STAGED', want: true, nego: true }, 'PUB.C.IDLE.on', [], [], [{ fx: 'sdp.rebuild', to: 'LINK', at: 'sameServer' }], [])
 }
@@ -218,6 +225,23 @@ export function dropServer(s: St): Step {
   return done(s, { ...s, ps: 'IDLE', nego: false }, 'PUB.C.any.drop_server', [], [], [], [])
 }
 
+/** 그 서버의 미디어를 포기했다 — 그 서버에 켠 트랙을 놓고 앱에 알린다(DEV-LINK-GIVE-UP) · 켜 둘 의지도 거둔다: 그 뒤 스스로 다시 켜지 않는다 */
+export function linkLost(s: St): Step {
+  if (s.mv) {
+    return done(s, s, 'PUB.C.any.link_lost_moving', [], [], [], [])
+  }
+  if (s.ps === 'REGISTERED' || s.ps === 'SENDING') {
+    return done(s, { ...s, ps: 'IDLE', want: false, lost: false }, 'PUB.C.any.link_lost', [{ ws: 'PUBLISH_TRACKS', part: 'req', action: 'remove' }], ['track.detach', 'app.publish_failed'], [], [])
+  }
+  if (s.ps === 'STAGED' && !s.nego) {
+    return done(s, { ...s, want: false }, 'PUB.C.STAGED.link_lost_sent', [], ['app.publish_failed'], [], [])
+  }
+  if (s.ps === 'STAGED') {
+    return done(s, { ...s, ps: 'IDLE', nego: false, want: false }, 'PUB.C.STAGED.link_lost', [], ['app.publish_failed'], [], [])
+  }
+  return done(s, { ...s, want: false }, 'PUB.C.IDLE.link_lost', [], [], [], [])
+}
+
 /** 발행한 방을 잃었다(퇴장 · 강퇴 · 방 닫힘 · 스냅샷에 없는 방) — 서버가 그 방의 전이중 발행을 정리했다(원칙 ③) · self = 클라가 떠나기 시작했다(pub.room_left — 서버는 먼저 보낸 요청을 처리한 뒤 떠남을 처리한다) · 아니면 서버가 먼저 정리했고 클라가 나중에 안다 */
 export function roomGone(s: St, self: boolean): Step {
   if (self && s.dset && (s.ps === 'REGISTERED' || s.ps === 'SENDING')) {
@@ -255,8 +279,11 @@ export function moveOut(s: St, here: boolean): Step {
   return done(s, { ...s, mv: s.want }, 'PUB.C.IDLE.move_out', [], [], [], [])
 }
 
-/** 서버를 건너는 전환 ② · ③ — 발행 방이 섰다 · 내린 트랙을 그 서버에서 다시 켠다(처음 켤 때와 같은 절차 — §[PUB.C.IDLE.on] · 그 서버엔 내 업링크가 없어 재협상한다 §[RULE-PUB-2PC-1PC]) */
-export function moveIn(s: St): Step {
+/** 서버를 건너는 전환 ② · ③ — 발행 방이 섰다 · 내린 트랙을 그 서버에서 다시 켠다(처음 켤 때와 같은 절차 — §[PUB.C.IDLE.on] · 그 서버엔 내 업링크가 없어 재협상한다 §[RULE-PUB-2PC-1PC]) · 읽는 것: gone = LINK.ls */
+export function moveIn(s: St, gone: boolean): Step {
+  if (s.mv && s.want && gone) {
+    return done(s, { ...s, mv: false, want: false }, 'PUB.C.any.move_in_lost', [], ['app.publish_failed'], [], [])
+  }
   if (s.mv && s.want) {
     return done(s, { ...s, mv: false, ps: 'STAGED', nego: true }, 'PUB.C.any.move_in', [], [], [{ fx: 'sdp.rebuild', to: 'LINK', at: 'sameServer' }], [])
   }

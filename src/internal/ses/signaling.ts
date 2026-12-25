@@ -155,6 +155,9 @@ export class Signaling {
     ws.onerror = () => undefined
   }
 
+  /** 접속을 시작했다 — 소켓을 열기 전(토큰을 구하는 동안)에도 요청을 대기표에 받는다 */
+  begin(): void { this.ended = false }
+
   /** LEAVE 없이 소켓을 닫는다 — 사유 없는 끊김으로 간다 */
   close(): void {
     if (!this.ws) return

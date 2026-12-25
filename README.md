@@ -49,7 +49,7 @@ export async function createRoom(roomId: string, token: string): Promise<void> {
 ```ts
 import { createClient, OxLensError } from './oxlens-sdk-web/dist/index.js'
 
-const client = createClient({ base: 'http://127.0.0.1:1974/media', token: await myBackend.token() })
+const client = createClient({ base: 'http://127.0.0.1:1974/media', tokenProvider: () => myBackend.token() })
 
 // 받는 트랙은 join 전에 client 에 건다 — 입장 직후 오는 트랙을 놓치지 않는다
 client.on('track', (room, t) => {
@@ -61,7 +61,7 @@ client.on('track', (room, t) => {
   t.on('ended', () => v.remove())
 })
 client.on('audioPlayback', (ok) => { if (!ok) showTapToEnableAudio() })   // 브라우저 자동재생 정책
-client.on('tokenRequired', async () => client.setToken(await myBackend.token()))
+client.on('closed', (e) => showDisconnected(e.name))                      // SDK 가 재접속을 포기했다 — 다 놓았다 · 다시 붙을지는 앱이 정한다
 
 await client.connect()
 const room = await client.join('my-room', { mode: 'talk' })   // 기본은 'listen'(듣기만)
@@ -104,7 +104,7 @@ node examples/web/server.mjs --https     # 찍히는 https://<LAN IP>:5590 을 �
 
 | 핸들 | 무엇 | 주요 멤버 |
 |---|---|---|
-| `createClient(opts)` → `OxLensClient` | 세션 하나 — 만드는 길은 이것 하나 | `connect()` · `close()` · `join(roomId, {mode})` · `setSpeakingRoom(id)` · `setToken(t)` · `listRooms()` · `preview(roomId)` · 이벤트 `session` · `track` · `link` · `closed` · `tokenRequired` · `audioPlayback` · `speakingRoom` |
+| `createClient(opts)` → `OxLensClient` | 세션 하나 — 만드는 길은 이것 하나 | `connect()` · `close()` · `join(roomId, {mode})` · `setSpeakingRoom(id)` · `listRooms()` · `preview(roomId)` · 이벤트 `session` · `track` · `link` · `closed` · `audioPlayback` · `speakingRoom` |
 | `client.media` | 내 장치와 발행 | `enableMicrophone()` · `enableCamera()` · `enableScreen()` · `acquire()` · `publish()` · `switchDevice()` · `startAudio()` · `devices` |
 | `Room` | 들어간 방 하나 | `leave()` · `participants` · `tracks` · `audio`(음량 · 음소거) · `ptt` · 이벤트 `track` · `trackUnreachable` · `participants` · `forced` · `state` |
 | `Ptt` | 그 방의 발언권 | `press()` · `release()` · `input`(hold · toggle) · `priority` · `enable()` · `enableVideo()` · 이벤트 `state` · `speaker` · `granted` · `denied` · `revoked` |

@@ -304,7 +304,6 @@ export class OxLensClient {
 
   connect(): Promise<void> { return logged(this.core.book, 'client.connect', undefined, () => this.core.connect()) }
   close(): Promise<void> { return logged(this.core.book, 'client.close', undefined, () => this.core.close()) }
-  setToken(token: string): void { this.core.setToken(token) }
 
   join(roomId: string, opts: { mode?: 'listen' | 'talk'; role?: number } = {}): Promise<Room> {
     return logged(this.core.book, 'client.join', { room: roomId, ...(opts.mode ? { mode: opts.mode } : {}) }, async () => roomOf(await wrap(this.core.rooms.join(roomId, opts))))
@@ -312,7 +311,7 @@ export class OxLensClient {
 
   setSpeakingRoom(roomId: string | null): Promise<void> { return logged(this.core.book, 'client.setSpeakingRoom', { room: roomId }, () => this.core.rooms.aff.setSpeakingRoom(roomId)) }
 
-  /** 입장 전 미리보기 — 401 은 auth reject + tokenRequired */
+  /** 입장 전 미리보기 — 401 이면 SDK 가 새 토큰으로 한 번 다시 부른다 · 못 구하면 auth reject(세션은 그대로) */
   async preview(roomId: string): Promise<RoomPreview> {
     const b = (await wrap(this.core.http('GET', `/rooms/${encodeURIComponent(roomId)}`, undefined, true))) as GetRoomRes
     return {
@@ -329,7 +328,6 @@ export class OxLensClient {
   }
 
   on(name: 'session', fn: Fn<[SessionInfo]>): Off
-  on(name: 'tokenRequired', fn: Fn<[{ cause: 'expired' }]>): Off
   on(name: 'closed', fn: Fn<[{ code: number; name: string; retryable: boolean }]>): Off
   on(name: 'rebuilt', fn: Fn<[]>): Off
   on(name: 'link', fn: Fn<[LinkInfo]>): Off

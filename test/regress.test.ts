@@ -4,7 +4,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { tick, FakeWS } from './_ws.js'
-import { SA, up, linkOf, drain, enter, joinBody, joinFrame, note, vers, httpMock, getRoom, FAIL } from './_rig.js'
+import { SA, up, linkOf, drain, enter, joinBody, joinFrame, note, vers, httpMock, getRoom } from './_rig.js'
 import { pubUp } from './_pub.js'
 import { Op } from '../src/internal/wire/ws.js'
 import { OxLensError } from '../src/index.js'
@@ -19,16 +19,16 @@ test('재발 20261102d-5 — 협상 대기(staged) 중 close() 면 기다리던 
   assert.ok(e instanceof OxLensError && e.category === 'closed', `재발 5 — closed 로 reject(받은 것: ${String(e)})`)
 })
 
-test('재발 20261102d-7 — 재구축이 내려 다시 들어갈 방(rs NONE · rejoin)에 같은 방 join() 은 그 핸들을 돌려준다(새 RoomCore 0 · SDK:RULE-API-HANDLES)', async () => {
+test('재발 20261102d-7 — 재구축이 내려 다시 들어갈 방(rs NONE · want)에 같은 방 join() 은 그 핸들을 돌려준다(새 RoomCore 0 · SDK:RULE-API-HANDLES)', async () => {
   const r = await up()
   const h = await enter(r, 'r1')
   const core = r.core.rooms.get('r1')!
-  core.st = { ...core.st, rs: 'NONE', rejoin: true }
+  core.st = { ...core.st, rs: 'NONE', want: true }
   const joins = r.ws.requests(Op.ROOM_JOIN).length
   const p = r.c.join('r1')
   await tick()
   assert.deepEqual([r.core.rooms.get('r1') === core, r.ws.requests(Op.ROOM_JOIN).length], [true, joins], '재발 7 — 옛 RoomCore 그대로 · 새 입장 요청 0')
-  core.st = { ...core.st, rs: 'JOINED', rejoin: false }
+  core.st = { ...core.st, rs: 'JOINED' }
   core.joinPending = true
   core.finishJoin()
   assert.equal(await p, h, '재발 7 — 같은 Room 핸들')
@@ -49,21 +49,16 @@ test('재발 20261102d-16 — 첫 협상이 실패하면 join() 은 그 방을 �
   await r.c.close()
 })
 
-test('재발 20261102d-19 — 재동기 HTTP 401 이면 되풀이하지 않는다 · tokenRequired 하나 · setToken() 뒤 다시 받는다(연:RULE-TRN-HTTP-AUTH-TWO)', async () => {
-  let deny = true
-  const http = httpMock(() => (deny ? { status: 401, body: { code: 2003, name: 'TOKEN_EXPIRED', permanent: false } } : { status: 200, body: getRoom('r1', 9) }))
+test('재발 20261102d-19 — 재동기가 HTTP 401 이면 토큰 함수를 한 번 불러 그 요청을 한 번 다시 보내고 반영한다(연:RULE-TRN-HTTP-AUTH-TWO)', async () => {
+  let asks = 0
+  const http = httpMock((_u, h) => (h['Authorization'] !== 'Bearer tok-2' ? { status: 401, body: { code: 2003, name: 'TOKEN_EXPIRED', permanent: false } } : { status: 200, body: getRoom('r1', 9) }))
   try {
-    const r = await up()
+    const r = await up({ tokenProvider: async () => `tok-${++asks}` })
     await enter(r, 'r1', { seq: 1 })
-    const asked: unknown[] = []
-    r.c.on('tokenRequired', (x) => asked.push(x))
     await note(r, Op.PARTICIPANT_EVENT, { type: 'joined', room_id: 'r1', user_id: 'u2', select: false, participant_type: 0, version: vers(5) })
-    await tick(400)
-    assert.deepEqual([http.calls.length, asked.length], [1, 1], '재발 19 — 401 하나에 재동기 1 · tokenRequired 1(되풀이 0)')
-    deny = false
-    r.c.setToken('tok-2')
     for (let i = 0; i < 20 && r.core.rooms.get('r1')!.st.rsync; i++) await tick()
-    assert.deepEqual([http.calls.length, r.core.rooms.get('r1')!.st.rsync, r.core.rooms.get('r1')!.st.cseq], [2, false, 9], '재발 19 — 새 토큰 뒤 다시 받아 반영')
+    assert.deepEqual([http.calls.map((c) => c.headers['Authorization'] ?? c.headers['X-OxLens-Session']), asks], [['s-1', 'Bearer tok-2'], 2], '재발 19 — 세션 머리가 401 이면 함수 하나 · 새 토큰으로 한 번 다시')
+    assert.deepEqual([r.core.rooms.get('r1')!.st.rsync, r.core.rooms.get('r1')!.st.cseq], [false, 9], '재발 19 — 다시 받아 반영')
     await r.c.close()
   } finally { http.restore() }
 })
@@ -120,28 +115,6 @@ test('재발 20261102d-26 · 28 — 닫힌 방의 ptt.enable() 은 closed(CLOSED
   assert.equal(r.c.health, 'ok')
   await r.c.close()
   assert.equal(r.c.health, 'offline', '재발 28 — DISCONNECTED 면 offline(SDK:IMPL-SES-API client.health)')
-})
-
-test('SD-EVENT-TOKEN-REQUIRED③ — 재개 창을 넘긴 재접속(open_late)이 2003 을 받으면 tokenRequired 하나 · closed 0(closed 는 백오프 소진에서만)', async () => {
-  const r = await up()
-  await enter(r, 'r1')
-  const labels: string[] = []
-  const tokens: unknown[] = []
-  const closed: unknown[] = []
-  r.c.diagnostics.on('transition', (t) => { if (t.layer === 'SES') labels.push(t.label) })
-  r.c.on('tokenRequired', (x) => tokens.push(x))
-  r.c.on('closed', (x) => closed.push(x))
-  r.core.ses = { ...r.core.ses, winMs: 1 }
-  const made = FakeWS.made.length
-  r.ws.close()
-  for (let i = 0; i < 300 && FakeWS.made.length === made; i++) await tick(10)
-  await tick(5)
-  const ws2 = FakeWS.made.at(-1)!
-  ws2.open(); await tick()
-  ws2.reply(Op.BIND, FAIL(2003, 'TOKEN_EXPIRED'), false); await tick()
-  assert.ok(labels.includes('SES.C.RESUMING.open_late') && labels.includes('SES.C.RESUMING.bind_2003'), `창을 넘긴 재접속 — open_late → bind_2003: ${labels.join(' · ')}`)
-  assert.deepEqual([tokens, closed.length], [[{ cause: 'expired' }], 0], 'SD-EVENT-TOKEN-REQUIRED③ — 이 이벤트 하나 · closed 0')
-  await r.c.close()
 })
 
 test('재발 20261103 — 재구축 칸 분산 대기(massJitterMs)는 세션이 쥔 시계라 close() 가 멈춘다(닫힌 클라이언트가 시계를 남기지 않는다 · SDK:RULE-API-HANDLES)', async () => {

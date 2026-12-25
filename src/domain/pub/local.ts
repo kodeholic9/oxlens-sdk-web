@@ -19,7 +19,7 @@ export type Owner = 'app' | 'sdk' | 'external'
 export type LocalState = 'idle' | 'acquired' | 'staged' | 'registered' | 'sending'
 export type Source = 'microphone' | 'camera' | 'screen' | 'external'
 export type Profile = 'ptt' | 'conference'
-export type EndReason = 'stopped' | 'revoked' | 'device_lost'
+export type EndReason = 'stopped' | 'revoked' | 'device_lost' | 'link_lost'
 /** 캡처 상태 — 장치 트랙이 산다 · 반이중 마이크 전원을 놓았다(SDK:RULE-FLR-MIC-POWER) · 음소거가 카메라 캡처를 놓았다(SDK:RULE-SRC-CAMERA-MUTE — wire `muted` 와 다른 말이다: 이 값은 장치를 놓았다는 로컬 사실) */
 export type Capture = 'live' | 'cold' | 'released'
 
@@ -285,17 +285,19 @@ export class LocalCore {
           this.freshSlot = true
           this.link?.peer?.deactivate(this.slot)
           this.slot = null
-          this.enter('on', 'PUBLISH_TRACKS.3008', [])
+          this.enter('on', 'PUBLISH_TRACKS.3008', [this.linkGone])
           return
         }
         if (f.code === 3008) f = negotiationFault('SSRC_COLLISION', f)
         this.releaseSlot()
         this.events.emit('publishFailed', f)
+        // 이미 켜져 있던 트랙(기다리는 발행이 없다)의 서버를 포기했다 — 끝낸다 · SDK 가 연 장치만 놓는다(SDK:IMPL-PUB-API 효과 표 app.publish_failed)
+        if (f.name === 'LINK_LOST' && !this.waiter) { this.finish('link_lost', 'own'); return }
         this.settle(f)
         return
       }
       // 권한 회수 — 게이트 닫기 → inactive 는 동작이 했다 · Source 를 멈춘다(핸들이 끝나 아무도 못 놓는다 — SDK:RULE-MOD-TEARDOWN 권한 회수 행)
-      case 'ended': this.finish('revoked', this.owner !== 'app'); return
+      case 'ended': this.finish('revoked', this.owner !== 'app' ? 'all' : 'none'); return
       case 'duplexApplied': this.duplexApplied(prev.half && !this.st.half); return
       case 'duplexFailed': {
         // 그 사이 발행이 끝났으면 closed · 아니면 실패 응답의 분류(SDK:IMPL-PUB-API 효과 표 app.duplex_failed)
@@ -584,6 +586,10 @@ export class LocalCore {
   }
   /** LINK pub.drop_server — 그 서버 연결이 닫혔다 · 협상 · 발행을 기다리던 발행은 closed 로 reject(SDK:IMPL-PUB-API 효과 표 app.publish_failed) */
   dropServer(): void { this.enter('dropServer', 'link', [], closedFault('TRANSPORT')); this.slot = null; this.gate = false }
+  /** LINK pub.link_lost — 그 서버의 미디어를 포기했다(연:DEV-LINK-GIVE-UP) */
+  linkLost(): void { this.enter('linkLost', 'link', [], closedFault('LINK_LOST')) }
+  /** 읽는 값 gone — 그 서버의 미디어를 포기한 상태다(위 LINK.ls LOST) */
+  private get linkGone(): boolean { return this.link?.state === 'lost' }
   /** ROOM pub.room_gone · pub.room_left — 발행한 방을 잃었다 · self = 앱이 떠나기 시작했다(전환 응답을 기다리면 그 응답이 정한다 — 연:RULE-PUB-SET-PROC) */
   roomGone(self: boolean): void { this.enter('roomGone', self ? 'room.left' : 'room', [self]) }
   /** SES pub.resume_check — 이어받기 응답의 발행 목록 대조 */
@@ -596,7 +602,8 @@ export class LocalCore {
   moveIn(room: PubRoom | null): void {
     if (this.ended) return
     if (this.st.mv && room) this.rebind(room)
-    this.enter('moveIn', 'aff.move_in', [])
+    const gone = this.linkGone
+    this.enter('moveIn', 'aff.move_in', [gone], gone ? closedFault('LINK_LOST') : null)
   }
 
   /**
@@ -612,7 +619,7 @@ export class LocalCore {
       this.enter('off', 'permission', [])
       // 기다리던 앱 발행이 있었으면 그 비트로 거절한다(앱이 명시로 부른 것 — SDK:RULE-ROOM-PERMISSION-BITS)
       this.settle(stateFault('STATE_NO_PERMISSION', { denied: [bitOf(this.kind, this.source)] }))
-      this.finish('revoked', this.owner !== 'app')
+      this.finish('revoked', this.owner !== 'app' ? 'all' : 'none')
       return
     }
     const room = this.roomId === null ? null : this.media.pubRoom(this.roomId)
@@ -635,7 +642,7 @@ export class LocalCore {
     return this.locked(async () => {
       if (this.ended) throw closedFault()
       const room = this.media.pubRoom(roomId)
-      if (!room) throw stateFault('STATE_NOT_JOINED', { room: roomId })
+      if (!room) throw this.media.notJoined(roomId)
       if (!bitIn(room, this.kind, this.source)) throw stateFault('STATE_NO_PERMISSION', { denied: [bitOf(this.kind, this.source)] })
       if (this.st.ps !== 'IDLE') return
       // 개체 신원 — 이 트랙이 붙은 서버 · 방 · 반이중(위 모형의 자리 · SDK:RULE-MOD-BINDING-VALUES)
@@ -646,7 +653,8 @@ export class LocalCore {
       if (this.kind === 'audio' && this.track.readyState === 'live') this.media.micOpened('publish')
       if (this.kind === 'audio' && this.owner !== 'external') this.applyCapture()
       const p = new Promise<void>((resolve, reject) => { this.waiter = { resolve, reject } })
-      this.enter('on', 'app', [])
+      const gone = this.linkGone
+      this.enter('on', 'app', [gone], gone ? closedFault('LINK_LOST') : null)
       await p
       if (this.owner === 'app') this.owner = 'sdk'
       if (duplex === 'half') this.armCold()
@@ -668,18 +676,20 @@ export class LocalCore {
       if (sender) { try { await sender.replaceTrack(null) } catch { /* 닫혔다 */ } }
       this.gate = false
       this.releaseSlot()
-      this.finish(reason, true)
+      this.finish(reason, 'all')
     })
   }
 
-  private finish(reason: EndReason, stopSource: boolean): void {
+  /** 멈출 소스 — all = 지금 소스와 보관한 장치 트랙 · own = SDK 가 연 장치만(앱이 넣은 external 은 두고 그동안 보관한 장치 트랙은 놓는다) · none = 두기 */
+  private finish(reason: EndReason, stop: 'all' | 'own' | 'none'): void {
     if (this.ended) return
     this.ended = true
     // 끝난 트랙에 걸린 발행 · duplex 전환을 남기지 않는다(SDK:IMPL-ERR-TYPE 끝난 핸들 = closed)
     this.settle(closedFault())
     this.settleDuplex(closedFault())
     this.coldTimer.stop()
-    if (stopSource) { this.track.stop(); this.deviceTrack?.stop() }
+    if (stop === 'all' || (stop === 'own' && this.owner !== 'external')) this.track.stop()
+    if (stop !== 'none') this.deviceTrack?.stop()
     this.media.unregister(this)
     this.events.emit('ended', { reason })
     for (const f of this.media.floorsOn(this.sfuId)) f.surface()
@@ -699,7 +709,7 @@ export class LocalCore {
       const fresh = !m && this.capture === 'released' && this.owner === 'sdk' ? await this.recapture() : null
       const link = this.link
       if (this.trackId && this.roomId && link) {
-        const r = await link.request('TRACK_SET', { room_id: this.roomId, ...this.media.joinIdIn(this.roomId), track_id: this.trackId, muted: m })
+        const r = await link.request('TRACK_SET', { room_id: this.roomId, ...this.media.joinIdIn(this.roomId), track_id: this.trackId, muted: m }).catch((e: unknown) => { fresh?.stop(); throw e })
         if (!r.ok) { fresh?.stop(); throw fromFailure(r.body) }
       }
       this.muted = m
@@ -725,6 +735,8 @@ export class LocalCore {
 
   /** 다시 잡은 트랙을 source 로 — 게이트가 열려 있을 때만 sender 에 얹는다(같은 송신기 · 같은 SSRC) */
   private async adopt(t: MediaStreamTrack): Promise<void> {
+    // 잡는 동안 트랙이 끝났다(세션 끝 · 포기) — 장치를 남기지 않는다
+    if (this.ended) { t.stop(); return }
     this.track = t
     this.capture = 'live'
     this.resumeDevice = undefined
@@ -791,6 +803,7 @@ export class LocalCore {
       if (this.capture === 'released') this.resumeDevice = undefined
       if (!switchNow(this.capture)) { this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.device_store', this.capture); return }
       const next = await this.acquireAgain(deviceId ?? undefined)
+      if (this.ended) { next.stop(); return }
       const old = this.track
       this.track = next
       this.watchTrack(next)
@@ -879,6 +892,8 @@ export class LocalCore {
     if (this.warming) return this.warming
     const t0 = wall()
     const run = this.acquireAgain().then((t) => {
+      // 데우는 동안 트랙이 끝났다 — 잡은 마이크를 곧바로 놓는다
+      if (this.ended) { t.stop(); return }
       this.track = t
       this.capture = 'live'
       this.watchTrack(t)
@@ -913,7 +928,7 @@ export class LocalCore {
     this.slot = null
     this.settle(closedFault())
     this.settleDuplex(closedFault())
-    if (stopSource) this.finish('stopped', true)
+    if (stopSource) this.finish('stopped', 'own')
     else { this.st = PUB.initial(); this.coldTimer.stop(); this.media.unregister(this) }
   }
 

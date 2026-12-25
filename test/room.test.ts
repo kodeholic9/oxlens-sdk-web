@@ -120,7 +120,7 @@ test('SD-ENTRY-ROOM-JOIN — client.join() 은 연결이 active 가 된 뒤 ENTR
   const spy = spyEntry()
   try {
     FakeWS.made.length = 0
-    const c = createClient({ base: 'https://hub.example', token: 'tok', pcMode: '2pc' })
+    const c = createClient({ base: 'https://hub.example', tokenProvider: async () => 'tok', pcMode: '2pc' })
     const p = c.connect()
     await tick(); const ws = FakeWS.made[0]!; ws.open(); await tick()
     const j = c.join('r1').catch(() => undefined)
@@ -593,7 +593,7 @@ test('SD-API-CLIENT-JOIN — 기본은 listen(select:false) · talk 는 발언 �
   await r.c.close()
 })
 
-test('SD-API-CLIENT-PREVIEW · SD-API-CLIENT-LIST-ROOMS — preview 는 입장 없이 HTTP 하나(Bearer · 정원 미점유) · 401 은 auth reject + tokenRequired · listRooms 는 rec 를 싣는다', async () => {
+test('SD-API-CLIENT-PREVIEW · SD-API-CLIENT-LIST-ROOMS — preview 는 입장 없이 HTTP 하나(Bearer · 정원 미점유) · 401 이면 토큰 함수 하나 · 한 번 다시 · 또 401 이면 auth · listRooms 는 rec 를 싣는다', async () => {
   const http = httpMock((url) => {
     if (url.endsWith('/rooms/r9')) return { status: 200, body: getRoom('r9', 3, [mem('u2', ALL, { select: true })]) }
     if (url.endsWith('/rooms/gone')) return { status: 401, body: { code: 2003, name: 'TOKEN_EXPIRED', permanent: false } }
@@ -601,9 +601,9 @@ test('SD-API-CLIENT-PREVIEW · SD-API-CLIENT-LIST-ROOMS — preview 는 입장 �
   })
   try {
     FakeWS.made.length = 0
-    const c = createClient({ base: 'https://hub.example', token: 'tok', pcMode: '2pc' })
-    const tokens: unknown[] = []
-    c.on('tokenRequired', (x) => tokens.push(x))
+    let asks = 0
+    const c = createClient({ base: 'https://hub.example', tokenProvider: async () => { asks++; return 'tok' }, pcMode: '2pc' })
+    c.core.token = 'tok'
     const pv = await c.preview('r9')
     assert.deepEqual([pv.roomId, pv.capacity, pv.userCount, pv.participants.map((x) => [x.userId, x.mode]), pv.version], ['r9', 10, 2, [['u1', 'listen'], ['u2', 'talk']], vers(3)], 'SD-API-CLIENT-PREVIEW — 미리보기 값')
     assert.equal(http.calls[0]!.headers['Authorization'], 'Bearer tok', 'SD-API-CLIENT-PREVIEW — 미리보기는 Bearer')
@@ -611,7 +611,7 @@ test('SD-API-CLIENT-PREVIEW · SD-API-CLIENT-LIST-ROOMS — preview 는 입장 �
     assert.equal(c.rooms.size, 0, 'SD-API-CLIENT-PREVIEW — 방 핸들 0')
     const e = await c.preview('gone').catch((x: unknown) => x)
     assert.ok(e instanceof OxLensError && e.category === 'auth', 'SD-API-CLIENT-PREVIEW — 401 은 auth 로 reject')
-    assert.deepEqual(tokens, [{ cause: 'expired' }], 'SD-API-CLIENT-PREVIEW — 401 은 tokenRequired{expired}')
+    assert.deepEqual([asks, http.calls.filter((x) => x.url.endsWith('/rooms/gone')).length], [1, 2], 'SD-API-CLIENT-PREVIEW — 401 → 토큰 함수 하나 · 한 번만 다시')
     const r = await up()
     const list = await r.c.listRooms()
     assert.deepEqual(list.map((x) => [x.roomId, x.rec]), [['r1', true], ['r2', false]], 'SD-API-CLIENT-LIST-ROOMS — GET /rooms 의 rec 를 싣는다')
@@ -956,7 +956,7 @@ test('C-sym-R-ROOM-VERSION-SYMPTOMS-3 — 서버 재기동(epoch 변경) 뒤 통
 
 test('C-sym-R-ROOM-VERSION-SYMPTOMS-5 — 다시 들어올 때 입장 응답 seq 가 크게 뛰어도 재동기 0 · 카운터는 응답 값으로', () => {
   let s = JST({ cseq: 3 })
-  s = ROOM.leave(s)!.s
+  s = ROOM.leave(s, false)!.s
   s = ROOM.leaveRes(s, { part: 'res' }).s
   const j = ROOM.join({ ...s, rs: 'NONE' })!
   const ok = ROOM.joinRes(j.s, { code: 0, join_id: 5, part: 'res', server_config: { pc_mode: '2pc', sfu_id: 1 }, version: { epoch: 1, seq: 40 } }, '2pc')!
@@ -964,12 +964,13 @@ test('C-sym-R-ROOM-VERSION-SYMPTOMS-5 — 다시 들어올 때 입장 응답 seq
   assert.equal(gets(ROOM.delta(ok.s, dv(41), false)), 0, '양성 대조 — 응답 뒤 41 은 이어짐')
 })
 
-/** 소켓이 끊긴 뒤 새 소켓을 열고 BIND 에 답한다(이어받을 것이 없으면 곧 active) */
+/** 소켓이 끊긴 뒤 새 소켓을 열고 BIND 에 답한다(세션을 이어받는다 — 서버가 아는 방 · 발행 0) */
 async function rebind(r: Rig): Promise<FakeWS> {
   for (let i = 0; i < 300 && (FakeWS.made.at(-1) === r.ws || FakeWS.made.at(-1)!.readyState !== 0); i++) await tick(10)
   const ws = FakeWS.made.at(-1)!
   ws.open(); await tick(); await tick()
   ws.reply(Op.BIND, BIND_OK); await tick(); await tick()
+  if (ws.requests(Op.RESUME).length) { ws.reply(Op.RESUME, { snapshot: {}, publications: [], mline_tables: [] }); await tick(); await tick() }
   r.ws = ws
   return ws
 }
@@ -994,6 +995,8 @@ test('SD-ENTRY-ROOM-REQ-EXPIRED · C-sym-R-SES-RESUME-SYMPTOMS-6 — 기한을 �
     assert.ok(err instanceof OxLensError && err.name === 'REQ_EXPIRED', 'SD-ENTRY-ROOM-REQ-EXPIRED② · C-sym-R-SES-RESUME-SYMPTOMS-6 — 앱에 입장 실패')
     assert.equal(r.c.rooms.has('r1'), false, 'SD-ENTRY-ROOM-REQ-EXPIRED② · C-sym-R-SES-RESUME-SYMPTOMS-6 — 응답을 기다리지 않고 그 방은 NONE(입장 중 잔류 0)')
     const ws2 = await rebind(r)
+    // 같은 세션을 이어받았으니 들고 있던 퇴장이 새 소켓으로 먼저 나간다
+    ws2.answer(leaveFrame(ws2, 'r1'), {}); await tick()
     const h = await enter(r, 'r1')
     assert.equal(ws2.requests(Op.ROOM_JOIN).filter((f) => (f.body as { room_id: string }).room_id === 'r1').length, 1, 'C-sym-R-SES-RESUME-SYMPTOMS-6 — 다시 누르면 새 ROOM_JOIN 1(입장 중 잔류가 막지 않는다)')
     const jid = (joinBody(r, 'r1') as { join_id: string }).join_id

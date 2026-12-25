@@ -38,7 +38,7 @@ const trackEvent = (action: 'add' | 'remove', tracks: TrackEntry[], seq: number,
 /** 클라이언트 표면 · 방 표면의 앱 이벤트 전량을 듣는다 — 「앱 이벤트 0」을 잰다 */
 function appEvents(r: Rig, rooms: Room[]): string[] {
   const seen: string[] = []
-  for (const n of ['session', 'tokenRequired', 'closed', 'rebuilt', 'link', 'speakingRoom', 'speakingRoomFailed', 'track', 'audioPlayback'] as const) r.c.on(n as 'rebuilt', () => seen.push(`client.${n}`))
+  for (const n of ['session', 'closed', 'rebuilt', 'link', 'speakingRoom', 'speakingRoomFailed', 'track', 'audioPlayback'] as const) r.c.on(n as 'rebuilt', () => seen.push(`client.${n}`))
   for (const h of rooms) {
     for (const n of ['track', 'trackUnreachable', 'participants', 'permission', 'error', 'joinFailed', 'forced', 'joined', 'left', 'resync', 'state'] as const) h.on(n as 'joined', () => seen.push(`${h.id}.${n}`))
   }
@@ -244,7 +244,7 @@ test('SD-EVENT-RECEIVING — 첫 디코딩 프레임(로컬 관측)에 receiving
 })
 
 test('SD-EVENT-AUDIO-PLAYBACK — autoplay 가 막히면 audioPlayback(false) · startAudio 로 풀리면 audioPlayback(true) · media.audio.playbackAllowed 가 같은 값', async () => {
-  const c = createClient({ base: 'https://hub.example', token: 'tok' })
+  const c = createClient({ base: 'https://hub.example', tokenProvider: async () => 'tok' })
   const seen: boolean[] = []
   c.on('audioPlayback', (ok) => seen.push(ok))
   let blocked = true

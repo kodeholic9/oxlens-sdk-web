@@ -35,7 +35,8 @@ export interface OpusFmtp {
 /** createClient 옵션 — 안 준 칸(undefined · null)은 정책서 SDK 기본값으로 채우고 호출별 옵션이 이긴다 */
 export interface ClientOptions {
   readonly base: string
-  readonly token: string
+  /** 토큰을 주는 함수 — SDK 가 필요할 때(처음 접속 · 서버가 만료라고 답함 · HTTP 401) 부른다 · 문자열 = 토큰 · null = 더는 줄 수 없다(SDK 는 바로 포기한다) · 던지거나 빈 값이면 실패로 치고 다시 부른다 · 금방 답해야 한다(SDK:IMPL-SES-API · 연:DEV-SES-TOKEN-PROVIDER) */
+  readonly tokenProvider: () => Promise<string | null>
   readonly pcMode?: 'auto' | '1pc' | '2pc' | null
   readonly clientVer?: number | null
   readonly disconnectOnPageLeave?: boolean | null
@@ -70,7 +71,7 @@ export interface ClientOptions {
 
 export interface Settings {
   readonly base: string
-  readonly token: string
+  readonly tokenProvider: () => Promise<string | null>
   readonly pcMode: 'auto' | '1pc' | '2pc'
   readonly clientVer: number
   readonly disconnectOnPageLeave: boolean
@@ -115,7 +116,7 @@ function coldAfter(v: number | null | undefined): number {
 export function settle(o: ClientOptions): Settings {
   return {
     base: o.base,
-    token: o.token,
+    tokenProvider: o.tokenProvider,
     pcMode: pick(o.pcMode, 'auto'),
     clientVer: pick(o.clientVer, 1),
     disconnectOnPageLeave: pick(o.disconnectOnPageLeave, true),

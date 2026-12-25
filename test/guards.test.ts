@@ -73,17 +73,18 @@ interface IrCase { when?: string; label: string; act: IrAct[] }
 interface IrProc { name: string; side: string; params: string[]; enabled?: string; cases: IrCase[] }
 
 test('C-proc-RULE-LINK-RECOVERY-UNIT⑨ — 전이표 전 칸 순회: 원천(IR) 의 LINK 클라 상태기를 그대로 해석한 기대(칸마다 다음 상태 · 보낼 것 · 효과 · 이음매 · 라벨 · 표 밖은 null)와 생성 상태기가 모든 칸에서 같다', () => {
-  const ir = JSON.parse(readFileSync(__LEDGER_IR__, 'utf8')) as { axes: { LINK: { proc: IrProc[] } } }
+  const ir = JSON.parse(readFileSync(__LEDGER_IR__, 'utf8')) as { axes: { LINK: { proc: IrProc[] } }; vals: { cnt: Record<string, string> } }
+  const Cap = (n: string): number => Number(ir.vals.cnt[`LINK.${n}`])
   const procs = ir.axes.LINK.proc.filter((p) => p.side === 'client')
   assert.ok(procs.length >= 23, `C-proc-RULE-LINK-RECOVERY-UNIT⑨ — 판정 불가 · 원천의 LINK 클라 절차가 ${procs.length} 개뿐이다`)
   const ev = (expr: string, scope: Record<string, unknown>): unknown => new Function(...Object.keys(scope), `return (${expr})`)(...Object.values(scope))
   const other = { A: 7, B: 8, Sa: 9, Sb: 10 }
   const states: LINK.St[] = []
-  for (const ls of ['OK', 'WAIT', 'CHECK', 'RESTART', 'APPLY', 'REOPEN', 'REBUILD', 'NONE'] as const)
+  for (const ls of ['OK', 'WAIT', 'CHECK', 'RESTART', 'APPLY', 'REOPEN', 'REBUILD', 'LOST', 'NONE'] as const)
     for (const ice of ['OK', 'DISC', 'FAILED'] as const)
       for (const assoc of [true, false]) for (const dc of [true, false]) for (const nego of [true, false]) for (const dirty of [true, false]) for (const everUp of [true, false])
-        for (const req of [0, 5]) for (const arev of [0, 3])
-          states.push({ ...LINK.initial(), ls, ice, assoc, dc, nego, dirty, everUp, req, arev, pgen: req === 0 ? 0 : 2, gen: 1, rows: 2 })
+        for (const req of [0, 5]) for (const arev of [0, 3]) for (const tries of [0, Cap('CRecover')])
+          states.push({ ...LINK.initial(), tries, ls, ice, assoc, dc, nego, dirty, everUp, req, arev, pgen: req === 0 ? 0 : 2, gen: 1, rows: 2 })
   const grid = (name: string, s: LINK.St): Record<string, unknown>[] => {
     const bools = [false, true]
     switch (name) {
@@ -95,6 +96,7 @@ test('C-proc-RULE-LINK-RECOVERY-UNIT⑨ — 전이표 전 칸 순회: 원천(IR)
       case 'CReopened': return ['ok', 'fail', 'exhausted'].map((r) => ({ r }))
       case 'CRebuilt': return bools.map((stood) => ({ g: 4, stood }))
       case 'CServerIce': return bools.map((fresh) => ({ fresh, g: 4 }))
+      case 'CCloseAll': return bools.map((over) => ({ over }))
       case 'CRoomLeft': return bools.map((last) => ({ last }))
       case 'CNegoRes': return bools.map((ok) => ({ ok }))
       case 'CMlineEvent': return [s.arev, s.arev + 1].flatMap((arev) => [s.mid, other].flatMap((mid) => [s.rows, s.rows + 1].map((rows) => ({ m: { table: { arev, mid, rows } } }))))
@@ -111,7 +113,7 @@ test('C-proc-RULE-LINK-RECOVERY-UNIT⑨ — 전이표 전 칸 순회: 원천(IR)
     assert.equal(typeof fn, 'function', `C-proc-RULE-LINK-RECOVERY-UNIT⑨ — 생성 상태기에 ${p.name} 의 함수가 있다`)
     const names = p.params.filter((x) => x !== 'k')
     for (const s of states) for (const args of grid(p.name, s)) {
-      const scope = { ...s, ...args } as Record<string, unknown>
+      const scope = { Cap, ...s, ...args } as Record<string, unknown>
       const got = fn!(s, ...names.map((n) => args[n]))
       cells++
       if (p.enabled && !ev(p.enabled, scope)) {

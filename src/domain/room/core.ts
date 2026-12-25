@@ -5,7 +5,7 @@ import * as RB from '../gen/room_binding.js'
 import type { RoomJoinRes, MemberInfo, TrackEntry, MediaCodecs, GetRoomRes, RoomSnapshot, Version } from '../../internal/wire/ws.js'
 import { expired, REQ_EXPIRED, type Reply } from '../../internal/ses/signaling.js'
 import { Emitter } from '../../platform/emitter.js'
-import { Fault, fromFailure, closedFault, negotiationFault } from '../../platform/fault.js'
+import { Fault, fromFailure, closedFault, negotiationFault, stateFault } from '../../platform/fault.js'
 import { Timer, sleep, nextTick } from '../../platform/clock.js'
 import { canReceiveRed } from '../../platform/webrtc.js'
 import type { Core } from '../ses/core.js'
@@ -180,11 +180,18 @@ export class RoomCore {
   /** 세션이 끝났다 — press() 의 reject(closed) */
   get sessionClosed(): boolean { return this.core.ses.cs === 'DISCONNECTED' }
 
-  /** 그 서버로 가는 발언권 길 — DC 가 열렸나 · 처음 세우는 중(transport) · 연결 복구 중(recovering) */
-  floorPath(): 'open' | 'transport' | 'recovering' {
+  /** 그 서버로 가는 발언권 길 — DC 가 열렸나 · 처음 세우는 중(transport) */
+  floorPath(): 'open' | 'transport' {
     const link = this.link
-    if (!link || link.state !== 'up') return link && link.everUp ? 'recovering' : 'transport'
-    return link.peer?.dcOpen ? 'open' : 'transport'
+    return link && link.state === 'up' && link.peer?.dcOpen ? 'open' : 'transport'
+  }
+
+  /** 복구 중이라 지금 할 수 없는 누름의 까닭 · 할 수 있으면 null(SDK:IMPL-FLR-BUTTON) — needsWs = 발언 방을 바꾸거나 마이크를 발행해야 한다(그 둘은 WS 로 간다) */
+  floorBlocked(needsWs: boolean): Fault | null {
+    const link = this.link
+    if (link?.state === 'lost') return closedFault('LINK_LOST')
+    if (this.rebuilding || (link && link.stood && link.state !== 'up') || (needsWs && this.core.ses.cs !== 'ACTIVE')) return stateFault('STATE_RECOVERING')
+    return null
   }
 
   /** 발언권 메시지를 그 서버 DC 로 — 못 보내면 false(위 타이머가 다시 보낸다) */
@@ -212,10 +219,11 @@ export class RoomCore {
   }
 
   leave(): Promise<void> {
-    if (this.closed || this.st.rs === 'NONE') { this.finishClose(); return Promise.resolve() }
+    if (this.closed || (this.st.rs === 'NONE' && !this.st.want)) { this.finishClose(); return Promise.resolve() }
     const p = new Promise<void>((resolve) => { const prev = this.leaveWaiter; this.leaveWaiter = () => { prev?.(); resolve() } })
     this.joinPending = false
-    this.enter('leave', 'app', [])
+    // 읽는 값 off — 끊긴 중이면 응답을 기다리지 않고 그 자리에서 끝난다(연:DEV-ROOM-LEAVE-OFFLINE)
+    this.enter('leave', 'app', [this.core.ses.cs !== 'ACTIVE'])
     return p
   }
 
@@ -249,7 +257,7 @@ export class RoomCore {
     // 4009 하한 — 위 상태 retry 가 선 동안만 잰다(나가면 멈춘다)
     if (this.st.retry && !prev.retry) this.retryTimer.start(this.retryAfterMs, () => this.enter('retryDue', 'clock', []))
     if (!this.st.retry) this.retryTimer.stop()
-    if (this.leaveWaiter && this.st.rs === 'NONE' && !this.st.rejoin && !this.closed) {
+    if (this.leaveWaiter && this.st.rs === 'NONE' && !this.st.want && !this.closed) {
       const w = this.leaveWaiter; this.leaveWaiter = null
       this.finishClose()
       w()
@@ -298,10 +306,13 @@ export class RoomCore {
       } catch (e) {
         fresh.peer?.close()
         this.lastFault = negotiationFault('OFFER', e)
+        if (ep !== this.reqEpoch) return
         this.enter('joinRes', 'ROOM_JOIN.offer_fail', [{ code: 1002, join_id: 0, part: 'fail', server_config: { pc_mode: pcm, sfu_id: 0 }, version: { epoch: 0, seq: 0 } }, pcm])
         return
       }
     }
+    // 번호표를 만드는 동안 이 입장을 버렸다(끊긴 중의 퇴장 · 재구축) — 보내지 않는다
+    if (ep !== this.reqEpoch) { fresh?.peer?.close(); return }
     // select:true 는 발언 방이 없고 전환이 안 떠 있을 때만 — 소속 상태기가 정한다(연:RULE-ROOM-JOIN-START 2 · 입구 joinSelect)
     // ★재구축의 다시 들어감은 앱의 join() 이 아니다 — select:false 로 들어가고 발언 방은 위가 되찾는다(연:AFF.C.any.implicit_back · SDK:IMPL-AFF-SPEAKING-ROOM 입구 down)
     this.joinSel = this.rebuilding ? false : this.core.rooms.aff.joinSelect(this.id, this.mode === 'talk')
@@ -314,10 +325,10 @@ export class RoomCore {
       return
     }
     if (ep !== this.reqEpoch) { fresh?.peer?.close(); this.core.record('ROOM', this.id, this.st.rs, this.st.rs, 'SDK.stale', 'ROOM_JOIN'); return }
-    await this.joinReply(r, fresh, jid)
+    await this.joinReply(r, fresh, jid, ep)
   }
 
-  private async joinReply(r: Reply, fresh: LinkCore | null, jid: number): Promise<void> {
+  private async joinReply(r: Reply, fresh: LinkCore | null, jid: number, ep: number): Promise<void> {
     const pcm = this.core.ses.pcm
     if (!r.ok) {
       fresh?.peer?.close()
@@ -326,6 +337,7 @@ export class RoomCore {
       if (!f.permanent && !NO_RETRY.has(f.code) && f.code !== 4009 && f.code >= 2000 && this.retries < RETRY.length) {
         const wait = RETRY[this.retries++]!
         await sleep(wait)
+        if (ep !== this.reqEpoch) return
         if (this.st.rs === 'JOINING' && !this.st.quit) { void this.sendJoin(jid); return }
       }
       if (f.code === 4009) this.retryAfterMs = Math.max(0, Number((f.details ?? {})['retry_after_ms'] ?? 1000))
@@ -339,8 +351,12 @@ export class RoomCore {
     if (sc.pc_mode !== pcm) this.lastFault = negotiationFault('PC_MODE')
     // 이 응답으로 들어가는가는 위 코드가 정한다(미리 보기 — 상태를 바꾸지 않는다) · 들어가면 그 서버 연결부터 세운다(이음매 link.table · sdp.rebuild 가 그 연결을 쓴다)
     if (ROOM.joinRes(this.st, m, pcm)?.s.rs === 'JOINED') {
+      const was = this.sfuId
       this.sfuId = sc.sfu_id
-      await LinkCore.adopt(this.core, sc, fresh)
+      if (was !== null && was !== this.sfuId) this.core.dropLost(was)
+      // 미디어를 포기한 서버 — 입장은 되지만 연결은 세우지 않는다 · 앱이 시킨 입장이면 이음매 link.revive 가 재구축으로 세운다(연:DEV-LINK-GIVE-UP)
+      if (this.link?.state === 'lost') fresh?.peer?.close()
+      else await LinkCore.adopt(this.core, sc, fresh)
     } else fresh?.peer?.close()
     this.lastJoin = b
     this.carried = { participants: b.participants, me: b.me, tracks: b.tracks, mediaCodecs: b.media_codecs ?? {} }
@@ -348,9 +364,12 @@ export class RoomCore {
     this.lastJoin = null
     this.carried = null
     this.takeAdopted()
+    // 세울 연결이 없으니 기다릴 첫 협상도 없다
+    if (this.link?.state === 'lost') this.finishJoin()
   }
 
   private leaveReply(r: Reply): void {
+    if (this.closed) return
     if (!r.ok) {
       const f = fromFailure(r.body)
       if (f.code !== 3001 && f.code !== 3002) this.events.emit('error', f)
@@ -360,7 +379,7 @@ export class RoomCore {
 
   /**
    * 재동기 — HTTP(세션 헤더) · 실패는 사다리 칸 간격으로 다시(던지는 개수 · 간격은 구현 몫 — SDK:RULE-ROOM-RESYNC).
-   * ★HTTP 401(auth)이면 되풀이하지 않는다 — tokenRequired 는 한 번 났다 · 앱의 setToken() 뒤에 다시 받는다(연:RULE-TRN-HTTP-AUTH-TWO).
+   * HTTP 401 은 세션이 새 토큰으로 한 번 다시 보낸다 — 그래도 못 받으면 여기서는 다른 실패와 같다.
    */
   private async resync(): Promise<void> {
     const ep = this.syncEpoch
@@ -373,12 +392,6 @@ export class RoomCore {
       } catch (e) {
         if (ep !== this.syncEpoch || this.closed) return
         const f = e instanceof Fault ? e : new Fault({ code: 5003, name: 'RESYNC_FAILED', cause: e })
-        if (f.category === 'auth') {
-          try { await this.core.untilToken() } catch { return }
-          if (ep !== this.syncEpoch || this.closed) return
-          i = -1
-          continue
-        }
         if (i === 2) this.events.emit('error', f)
         await sleep(RETRY[Math.min(i, RETRY.length - 1)]!)
         if (ep !== this.syncEpoch || this.closed) return
@@ -421,7 +434,8 @@ export class RoomCore {
 
   downAll(): void {
     this.enter('downAll', 'rebuild', [])
-    this.rebuilding = this.st.rejoin
+    this.rebuilding = this.st.want
+    this.floor.linkChanged()
   }
 
   closeAll(): void {
@@ -471,6 +485,7 @@ export class RoomCore {
         break
       }
       case 'link.server_ice': link?.serverIce(); break
+      case 'link.revive': link?.revive(); break
       case 'sdp.rebuild': link?.renego(); break
       case 'link.room_left': {
         const last = core.roomsOn(this.sfuId).every((r) => r === this || r.st.rs === 'NONE')
@@ -499,6 +514,8 @@ export class RoomCore {
   private emit(e: RB.RoomEvent): void {
     switch (e) {
       case 'joined': {
+        // 포기한 서버를 다시 세우느라 이 걸음의 이음매(link.revive)가 방을 도로 내렸다 — 다시 들어간 뒤에 알린다
+        if (this.st.rs !== 'JOINED') return
         // 재구축이 끝났다 — recovering · health 는 세션 표면이 한 곳에서 다시 잰다
         if (this.rebuilding) { this.rebuilding = false; this.core.surface() }
         this.joinPending = true

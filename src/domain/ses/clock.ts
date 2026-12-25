@@ -15,7 +15,7 @@ export class SesClock {
   private droppedAt = 0
 
   constructor(private readonly core: Core, wakeDetectMs: number) {
-    for (const t of ['TBind', 'TReq', 'THb', 'Backoff', 'TStable'] as const) this.timers.set(t, new Timer(wakeDetectMs))
+    for (const t of ['TBind', 'TToken', 'TReq', 'THb', 'Backoff', 'TStable'] as const) this.timers.set(t, new Timer(wakeDetectMs))
     this.window = new Timer(wakeDetectMs)
   }
 
@@ -44,7 +44,7 @@ export class SesClock {
     return SES.TIMER_MS[name] ?? 10000
   }
 
-  /** 깨어남은 사건이다 — 시한(TBind · TReq · TStable)은 세지 않고 처음부터 다시 잰다 · 하트비트 · 백오프는 그대로 넣는다 */
+  /** 깨어남은 사건이다 — 시한(TBind · TToken · TReq · TStable)은 세지 않고 처음부터 다시 잰다 · 하트비트 · 백오프는 그대로 넣는다 */
   private fire(name: SES.TimerName, woke: boolean): void {
     if (woke && name !== 'THb' && name !== 'Backoff') {
       this.core.record('SES', 'session', this.core.ses.cs, this.core.ses.cs, `SDK.wake.${name}`, 'wake')

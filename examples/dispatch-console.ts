@@ -18,10 +18,9 @@ declare const app: {
 }
 
 export async function main(): Promise<void> {
-  const client = createClient({ base: app.base, token: await app.fetchToken(), pcMode: 'auto' })
+  const client = createClient({ base: app.base, tokenProvider: () => app.fetchToken(), pcMode: 'auto' })
 
   client.on('session', (s) => app.ui.connection(s.state, s.recovering))          // 연§2-2 넷 + 복구 중
-  client.on('tokenRequired', () => { void app.fetchToken().then((t) => client.setToken(t)) })  // 재접속 중의 2003 · Close 4004
   client.on('closed', (e) => app.ui.warn(`closed ${e.code} ${e.name} retryable=${e.retryable}`))
   client.on('speakingRoom', (r) => app.ui.speakingChannel(r?.id ?? null))       // 지금 송신 채널
   client.on('audioPlayback', (ok) => { if (!ok) app.ui.warn('click anywhere to enable audio') })   // autoplay 정책
@@ -30,12 +29,7 @@ export async function main(): Promise<void> {
   client.on('track', (room, t) => { if (t.kind === 'video') app.ui.attachVideo(room.id, t) })   // ui 는 t.attach(el) 로 붙인다 → adaptiveStream 이 안 보는 채널을 멈춘다. 오디오는 SDK 가 재생한다
   client.on('link', (l) => { if (l.state === 'rebuilding') app.ui.warn(`${l.server}: media lost, rebuilding`) })   // 서버 하나의 재구축 — 그 서버 방들 room.rebuilding
 
-  try {
-    await client.connect()
-  } catch (e: unknown) {
-    if (e instanceof OxLensError && e.code === 2003) { client.setToken(await app.fetchToken()); await client.connect() }
-    else throw e
-  }
+  await client.connect()
 
   // 열 채널을 듣기만으로 — 명단에 오르고 정원을 먹는다(연§2-3). 기본 mode 가 listen 이다.
   // 한 채널이 3001 이어도 나머지가 붙게 allSettled.

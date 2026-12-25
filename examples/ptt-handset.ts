@@ -16,20 +16,15 @@ declare const app: {
 }
 
 export async function main(): Promise<void> {
-  const client = createClient({ base: app.base, token: await app.fetchToken() })
+  const client = createClient({ base: app.base, tokenProvider: () => app.fetchToken() })   // 만료 때 새 토큰도 SDK 가 이 함수로 구한다
   client.on('session', (s) => app.ui.status(`${s.state}${s.recovering ? ' (recovering)' : ''}${s.reason ? ` · ${s.reason.name}` : ''}`))
-  client.on('tokenRequired', () => { void app.fetchToken().then((t) => client.setToken(t)) })
   client.on('closed', (e) => { if (e.retryable) void client.connect() })            // 백오프 소진 → 다시
 
   // ★트랙 리스너는 join 전에 client 레벨로 — join 과 room.on 사이의 await(enable)가 초기 트랙을 놓치게 한다(§6-2).
   client.on('track', (_room, t) => { if (t.kind === 'video' && t.type === 'slot') app.ui.video(t.mediaStreamTrack) })   // 무전 슬롯 영상(userId 없음)
   client.on('audioPlayback', (ok) => { if (!ok) app.ui.status('tap to enable audio') })
 
-  try { await client.connect() }
-  catch (e: unknown) {
-    if (e instanceof OxLensError && e.code === 2003) { client.setToken(await app.fetchToken()); await client.connect() }
-    else throw e
-  }
+  await client.connect()
 
   // 말하기 모드로 입장 = 이 방이 발언 방(select:true). 다른 서버에 발언 방이 있으면 SDK 가 먼저 푼다(연§7-5-1).
   const room = await client.join(app.roomId, { mode: 'talk' })

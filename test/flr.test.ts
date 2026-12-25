@@ -53,7 +53,7 @@ const LOG = { debug: () => undefined, info: () => undefined, warn: () => undefin
 
 interface U {
   f: FloorCore
-  room: { id: string; sfuId: string; st: { rs: string }; permission: { floorRequest: boolean }; rebuilding: boolean; closed: boolean; sessionClosed: boolean; path: 'open' | 'transport' | 'recovering'; slots: string[]; rendered: number }
+  room: { id: string; sfuId: string; st: { rs: string }; permission: { floorRequest: boolean }; rebuilding: boolean; closed: boolean; sessionClosed: boolean; path: 'open' | 'transport'; no: Fault | null; asked: boolean[]; slots: string[]; rendered: number }
   media: { half: boolean; cold: boolean; opened: number; closed: number; ensured: number; fail: Fault | null; hold: Promise<void> | null; gate: Promise<void> | null }
   aff: { speakingRoom: string | null; selects: string[] }
   sent: C.Message[]
@@ -70,8 +70,9 @@ function unit(o: { half?: boolean; tailMs?: number } = {}): U {
   const impossible: string[] = []
   const room = {
     id: 'ch-3', sfuId: 'sfu-a', st: { rs: 'JOINED' }, permission: { floorRequest: true }, rebuilding: false, closed: false, sessionClosed: false,
-    path: 'open' as 'open' | 'transport' | 'recovering', slots: [] as string[], rendered: 0,
+    path: 'open' as 'open' | 'transport', no: null as Fault | null, asked: [] as boolean[], slots: [] as string[], rendered: 0,
     floorPath() { return room.path },
+    floorBlocked(needsWs: boolean) { room.asked.push(needsWs); return room.no },
     sendFloor(b: Uint8Array) { sent.push(C.decode(Mbcp.unwrap(b)!)!); return true },
     slotTrackIds() { return [...room.slots] },
     renderVoice() { room.rendered++ },
@@ -81,6 +82,7 @@ function unit(o: { half?: boolean; tailMs?: number } = {}): U {
   const media = {
     half: o.half ?? true, cold: false, opened: 0, closed: 0, ensured: 0, fail: null as Fault | null, hold: null as Promise<void> | null, gate: null as Promise<void> | null,
     hasHalfMic: () => media.half,
+    halfMicReady: () => media.half,
     halfMicCold: () => media.cold,
     ensureHalfMic: async () => { media.ensured++; if (media.hold) await media.hold; if (media.fail) throw media.fail; media.half = true },
     warmHalf: async () => undefined,
@@ -366,12 +368,12 @@ test("SD-EVENT-GRANTED — 사건별 편의 이벤트는 state 와 같은 순간
 
 // ══ 버튼 계약 · 상태 노출 ══════════════════════════════════════════════════════════════════
 
-test('SD-API-PTT-STATE — PttState 필드 전량(arming · armingStage 넷 · lastError 포함 · draining 부재)', () => {
+test('SD-API-PTT-STATE — PttState 필드 전량(arming · armingStage 셋 · lastError 포함 · draining 부재)', () => {
   const fields: Record<keyof PttState, true> = { phase: true, remainingSec: true, priority: true, queue: true, acceptPending: true, talkingSince: true, talkId: true, lastDeny: true, lastRevoke: true, canRequest: true, source: true, lastEnd: true, trusted: true, arming: true, armingStage: true, lastError: true, mic: true }
   const api: Record<keyof ApiPttState, true> = fields
-  const stages: Record<ArmingStage, true> = { register: true, select: true, transport: true, recovering: true }
+  const stages: Record<ArmingStage, true> = { register: true, select: true, transport: true }
   assert.equal(Object.keys(fields).length, 17, 'SD-API-PTT-STATE — 필드 열일곱(SDK:IMPL-FLR-EXPOSE — talkId 포함)')
-  assert.deepEqual(Object.keys(stages), ['register', 'select', 'transport', 'recovering'], "SD-API-PTT-STATE — armingStage 넷('recovering' 포함 · release_other 0)")
+  assert.deepEqual(Object.keys(stages), ['register', 'select', 'transport'], "SD-API-PTT-STATE — armingStage 셋('recovering' 0 · release_other 0)")
   assert.ok(!('draining' in api), 'SD-API-PTT-STATE — draining 부재')
   const u = unit()
   const s = u.f.snapshot()
@@ -531,13 +533,11 @@ test('SD-API-PTT-PRESS①③④⑤ — 상태표 6 갈래 · arming 중 release 
   g.f.events.on('state', (x) => { if (x.armingStage && stages.at(-1) !== x.armingStage) stages.push(x.armingStage) })
   await g.f.press()
   for (let i = 0; i < 3; i++) await tick()
-  g.room.path = 'recovering'
-  await tick(80)
   g.room.path = 'open'
   await tick(80)
   // ★차례는 고르기 먼저 — 그 뒤에도 반이중이 없을 때만 발행(연:RULE-FLR-PROC-PRESS 0 · 1 — 반이중은 사용자당 하나 · 20261124)
-  const four: readonly ArmingStage[] = ['select', 'register', 'transport', 'recovering']
-  assert.deepEqual(stages, [...four], "SD-API-PTT-PRESS⑤ — armingStage 는 넷('recovering' 포함) · 고르기 → 발행 차례 · 0단(release_other) 0")
+  const three: readonly ArmingStage[] = ['select', 'register', 'transport']
+  assert.deepEqual(stages, [...three], "SD-API-PTT-PRESS⑤ — armingStage 는 셋 · 고르기 → 발행 차례 · 0단(release_other) 0")
   g.f.dispose()
 }))
 
@@ -1231,7 +1231,7 @@ test('SD-SIGNAL-LINK — link 이벤트 · room.link · health 는 같은 연결
   await r.c.close()
 })
 
-test('SD-API-PTT-PRESS②⑥ — 입장 직후(DC 전) press 는 reject 0 · arming 1 · DC 열림 뒤 REQUEST 1 · 연결이 up 아니면 recovering · 연타해도 하나 · 시한 0 · 복구 뒤 REQUEST 1 · 발언 방 전환이면 pub_select 응답 뒤', () => spying(async (spy) => {
+test('SD-API-PTT-PRESS②⑥ — 입장 직후(DC 전) press 는 reject 0 · arming 1 · DC 열림 뒤 REQUEST 1 · 한 번 선 연결이 up 아니면 그 자리에서 거절 · 복구 뒤 REQUEST 0 · 발언 방 전환이면 pub_select 응답 뒤', () => spying(async (spy) => {
   for (const input of ['hold', 'toggle'] as const) {
     const r = await up()
     const h = await enter(r, 'r1', { mode: 'talk', pub: 'r1' })
@@ -1251,11 +1251,10 @@ test('SD-API-PTT-PRESS②⑥ — 입장 직후(DC 전) press 는 reject 0 · arm
     linkOf(r, SA).fact({ t: 'ice', state: 'disconnected' })
     const before = spy.n('press')
     for (let i = 0; i < 3; i++) await h.ptt.press()
-    await tick(300)
-    assert.deepEqual([h.ptt.state.arming, h.ptt.state.armingStage, spy.n('press') - before, msgs(peer.sent)], [true, 'recovering', 0, []], `SD-API-PTT-PRESS⑥ — ${input}: up 아님 → arming · 'recovering' · 연타해도 하나 · 시한 0(300ms 뒤에도 기다린다)`)
+    assert.deepEqual([h.ptt.state.arming, h.ptt.state.lastEnd, h.ptt.state.lastError?.name, h.ptt.state.canRequest, spy.n('press') - before, msgs(peer.sent)], [false, 'arm_failed', 'STATE_RECOVERING', false, 0, []], `SD-API-PTT-PRESS⑥ — ${input}: up 아님 → 그 자리에서 거절`)
     linkOf(r, SA).fact({ t: 'ice', state: 'connected' })
     await tick(80)
-    assert.deepEqual([h.ptt.state.arming, spy.n('press') - before, msgs(peer.sent)], [false, 1, [C.Type.REQUEST]], `SD-API-PTT-PRESS⑥ — ${input}: 복구 뒤 release() 가 없었으면 REQUEST 하나`)
+    assert.deepEqual([h.ptt.state.canRequest, spy.n('press') - before, msgs(peer.sent)], [true, 0, []], `SD-API-PTT-PRESS⑥ — ${input}: 복구 뒤 REQUEST 0(기억했다가 넣지 않는다) · 다시 누를 수 있다`)
     await r.c.close()
   }
   const r = await up()

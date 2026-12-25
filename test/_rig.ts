@@ -41,7 +41,7 @@ export interface Rig { c: OxLensClient; core: Core; ws: FakeWS; peers: Map<strin
 export async function up(o: Partial<ClientOptions> = {}): Promise<Rig> {
   FakeWS.made.length = 0
   FakeWS.auto.set(Op.READY, {})
-  const c = createClient({ base: 'https://hub.example', token: 'tok', pcMode: '2pc', massJitterMs: 0, ...o })
+  const c = createClient({ base: 'https://hub.example', tokenProvider: async () => 'tok', pcMode: '2pc', massJitterMs: 0, ...o })
   const r: Rig = { c, core: c.core, ws: undefined as unknown as FakeWS, peers: new Map(), labels: [], trace: [] }
   c.diagnostics.on('transition', (t) => {
     r.trace.push(t)
@@ -111,13 +111,13 @@ export const vers = (seq: number, epoch = 'e1'): { epoch: string; seq: number } 
 export async function note(r: Rig, op: number, body: unknown): Promise<void> { r.ws.notify(op, body); await tick() }
 
 /** 재동기 · 미리보기 · 목록의 HTTP — 시험이 응답을 쥔다 */
-export function httpMock(h: (url: string) => Promise<{ status: number; body: unknown }> | { status: number; body: unknown }): { calls: { url: string; headers: Record<string, string> }[]; restore(): void } {
+export function httpMock(h: (url: string, headers: Record<string, string>) => Promise<{ status: number; body: unknown }> | { status: number; body: unknown }): { calls: { url: string; headers: Record<string, string> }[]; restore(): void } {
   const g = globalThis as unknown as { fetch: unknown }
   const saved = g.fetch
   const calls: { url: string; headers: Record<string, string> }[] = []
   g.fetch = async (url: string, init: { headers: Record<string, string> }) => {
     calls.push({ url, headers: init.headers })
-    const x = await h(url)
+    const x = await h(url, init.headers)
     return { status: x.status, text: async () => JSON.stringify(x.body) }
   }
   return { calls, restore: () => { g.fetch = saved } }

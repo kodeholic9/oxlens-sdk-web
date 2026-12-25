@@ -25,6 +25,8 @@ export const ENTRY = {
   rebuilt: F.rebuilt,
   negoRes: F.negoRes,
   mlineEvent: F.mlineEvent,
+  stable: F.stable,
+  revive: F.revive,
   closeAll: F.closeAll,
   roomLeft: F.roomLeft,
   repair: F.repair,
@@ -37,7 +39,7 @@ export const ENTRY = {
 
 /** 위 코드가 내놓는 입구 전부(Step 을 돌려주는 함수) — 입구 표가 하나라도 빠지거나 남으면 여기서 깨진다 · false = 넣지 않는다(판정표에 사유) */
 type EntryName = { [K in keyof typeof F]: (typeof F)[K] extends (s: F.St, ...a: never[]) => F.Step | null ? K : never }[keyof typeof F]
-export const ENTRY_ALL: Record<EntryName, boolean> = { iceDisc: true, iceBack: true, waitOver: true, linkEvent: true, online: true, hbRes: true, restartRes: true, applyTimeout: true, applied: true, assocLost: true, dcClosed: true, reopened: true, rebuilt: true, negoRes: true, mlineEvent: true, closeAll: true, roomLeft: true, repair: true, epochChanged: true, pubLost: true, renego: true, tableCarried: true, serverIce: true }
+export const ENTRY_ALL: Record<EntryName, boolean> = { iceDisc: true, iceBack: true, waitOver: true, linkEvent: true, online: true, hbRes: true, restartRes: true, applyTimeout: true, applied: true, assocLost: true, dcClosed: true, reopened: true, rebuilt: true, negoRes: true, mlineEvent: true, stable: true, revive: true, closeAll: true, roomLeft: true, repair: true, epochChanged: true, pubLost: true, renego: true, tableCarried: true, serverIce: true }
 
 /** 위 효과 하나 → SDK 가 낼 이벤트 · 할 동작(효과 표) — 위 효과가 늘거나 줄면 여기서 깨진다 */
 export function effect(f: F.Fx): { readonly event?: LinkEvent; readonly action?: LinkAction } {
@@ -47,6 +49,7 @@ export function effect(f: F.Fx): { readonly event?: LinkEvent; readonly action?:
     case 'app.link_reviving': return { event: 'link' }
     case 'app.link_rebuilding': return { event: 'link' }
     case 'app.link_blocked': return { event: 'link' }
+    case 'app.link_failed': return { event: 'link' }
     case 'conn.close': return { action: 'peer.close' }
     case 'dc.reopen': return { action: 'dc.reopen' }
     case 'sdp.restart': return { action: 'sdp.restart' }

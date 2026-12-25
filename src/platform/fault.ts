@@ -54,6 +54,11 @@ export function closedFault(name = 'CLOSED'): Fault {
   return new Fault({ code: 0, name, category: 'closed', permanent: false })
 }
 
+/** 토큰 함수가 끝내 토큰을 못 줬다(TOKEN_FAILED) · 더는 줄 수 없다고 답했다(TOKEN_REFUSED — 다시 해도 소용없다)(SDK:IMPL-ERR-TYPE auth) */
+export function tokenFault(name: 'TOKEN_FAILED' | 'TOKEN_REFUSED', cause?: unknown): Fault {
+  return new Fault({ code: 0, name, category: 'auth', permanent: name === 'TOKEN_REFUSED', cause })
+}
+
 export function negotiationFault(stage: string, cause?: unknown): Fault {
   return new Fault({ code: 0, name: `NEGOTIATION_${stage}`, category: 'negotiation', permanent: true, cause })
 }

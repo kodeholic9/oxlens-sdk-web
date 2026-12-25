@@ -9,8 +9,8 @@ import { up, enter, BIND_OK, FAIL, type Rig } from './_rig.js'
 const real = async (ms = 30): Promise<void> => { await new Promise((r) => setTimeout(r, ms)); await tick() }
 
 /** 방에 든 채 소켓이 끊겨 다시 붙은 소켓이 BIND 를 보낸 때 — reclaimed 면 서버가 세션을 회수했다(LEAVE 2009) */
-async function rebinding(reclaimed = false): Promise<{ r: Rig; ws: FakeWS; ses: string[] }> {
-  const r = await up()
+async function rebinding(reclaimed = false, tokenProvider = async (): Promise<string> => 'tok'): Promise<{ r: Rig; ws: FakeWS; ses: string[] }> {
+  const r = await up({ tokenProvider })
   await enter(r, 'r1')
   const ses: string[] = []
   r.c.diagnostics.on('transition', (t) => { if (t.layer === 'SES') ses.push(t.label) })
@@ -37,18 +37,23 @@ for (const [code, name] of [[1004, 'VERSION_MISMATCH'], [1002, 'INVALID_PAYLOAD'
 
 for (const reclaimed of [false, true]) {
   test(`C-proc-RULE-SES-RES-BIND-RES⑥ — 토큰을 기다리는 동안 앱이 끊으면 다음 접속이 옛 방에 들어가지 않는다(${reclaimed ? '회수 뒤' : '재접속 중'})`, async () => {
-    const { r, ws, ses } = await rebinding(reclaimed)
+    let give: () => Promise<string> = async () => 'tok'
+    const { r, ws, ses } = await rebinding(reclaimed, () => give())
+    let late!: (t: string) => void
+    give = () => new Promise((ok) => { late = ok })
     ws.reply(Op.BIND, FAIL(2003, 'TOKEN_EXPIRED'), false); await real()
-    assert.deepEqual([r.c.session.state, r.c.rooms.size], ['disconnected', 1], `stand check — 다시 들어갈 방을 남기고 토큰을 기다린다 ${ses.join(' ')}`)
+    assert.deepEqual([r.c.session.state, r.c.rooms.size], ['connecting', 1], `stand check — 다시 들어갈 방을 남기고 토큰을 기다린다 ${ses.join(' ')}`)
     await r.c.close(); await real()
-    assert.equal(r.c.rooms.size, 0, 'C-proc-RULE-SES-RES-BIND-RES⑥ — 끊는 순간 방이 빈다(다시 들어갈 방 0)')
+    assert.deepEqual([r.c.session.state, r.c.rooms.size], ['disconnected', 0], 'C-proc-RULE-SES-RES-BIND-RES⑥ — 끊는 순간 방이 빈다(다시 들어갈 방 0)')
     const made = FakeWS.made.length
-    r.c.setToken('tok-2'); await real()
-    assert.equal(FakeWS.made.length, made, 'C-proc-RULE-SES-RES-BIND-RES⑥ — 앱이 끊은 뒤에는 새 토큰만으로 붙지 않는다')
+    late('tok-2'); await real()
+    assert.equal(FakeWS.made.length, made, 'C-proc-RULE-SES-RES-BIND-RES⑥ — 앱이 끊은 뒤에 온 늦은 토큰으로는 붙지 않는다')
+    give = async () => 'tok-3'
     r.c.connect().catch(() => undefined); await real()
     const next = FakeWS.made.at(-1)!
     assert.equal(FakeWS.made.length, made + 1, 'stand check — connect() 가 새 소켓을 열었다')
     next.open(); await tick()
+    assert.equal((next.last(Op.BIND).body as { token: string }).token, 'tok-3', '늦은 토큰이 아니라 새로 구한 토큰')
     next.reply(Op.BIND, { ...BIND_OK, session_id: 's-2', user_id: 'u2' }); await real(60)
     assert.deepEqual([next.requests(Op.ROOM_JOIN).length, r.c.rooms.size, ses.at(-1)], [0, 0, 'SES.C.CONNECTING.bind_ok'], 'C-proc-RULE-SES-RES-BIND-RES⑥ — ROOM_JOIN 0 · 새 세션으로 접속')
     await r.c.close()
