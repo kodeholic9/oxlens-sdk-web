@@ -67,7 +67,7 @@ async function pair(browser: Browser, ctx: BrowserContext, room: string, tag: st
   return [a, b]
 }
 
-test('GIVEUP-WS 재접속을 포기하면 마이크 · 카메라가 꺼지고 연결과 방을 다 놓는다 · 다시 붙는 것은 앱이 부를 때뿐이다', { annotation: { type: 'spec', description: 'SDK:IMPL-SES-API · SD-ENTRY-SES-DROP' } }, async ({ browser }) => {
+test('GIVEUP-WS 재접속을 포기하면 마이크 · 카메라가 꺼지고 연결과 방을 다 놓는다 · 다시 붙는 것은 앱이 부를 때뿐이다', { annotation: { type: 'spec', description: 'C-proc-SES.C.RESUMING.Backoff_exhaust①②③ · SDK:IMPL-SES-API' } }, async ({ browser }) => {
   test.setTimeout(180_000)
   const room = S.room('ws')
   const [a, b] = await pair(browser, await holding(await browser.newContext()), room, 'ws')
@@ -98,7 +98,7 @@ test('GIVEUP-WS 재접속을 포기하면 마이크 · 카메라가 꺼지고 �
   await expect.poll(() => flows(b), { message: '앱이 다시 들어와 마이크를 켜면 상대가 다시 듣는다', timeout: 30_000 }).toBeGreaterThan(50)
 })
 
-test('GIVEUP-MEDIA 미디어 연결만 포기하면 방은 남는다 — 명단 · 메시지가 오고, 서버를 다시 띄워도 스스로 세우지 않고, 앱이 나갔다 들어오면 다시 선다', { annotation: { type: 'spec', description: 'SD-ENTRY-LINK-ONLINE · SDK:RULE-LINK-LAYERS' } }, async ({ browser }) => {
+test('GIVEUP-MEDIA 미디어 연결만 포기하면 방은 남는다 — 명단 · 메시지가 오고, 서버를 다시 띄워도 스스로 세우지 않고, 앱이 나갔다 들어오면 다시 선다', { annotation: { type: 'spec', description: 'SD-EFFECT-LINK-APP-LINK-FAILED② · SDK:RULE-LINK-LAYERS' } }, async ({ browser }) => {
   test.setTimeout(420_000)
   const [room, space] = [await roomOn(S.tag, 'node-a', 'media'), S.room('space')]
   await ensureSpace(space, [S.user('media_A'), S.user('media_B')])
@@ -149,7 +149,7 @@ test('GIVEUP-MEDIA 미디어 연결만 포기하면 방은 남는다 — 명단 
   await expect.poll(() => flows(a), { message: '다시 들린다', timeout: 30_000 }).toBeGreaterThan(50)
 })
 
-test('GIVEUP-CUTS 서버가 두 번 이어 끊어도 방이 남는다', { annotation: { type: 'spec', description: 'C-proc-SES.C.CONNECTING.bind_ok' } }, async ({ browser }) => {
+test('GIVEUP-CUTS 서버가 두 번 이어 끊어도 방이 남는다', { annotation: { type: 'spec', description: '연:RULE-SES-REBUILD-JITTER · 연:SES.C.any' } }, async ({ browser }) => {
   test.setTimeout(120_000)
   const room = S.room('cuts')
   const [a] = await pair(browser, await holding(await browser.newContext()), room, 'cuts')
