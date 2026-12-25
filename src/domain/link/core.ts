@@ -135,6 +135,22 @@ export class LinkCore {
     return link
   }
 
+  /** SDK 가 스스로 다시 들어간 방의 서버가 바뀌었다 — 옛 서버의 미디어를 포기했으면 새 서버도 포기한 채로 옮겨 적는다(연결은 세우지 않는다 · 배정표는 새로 받는다 · 이미 연결이 있으면 그것을 쓴다) */
+  static carryLost(core: Core, was: string, sc: ServerConfig): void {
+    const old = core.links.get(was)
+    if (old?.state !== 'lost' || core.links.has(sc.sfu_id)) return
+    const link = new LinkCore(core, sc, null)
+    link.st = { ...link.st, ls: 'LOST', dc: false, sync: false, everUp: old.st.everUp }
+    link.stood = old.stood
+    link.lastState = 'lost'
+    link.cause = old.info().cause
+    link.rung = old.rung
+    link.attempt = old.attempt
+    core.links.set(sc.sfu_id, link)
+    core.record('LINK', link.server, link.st.ls, link.st.ls, 'SDK.link_new', 'join', { rung: link.rung, attempt: link.attempt })
+    core.emitLink(link.info())
+  }
+
   private gen(ufrag: string): number { return this.core.epochs.id(`ufrag:${ufrag}`) }
 
   private adoptPeer(): void {

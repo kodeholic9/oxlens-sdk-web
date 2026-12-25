@@ -46,6 +46,8 @@ const held = (p: Participant): Promise<{ devices: string[]; openPcs: number; den
 })
 const closedEvents = async (p: Participant): Promise<{ name: string; retryable: boolean }[]> => (await p.call<Ev<{ name: string; retryable: boolean }>[]>('events', 'closed')).map((e) => ({ name: e.detail.name, retryable: e.detail.retryable }))
 const lastLink = async (p: Participant): Promise<LinkEv | null> => (await p.call<Ev<LinkEv>[]>('events', 'link')).at(-1)?.detail ?? null
+/** 서버마다 마지막 연결 상태 — 닫혀 없어진 것은 뺀다(서버가 다시 뜨면 이름이 새로 붙을 수 있다) */
+const linkStates = async (p: Participant): Promise<string[]> => [...new Map((await p.call<Ev<LinkEv>[]>('events', 'link')).map((e) => [e.detail.server, e.detail.state])).values()].filter((x) => x !== 'closed')
 const roomState = async (p: Participant): Promise<string[]> => (await p.call<{ id: string; state: string }[]>('rooms')).map((r) => `${r.id}:${r.state}`)
 /** 듣는 소리의 증가분 — 끝난 옛 트랙도 목록에 남으므로 트랙마다 견줘 가장 많이 온 것을 센다 */
 const flows = async (p: Participant): Promise<number> => {
@@ -129,23 +131,24 @@ test('GIVEUP-MEDIA 미디어 연결만 포기하면 방은 남는다 — 명단 
   const old = (await unit())?.epoch
   const kill = await fetch(`${ROOT}/admin/supervisor/kill/node-a?if_epoch=${old}`, { method: 'POST' })
   expect(kill.ok, `판정 불가 — 서버를 죽였다: ${await kill.text()}`).toBe(true)
-  await expect.poll(async () => { const u = await unit(); return u?.state === 'Running' && u.epoch !== undefined && u.epoch !== old }, { message: '판정 불가 — 서버가 새로 떴다', timeout: 60_000 }).toBe(true)
+  await expect.poll(async () => { const u = await unit(); return u?.state === 'Running' && u.epoch !== undefined && u.epoch !== old }, { message: '판정 불가 — 서버가 새로 떴다', timeout: 60_000, intervals: [50] }).toBe(true)
   await ensureRoom(room)
   await expect.poll(async () => {
     const ev = (await b.call<Ev<LinkEv>[]>('events', 'link')).slice(before).map((e) => e.detail.state)
     return ev.length > 1 && ev.at(-1) === 'up'
   }, { message: '판정 불가 — 새로 뜬 서버에 상대가 다시 붙었다', timeout: 90_000 }).toBe(true)
   await hears('서버가 다시 떠도 메시지가 온다')
+  await expect.poll(() => roomState(a), { message: '방은 남아 있다 — 새 서버의 통지를 받으면 스스로 다시 들어간다', timeout: 15_000 }).toEqual([`${room}:joined`])
   const still = await held(a)
-  expect([await roomState(a), (await lastLink(a))?.state, still.openPcs], '방은 남아 있고, 포기한 연결을 스스로 다시 세우지 않는다').toEqual([[`${room}:joined`], 'lost', 0])
+  expect([await roomState(a), await linkStates(a), still.openPcs], '방은 남아 있고, 포기한 연결을 스스로 다시 세우지 않는다').toEqual([[`${room}:joined`], ['lost'], 0])
 
   // 망이 풀린 뒤에도 앱이 나갔다 들어와야 선다
   relay.cut = false
   await wait(3_000)
-  expect((await lastLink(a))?.state, '망이 풀려도 스스로 세우지 않는다').toBe('lost')
+  expect(await linkStates(a), '망이 풀려도 스스로 세우지 않는다').toEqual(['lost'])
   await a.call('leave', room)
   await a.call('join', room, 'talk')
-  await expect.poll(async () => (await lastLink(a))?.state, { message: '나갔다 들어오면 다시 선다', timeout: 30_000 }).toBe('up')
+  await expect.poll(() => linkStates(a), { message: '나갔다 들어오면 다시 선다', timeout: 30_000 }).toEqual(['up'])
   await expect.poll(() => flows(a), { message: '다시 들린다', timeout: 30_000 }).toBeGreaterThan(50)
 })
 

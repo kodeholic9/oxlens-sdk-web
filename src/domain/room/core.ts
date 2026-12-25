@@ -353,7 +353,11 @@ export class RoomCore {
     if (ROOM.joinRes(this.st, m, pcm)?.s.rs === 'JOINED') {
       const was = this.sfuId
       this.sfuId = sc.sfu_id
-      if (was !== null && was !== this.sfuId) this.core.dropLost(was)
+      // 서버가 다시 뜨면 sfu_id 가 새 값이다 — SDK 가 스스로 한 입장은 포기를 새 서버로 옮겨 적는다(연:DEV-LINK-GIVE-UP) · 앱이 시킨 입장이면 새 연결을 세운다
+      if (was !== null && was !== this.sfuId) {
+        if (!this.st.byApp) LinkCore.carryLost(this.core, was, sc)
+        this.core.dropLost(was)
+      }
       // 미디어를 포기한 서버 — 입장은 되지만 연결은 세우지 않는다 · 앱이 시킨 입장이면 이음매 link.revive 가 재구축으로 세운다(연:DEV-LINK-GIVE-UP)
       if (this.link?.state === 'lost') fresh?.peer?.close()
       else await LinkCore.adopt(this.core, sc, fresh)

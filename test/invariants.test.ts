@@ -62,7 +62,8 @@ test('SDK IMPL-LINK-PROJECTION 불변식 ⑥ 재구축 칸 첫 방 입장은 분
   t('ROOM', 'r2', 'NONE', 'JOINED', 'ROOM.C.x', 'x')
   t('ROOM', 'r2', 'JOINED', 'NONE', 'ROOM.C.JOINED.down', 'rebuild')
   t('SES', 'session', 'ACTIVE', 'ACTIVE', 'SDK.rebuild_jitter', '37ms')
-  assert.equal(t('ROOM', 'r2', 'NONE', 'JOINING', 'ROOM.C.NONE.rejoin', 'rebuild'), null, '분산 뽑기 뒤 입장은 된다')
+  t('ROOM', 'r2', 'NONE', 'NONE', 'ROOM.C.any.delta_not_joined', 'TRACK_EVENT')
+  assert.equal(t('ROOM', 'r2', 'NONE', 'JOINING', 'ROOM.C.NONE.rejoin', 'rebuild'), null, '분산 뽑기 뒤 입장은 된다 · 그 사이 버린 통지는 세지 않는다')
 })
 
 test('SDK IMPL-LINK-PROJECTION 점검기 배선 — 디버그 빌드에서만 원장이 위반을 잡아 error 로그 · violations · 배포본은 끔', () => {

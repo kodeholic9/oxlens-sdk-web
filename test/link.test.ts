@@ -1735,7 +1735,7 @@ test('SD-ENTRY-LINK-REVIVE①② — 포기한 서버의 방에 앱이 다시 �
   } finally { spy.restore() }
 })
 
-for (const how of ['server restart', 'new session'] as const) {
+for (const how of ['server restart', 'server restart with a new sfu_id', 'new session'] as const) {
   test(`SD-ENTRY-LINK-REVIVE③ — 포기한 뒤 ${how}: SDK 가 방에는 스스로 다시 들어가지만 미디어는 lost 그대로 · 앱이 나갔다 들어오면 선다`, async () => {
     const spy = spyOn()
     try {
@@ -1745,18 +1745,20 @@ for (const how of ['server restart', 'new session'] as const) {
       const made = FakePC.made.length
       let ws = x.r.ws
       let n0 = 0
-      if (how === 'server restart') { n0 = ws.requests(Op.ROOM_JOIN).length; await note(x.r, Op.TRACK_EVENT, trackEvent('add', [tr('t5')], 2, 'e2')) }
+      const sc: ServerConfig = how === 'server restart with a new sfu_id' ? { ...SA, sfu_id: 'sfu-a2', ice: { ...SA.ice, publish_ufrag: 'pubUfR', subscribe_ufrag: 'subUfR' } } : SA
+      if (how !== 'new session') { n0 = ws.requests(Op.ROOM_JOIN).length; await note(x.r, Op.TRACK_EVENT, trackEvent('add', [tr('t5')], 2, 'e2')) }
       else ws = await rebind(x, null)
       await until(() => ws.requests(Op.ROOM_JOIN).length === n0 + 1)
-      ws.answer(joinFrame(ws, 'r1'), joinBody(x.r, 'r1', { epoch: 'e2' })); await tick(20)
-      const link = x.r.core.links.get('sfu-a')!
+      ws.answer(joinFrame(ws, 'r1'), joinBody(x.r, 'r1', { sc, epoch: 'e2' })); await tick(20)
+      const link = x.r.core.links.get(sc.sfu_id)!
+      assert.deepEqual([...x.r.core.links.keys()], [sc.sfu_id], '옛 서버의 연결은 남지 않는다')
       assert.deepEqual([ws.requests(Op.ROOM_JOIN).length - n0, x.room.state, x.room.rebuilding, link.state, FakePC.made.length - made, spy.n('revive')], [1, 'joined', false, 'lost', 0, 0], 'SD-ENTRY-LINK-REVIVE③')
       await note(x.r, Op.PARTICIPANT_EVENT, { type: 'joined', room_id: 'r1', user_id: 'u7', select: false, participant_type: 0, version: { epoch: 'e2', seq: 2 } })
       assert.ok(x.room.participants.some((q) => q.userId === 'u7'), '명단은 온다')
       const bye = x.room.leave(); await tick()
       ws.answer(leaveFrame(ws, 'r1'), {}); await bye
       const p = x.r.c.join('r1'); await tick()
-      ws.answer(joinFrame(ws, 'r1'), joinBody(x.r, 'r1', { epoch: 'e2', seq: 3 })); await tick()
+      ws.answer(joinFrame(ws, 'r1'), joinBody(x.r, 'r1', { sc, epoch: 'e2', seq: 3 })); await tick()
       await stand(FakePC.made.slice(made))
       const h = await p
       await until(() => h.link === 'up')

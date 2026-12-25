@@ -91,7 +91,8 @@ export class Invariants {
       if (t.layer === 'ROOM' && t.label === 'ROOM.C.NONE.rejoin' && this.jitterSeq <= (this.lastSeq.get(t.key) ?? 0)) v = `재구축 칸 첫 방 입장은 분산을 거친다 — ${t.key} 앞에 분산 뽑기가 없다`
       if (t.layer === 'ROOM' && t.from === 'NONE') { this.last.delete(`FLR|${t.key}`); this.last.delete(`SUB|${t.key}`) }
       if (t.layer === 'SES') this.session = t.to
-      if (t.layer === 'ROOM') this.lastSeq.set(t.key, this.seq)
+      // 상태를 안 바꾼 줄(내려간 동안 버린 통지)은 세지 않는다 — 내림은 이미 내려가 있어도 센다(그때마다 새로 뽑아야 한다)
+      if (t.layer === 'ROOM' && (t.from !== t.to || t.label.endsWith('.down'))) this.lastSeq.set(t.key, this.seq)
       this.last.set(k, t.to)
     }
     return v
