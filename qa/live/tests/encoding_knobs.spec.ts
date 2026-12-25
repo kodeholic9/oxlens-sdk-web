@@ -14,7 +14,7 @@ interface Enc { rid: string | null; maxBitrate: number | null }
 interface LTrack { id: string; kind: string }
 const peerAudio = (t: TrackStat): boolean => t.kind === 'audio' && !t.id.startsWith('ptt-')
 
-test('ENCKNOB-01 setEncoding 은 송신기 파라미터에 걸리고 층 개수는 그대로다', { annotation: { type: 'spec', description: 'SD-KNOB-SET-ENCODING' } }, async ({ browser }) => {
+test('ENCKNOB-01 setEncoding 은 송신기 파라미터에 걸리고 층 개수는 그대로다', { annotation: { type: 'spec', description: 'SD-KNOB-SET-ENCODING · SD-API-LOCAL-TRACK-GET-STATS · SD-KNOB-GET-STATS①' } }, async ({ browser }) => {
   const ctx = await browser.newContext()
   await ensureRoom(ROOM)
   const b = await S.open(ctx, { userId: S.user('U01') })
@@ -22,6 +22,8 @@ test('ENCKNOB-01 setEncoding 은 송신기 파라미터에 걸리고 층 개수�
   await b.call('enableCamera', { simulcast: false })
   const cam = (await b.call<LTrack[]>('localTracks')).find((t) => t.kind === 'video')!
   const aud = await b.call<{ id: string }>('enableMic')
+  await expect.poll(async () => (await b.call<{ kind: string; rows: string[] }[]>('localReports')).map((t) => [t.kind, [...new Set(t.rows)]]).sort(),
+    { message: 'SD-API-LOCAL-TRACK-GET-STATS — 트랙마다 제 송신 행만 낸다(다른 트랙 행 0)' }).toEqual([['audio', ['audio']], ['video', ['video']]])
   const camBefore = (await b.call<Enc[] | null>('senderEncodings', cam.id))!
   expect(camBefore?.length, '판정 불가 — 송신기 인코딩을 읽어야 한다').toBeGreaterThan(0)
 

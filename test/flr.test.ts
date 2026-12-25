@@ -439,7 +439,7 @@ test('SD-API-PTT-RELEASE — pending_request 의 뗌 · 재전송 열차 정지 
   c.f.dispose()
 }))
 
-test('SD-API-PTT-INPUT — 승계 시한 중 press 해석(hold · toggle) · queued 중 클릭 = 철회 · 선점자는 큐 승계가 아니다(T132 0 · toggle 이어도 즉시 발화)', () => spying(async (spy) => {
+test('SD-API-PTT-INPUT — 승계 시한 중 press 해석(hold · toggle) · queued 중 클릭 = 철회 · 선점자도 큐 승계다(hold 로 누른 채면 허가 즉시 발화 · toggle 이면 T132 뒤 한 번 더 눌러 발화)', () => spying(async (spy) => {
   const t = unit()
   t.f.input = 'toggle'
   set(t, { cs: 'QUEUED', sub: 'WAIT', want: true })
@@ -447,7 +447,7 @@ test('SD-API-PTT-INPUT — 승계 시한 중 press 해석(hold · toggle) · que
   assert.deepEqual([t.f.acceptPending, FLR.armed(t.f.st)], [true, ['T132']])
   await t.f.press()
   assert.deepEqual([t.f.st.cs, t.media.opened, msgs(t.sent).filter((x) => x === C.Type.REQUEST).length], ['PERM', 1, 0], 'C-proc-RULE-FLR-PROC-QUEUED-ACCEPT② — toggle: acceptPending 중 press → 개시(mic.open) · 새 REQUEST 0')
-  assert.deepEqual([t.f.st.cs, t.media.opened, spy.n('press')], ['PERM', 1, 0], 'SD-API-PTT-INPUT — toggle: 승계 시한 중 press = 수락(입구 intent · 새 요청 0)')
+  assert.deepEqual([t.f.st.cs, t.media.opened, spy.n('press')], ['PERM', 1, 0], 'SD-API-PTT-INPUT① — toggle: 승계 시한 중 press = 수락(입구 intent · 새 요청 0)')
   t.f.dispose()
 
   const h = unit()
@@ -455,22 +455,35 @@ test('SD-API-PTT-INPUT — 승계 시한 중 press 해석(hold · toggle) · que
   h.rx(granted())
   assert.equal(h.f.acceptPending, true, 'hold: 버튼이 떼어진 채 승계 허가 — 의지 표시 없음')
   await h.f.press()
-  assert.deepEqual([h.f.st.cs, spy.plan('press').label], ['QUEUED', 'FLR.C.any.press_drop'], 'SD-API-PTT-INPUT — hold: 승계 시한 중 press 는 수락이 아니다(위가 버린다 · 시한 만료가 처리)')
+  assert.deepEqual([h.f.st.cs, spy.plan('press').label], ['QUEUED', 'FLR.C.any.press_drop'], 'SD-API-PTT-INPUT① — hold: 승계 시한 중 press 는 수락이 아니다(위가 버린다 · 시한 만료가 처리)')
   h.f.dispose()
 
   const q = unit()
   set(q, { cs: 'QUEUED', sub: 'WAIT', want: true })
   await q.f.release()
-  assert.deepEqual([q.f.st.cs, msgs(q.sent)], ['PREL', [C.Type.RELEASE]], 'SD-API-PTT-INPUT — queued(acceptPending 아님) 중 클릭(release) = 철회')
+  assert.deepEqual([q.f.st.cs, msgs(q.sent)], ['PREL', [C.Type.RELEASE]], 'SD-API-PTT-INPUT② — queued(acceptPending 아님) 중 클릭(release) = 철회')
   q.f.dispose()
 
+  const requests = (u: U): number => msgs(u.sent).filter((x) => x === C.Type.REQUEST).length
   const p = unit()
   p.f.input = 'toggle'
   p.f.priority = 200
   await pressed(p)
+  p.rx(qinfo(1))
+  assert.deepEqual([p.f.st.cs, p.media.opened], ['QUEUED', 0], 'SD-API-PTT-INPUT③ — 선점자도 큐 맨 앞에서 기다린다(회수가 끝나기 전 송출 0)')
   p.rx(granted(200))
-  assert.deepEqual([p.f.st.cs, p.f.acceptPending, FLR.armed(p.f.st), p.media.opened], ['PERM', false, [], 1], 'SD-API-PTT-INPUT — 선점자는 PREQ 에서 바로 허가 — T132 0 · toggle 이어도 즉시 mic.open')
+  assert.deepEqual([p.f.acceptPending, FLR.armed(p.f.st), p.media.opened], [true, ['T132'], 0], 'SD-API-PTT-INPUT③ — toggle 선점자의 허가는 승계 허가: T132 시작 · 송출 0')
+  await p.f.press()
+  assert.deepEqual([p.f.st.cs, FLR.armed(p.f.st).includes('T132'), p.media.opened, requests(p)], ['PERM', false, 1, 1], 'SD-API-PTT-INPUT③ — 한 번 더 눌러 발화 · 새 REQUEST 0')
   p.f.dispose()
+
+  const e = unit()
+  e.f.priority = 200
+  await pressed(e)
+  e.rx(qinfo(1))
+  e.rx(granted(200))
+  assert.deepEqual([e.f.st.cs, FLR.armed(e.f.st).includes('T132'), e.media.opened, requests(e)], ['PERM', false, 1, 1], 'SD-API-PTT-INPUT③ — hold 로 누른 채인 선점자는 허가 즉시 발화 · 새 REQUEST 0')
+  e.f.dispose()
 }))
 
 test('SD-API-PTT-PRESS①③④⑤ — 상태표 6 갈래 · arming 중 release 는 REQUEST 0 · 단계 실패는 lastEnd arm_failed + lastError(reject 0) · armingStage 넷', () => spying(async (spy) => {
@@ -1374,6 +1387,10 @@ test('C-proc-RULE-FLR-PROC-PERM-RELEASE③ · C-proc-RULE-FLR-PROC-REVOKE③ —
     a.rx(taken('u9'))
     assert.deepEqual([a.f.st.cs, a.f.snapshot().phase, FLR.armed(a.f.st)], ['NOPERM', 'no_permission', []], `C-proc-RULE-FLR-PROC-PERM-RELEASE③ · C-proc-RULE-FLR-PROC-REVOKE③ · CP-MSG-FLOOR-RELEASE③ — ${how}: 다음 화자 TAKEN 이 확인 → no_permission · T100 정지`)
     a.f.dispose()
+    const k = await enterPrel()
+    k.rx(C.buildAck({ of: C.Type.RELEASE, room: R }))
+    assert.deepEqual([k.f.st.cs, k.f.snapshot().phase, FLR.armed(k.f.st)], ['NOPERM', 'no_permission', []], `C-proc-RULE-FLR-PROC-PERM-RELEASE③ · C-proc-RULE-FLR-PROC-REVOKE③ — ${how}: 서버 ACK(12=4)이 확인 → no_permission`)
+    k.f.dispose()
     const b = await enterPrel()
     const n = b.sent.length
     await tick(FLR.TIMER_MS.T100 + 40)
@@ -1462,6 +1479,10 @@ test('CP-TIMER-T101 · CP-TIMER-T100 · CP-TIMER-T104 · CP-TIMER-T132 — 클�
   const prel = FLR.release(preq)!.s
   assert.equal(on(prel, 'T100'), true, 'CP-TIMER-T100① — RELEASE 송신과 함께 시작')
   for (const m of [I, TK] as FLR.Rx[]) assert.equal(on(FLR.receive(prel, m).s, 'T100'), false, `CP-MSG-FLOOR-RELEASE③ · CP-TIMER-T100② — 그 방 ${m.t} 에 정지(확인 TAKEN · IDLE 수신)`)
+  const AK = { t: 'ACK', of: C.Type.RELEASE } as const
+  const acked = FLR.receive(prel, AK).s
+  assert.deepEqual([acked.cs, on(acked, 'T100')], ['NOPERM', false], 'CP-TIMER-T100② — 서버 ACK(12=4)에 정지')
+  assert.equal(on(FLR.receive(prel, { t: 'ACK', of: C.Type.REQUEST }).s, 'T100'), true, 'CP-TIMER-T100② — 다른 메시지의 ACK 에는 안 멈춘다')
   s = prel
   for (let i = 0; i < 2; i++) s = FLR.expire(s, 'T100')!.s
   assert.equal(FLR.expire(s, 'T100')!.s.cs, 'NOPERM', 'CP-TIMER-T100③ — RELEASE 3회(처음 포함) 뒤 no_permission')
@@ -1493,6 +1514,7 @@ const RX = {
   TK: (speaker: string, seq = 1) => ({ t: 'TAKEN', ack: true, speaker, seq }),
   I: (seq = 2) => ({ t: 'IDLE', seq }),
   RV: (cause: number) => ({ t: 'REVOKE', cause }),
+  AK: { t: 'ACK', of: C.Type.RELEASE },
 } as const
 const outsOf = (st: FLR.Step | null): string[] => (st?.out ?? []).map((o) => o.t)
 const acksOf = (st: FLR.Step | null): string[] => (st?.ack ?? []).map((a) => a.of)
@@ -1540,7 +1562,7 @@ test('C-proc-RULE-FLR-PROC-PREQ-RELEASE — 요청 중 뗌: RELEASE · T101→T1
   assert.deepEqual([outsOf(st), st.s.cs, FLR.armed(st.s)], [['RELEASE'], 'PREL', ['T100']], 'C-proc-RULE-FLR-PROC-PREQ-RELEASE① — RELEASE 1 · T101 정지 · T100 시작')
   const late = FLR.receive(st.s, RX.G as FLR.Rx)
   assert.deepEqual([acksOf(late), outsOf(late), late.s.cs, FLR.armed(late.s), late.fx.includes('mic.open')], [['GRANTED'], [], 'PREL', ['T100'], false], 'C-proc-RULE-FLR-PROC-PREQ-RELEASE② — 늦은 GRANTED → ACK 만 · 상태 유지 · 마이크 0')
-  for (const m of [taken('u9'), idle()]) {
+  for (const m of [C.buildAck({ of: C.Type.RELEASE, room: R }), taken('u9'), idle()]) {
     const u = unit()
     await pressed(u)
     await u.f.release()
@@ -1648,6 +1670,12 @@ test('C-proc-RULE-FLR-PROC-QUEUED-CANCEL — 대기 철회: RELEASE · T100 · T
   await u.f.release()
   u.rx(taken('u7', 2))
   assert.deepEqual([u.f.snapshot().phase, FLR.armed(u.f.st)], ['no_permission', []], 'C-proc-RULE-FLR-PROC-QUEUED-CANCEL③ — 서버의 확인 TAKEN(unicast · seq+1) → no_permission')
+  const k = unit()
+  set(k, { cs: 'QUEUED', sub: 'WAIT', want: true })
+  await k.f.release()
+  k.rx(C.buildAck({ of: C.Type.RELEASE, room: R }))
+  assert.deepEqual([k.f.snapshot().phase, FLR.armed(k.f.st)], ['no_permission', []], 'C-proc-RULE-FLR-PROC-QUEUED-CANCEL③ — 서버의 ACK(12=4) → no_permission')
+  k.f.dispose()
   const n = u.sent.length
   await tick(FLR.TIMER_MS.T100 * FLR.COUNTS.C100 + 100)
   assert.deepEqual(msgs(u.sent.slice(n)), [], 'C-proc-RULE-FLR-PROC-QUEUED-CANCEL③ — 확인 뒤 T100 재전송 · 소진 길 0')
@@ -1705,9 +1733,9 @@ test('C-proc-RULE-FLR-PROC-TAKEN-IDLE — 허가 없음 · 대기의 TAKEN/IDLE 
   p.f.dispose()
 })
 
-test('C-proc-RULE-FLR-PROC-PREL-CONFIRM — 놓는 중 IDLE · TAKEN(남 · 대기 철회 확인)은 모두 확인 — T100 정지 · no_permission', () => {
+test('C-proc-RULE-FLR-PROC-PREL-CONFIRM — 놓는 중 서버 ACK · IDLE · TAKEN(남 · 대기 철회 확인)은 모두 확인 — T100 정지 · no_permission', () => {
   const prel = FLR.release(FLR.receive(preqSt(), RX.G as FLR.Rx).s)!.s
-  for (const m of [RX.I(), RX.TK('u9'), RX.TK('u7', 3)] as FLR.Rx[]) {
+  for (const m of [RX.AK, RX.I(), RX.TK('u9'), RX.TK('u7', 3)] as FLR.Rx[]) {
     const st = FLR.receive(prel, m)
     assert.deepEqual([st.s.cs, FLR.armed(st.s)], ['NOPERM', []], `C-proc-RULE-FLR-PROC-PREL-CONFIRM①② — ${m.t}: T100 정지 · no_permission`)
   }

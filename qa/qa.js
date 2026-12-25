@@ -19,10 +19,31 @@ const OriginalPc = window.RTCPeerConnection
 window.RTCPeerConnection = function (config) {
   const pc = new OriginalPc(config)
   seenPcs.push(pc)
+  // 협상 왕복 = 상대 설명을 넣은 수(setRemoteDescription) — 재협상이 돌았나를 연결마다 센다
+  pc.qaRounds = 0
+  const setRemote = pc.setRemoteDescription.bind(pc)
+  pc.setRemoteDescription = (...x) => { pc.qaRounds += 1; return setRemote(...x) }
   if (tapWorker) tapPc(pc)
   return pc
 }
 window.RTCPeerConnection.prototype = OriginalPc.prototype
+
+// ★시험 전용 관측 — 나간 요청 프레임(연:TRN 8바이트 머리 뒤 JSON)을 적고, 원치 않은 끊김을 흉내 낼 손잡이를 잡는다.
+const sentReqs = []
+const seenWs = []
+const OriginalWs = window.WebSocket
+window.WebSocket = class extends OriginalWs {
+  constructor(...x) { super(...x); seenWs.push(this) }
+  send(data) {
+    const b = data instanceof ArrayBuffer ? new Uint8Array(data) : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : null
+    if (b && b.length >= 8 && (b[1] & 3) === 0) {
+      // 몸이 없는 요청(RESUME 처럼)도 적는다
+      sentReqs.push({ at: Date.now(), op: (b[2] << 8) | b[3], body: b.length > 8 ? JSON.parse(new TextDecoder().decode(b.subarray(8))) : {} })
+      if (sentReqs.length > 500) sentReqs.shift()
+    }
+    return super.send(data)
+  }
+}
 
 const state = {
   client: null,
@@ -100,7 +121,7 @@ function tapPc(pc) {
 // 시험에서는 하니스(node)가 그 자리를 맡아 토큰을 넣어 준다.
 
 const qa = {
-  async connect({ base, token, pcMode, iceTcp, dropUdpCandidate, publishDefaults, adaptiveStream, frameTap, pttTailMs, sdkFrameTap, audioRed }) {
+  async connect({ base, token, pcMode, iceTcp, dropUdpCandidate, publishDefaults, adaptiveStream, frameTap, pttTailMs, sdkFrameTap, audioRed, opusFmtpDefault }) {
     if (frameTap) startFrameTap(typeof frameTap === 'object' ? frameTap.rxShiftMs : 0, typeof frameTap === 'object' ? frameTap.txJitter : null)
     // ★QA 전용 실험 손잡이 — 브라우저가 ICE-TCP 를 할 수 있는지 가른다.
     qaUdp(!dropUdpCandidate)
@@ -110,7 +131,7 @@ const qa = {
     // 연:RULE-LINK-SDP-1PC-MODE — `pc_mode` 는 붙기 전에 정해진다. 시험이 모드를 지정하는 자리가 여기다.
     // ★`iceTcp` 는 QA 스위치(__qaSetTcpCandidate) — 서버가 알린 tcp_port 를 후보로 낼지.
     // ★`pttTailMs` · `sdkFrameTap` 는 SDK 옵션 그대로(말끝 길이 · SDK 프레임 통과 변환 켬/끔 — 결함 주입 · 부하 A/B) · `frameTap` 은 이 하네스의 시험 계측(위)
-    const client = createClient({ base, token, ...(pcMode ? { pcMode } : {}), ...(publishDefaults ? { publishDefaults } : {}), ...(adaptiveStream === false ? { adaptiveStream: false } : {}), ...(typeof pttTailMs === 'number' ? { pttTailMs } : {}), ...(typeof sdkFrameTap === 'boolean' ? { frameTap: sdkFrameTap } : {}), ...(typeof audioRed === 'boolean' ? { audioRed } : {}) })
+    const client = createClient({ base, token, ...(pcMode ? { pcMode } : {}), ...(publishDefaults ? { publishDefaults } : {}), ...(adaptiveStream === false ? { adaptiveStream: false } : {}), ...(typeof pttTailMs === 'number' ? { pttTailMs } : {}), ...(typeof sdkFrameTap === 'boolean' ? { frameTap: sdkFrameTap } : {}), ...(typeof audioRed === 'boolean' ? { audioRed } : {}), ...(opusFmtpDefault ? { opusFmtpDefault } : {}) })
     state.client = client
     client.on('track', (room, t) => {
       state.tracks.set(t.id, { track: t, roomId: room.id })
@@ -123,12 +144,16 @@ const qa = {
         const el = document.createElement('video')
         el.id = `v-${t.id}`
         el.muted = true
+        el.qaLoads = 0
+        el.addEventListener('loadstart', () => { el.qaLoads += 1 })
         document.getElementById('tiles').appendChild(el)
         t.attach(el)
         state.elements.set(t.id, el)
       }
     })
     client.on('closed', (e) => note('closed', e))
+    client.media.devices.on('change', (e) => note('deviceChange', { added: e.added.map((d) => d.deviceId), removed: e.removed.map((d) => d.deviceId), list: e.list.map((d) => d.deviceId) }))
+    client.on('audioPlayback', (ok) => note('audioPlayback', { ok }))
     state.transitions = []
     client.diagnostics.setLogLevel('debug')
     client.diagnostics.on('transition', (t) => { state.transitions.push(t); if (state.transitions.length > 2000) state.transitions.shift() })
@@ -197,8 +222,8 @@ const qa = {
   /** 연:CHAT.op.CATCHUP — 앱이 부른다 · 못 받은 것은 그 뒤 messages{catchup} 으로 온다(events 'chat'). */
   async chatCatchup(q) { await state.client.chat.catchup(q ?? {}) },
 
-  async enableMic() {
-    const t = await state.client.media.enableMicrophone()
+  async enableMic(opts) {
+    const t = await state.client.media.enableMicrophone(opts ?? {})
     return { id: t.trackId, state: t.state, duplex: t.duplex, server: t.server }
   },
 
@@ -481,6 +506,21 @@ const qa = {
   killSource() {
     for (const t of state.client.media.tracks) t.mediaStreamTrack.stop()
     return state.client.media.tracks.length
+  },
+
+  /** ★진단 — 내 오디오 송신이 지금 쓰는 코덱의 fmtp(협상 결과 — 통계의 codec 행). 판정하지 않는다. */
+  async audioFmtp() {
+    const t = state.client.media.tracks.find((x) => x.kind === 'audio')
+    const rows = [...(await t.getStats()).values()]
+    const out = rows.find((r) => r.type === 'outbound-rtp')
+    return rows.find((r) => r.type === 'codec' && r.id === out?.codecId)?.sdpFmtpLine ?? null
+  },
+
+  /** ★진단 — 내 트랙마다 제 getStats 가 낸 outbound-rtp 행의 종류들. 판정하지 않는다. */
+  async localReports() {
+    const out = []
+    for (const t of state.client.media.tracks) out.push({ kind: t.kind, rows: [...(await t.getStats()).values()].filter((r) => r.type === 'outbound-rtp').map((r) => r.kind) })
+    return out
   },
 
   /** ★진단 — 내 송신 SSRC 들(outbound-rtp · 종류별). 판정하지 않는다. */
@@ -780,6 +820,28 @@ const qa = {
     const c = state.client
     if (!c) return null
     return { logs: c.diagnostics.logs().slice(-200), transitions: state.transitions.slice(-300) }
+  },
+
+  /** ★진단 — 나간 요청(op 번호 · 몸). 판정하지 않는다. */
+  sent(op) { return op ? sentReqs.filter((r) => r.op === op) : sentReqs },
+  /** ★진단 — 지금까지 만든 연결마다 협상 왕복 수 · 닫힘. 판정하지 않는다. */
+  rounds() { return seenPcs.map((pc) => ({ rounds: pc.qaRounds, closed: pc.signalingState === 'closed' })) },
+  /** ★원치 않은 WS 끊김 흉내 — 앱의 나감이 아니라 소켓만 닫는다(SDK 는 다시 붙어 이어받는다) */
+  cutSocket() { const w = seenWs.at(-1); w?.close(); return Boolean(w) },
+  /** ★받는 트랙에 보기를 붙여 본다 — 던지면 분류 이름을 돌려준다 */
+  tryAttach(trackId) {
+    const el = document.createElement('audio')
+    try { state.tracks.get(trackId).track.attach(el); return { thrown: null, src: el.srcObject !== null } } catch (e) { return { thrown: e?.category ?? String(e), src: el.srcObject !== null } }
+  },
+  detach(trackId) { const el = state.elements.get(trackId); state.tracks.get(trackId).track.detach(el); return el.srcObject === null },
+  attachAgain(trackId) { state.tracks.get(trackId).track.attach(state.elements.get(trackId)) },
+  /** ★진단 — 그 타일에 영상이 새로 걸린 수(loadstart — srcObject 를 넣을 때마다 하나). 판정하지 않는다. */
+  tileLoads(trackId) { return state.elements.get(trackId).qaLoads },
+  /** ★진단 — 그 타일이 지금 그리는 그림의 가장 밝은 값(0 이면 검은 화면). 판정하지 않는다. */
+  tileLuma(trackId) {
+    const c = new OffscreenCanvas(32, 18).getContext('2d')
+    c.drawImage(state.elements.get(trackId), 0, 0, 32, 18)
+    return Math.max(...c.getImageData(0, 0, 32, 18).data.filter((_, i) => i % 4 !== 3))
   },
 
   events(kind) { return kind ? state.events.filter((e) => e.kind === kind) : state.events },
