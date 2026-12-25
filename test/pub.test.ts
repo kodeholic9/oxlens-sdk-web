@@ -323,6 +323,34 @@ test('SD-EFFECT-PUB-APP-PUBLISH-FAILED — 위 효과 app.publish_failed → pub
   } finally { spy.restore() }
 })
 
+test('SD-EFFECT-PUB-APP-PUBLISH-FAILED — 송신 시작 실패(sender 에 얹기 · PUB.C.REGISTERED.attach_fail)도 acquired 로 되돌린다 · 서버에 선 발행은 remove 1 · 트랜시버 방향 · 재협상 그대로 · 같은 트랙을 다시 켤 수 있다', async () => {
+  const spy = spyOn()
+  try {
+    const x = await pubUp()
+    const [a] = await x.r.c.media.acquire({ microphone: true })
+    const failed: unknown[] = []
+    a!.on('publishFailed', (e) => failed.push(e))
+    const p = x.r.c.media.publish(a!).catch((e: unknown) => e)
+    await tick(); await drain(x.r)
+    const slot = x.peer.slots[0]!, put = slot.transceiver.sender.replaceTrack
+    slot.transceiver.sender.replaceTrack = () => Promise.reject(new Error('InvalidModificationError'))
+    const built = x.peer.assembled
+    answerAdd(x, 't-mic'); await tick(); await tick()
+    const e = await p
+    assert.equal(planOf(spy, 'attach').label, 'PUB.C.REGISTERED.attach_fail', '전제 — 얹기 실패 갈래')
+    assert.ok(e instanceof OxLensError && e.category === 'negotiation', 'SD-EFFECT-PUB-APP-PUBLISH-FAILED — 기다리던 publish reject(negotiation)')
+    assert.equal(failed.length, 1, 'SD-EFFECT-PUB-APP-PUBLISH-FAILED — publishFailed 하나')
+    assert.deepEqual([a!.state, a!.owner, nav.gum[0]!.track.stops], ['acquired', 'app', 0], 'SD-EFFECT-PUB-APP-PUBLISH-FAILED — acquired(registered 에 남지 않는다) · owner app · 정지 0')
+    assert.deepEqual(pubReqs(x, 'remove').map((b) => b.track_ids), [['t-mic']], 'SD-EFFECT-PUB-APP-PUBLISH-FAILED — 서버에 선 발행을 지운다(remove 1)')
+    assert.deepEqual([slot.transceiver.direction, x.peer.deactivated.length, x.peer.assembled], ['sendonly', 0, built], 'SD-EFFECT-PUB-APP-PUBLISH-FAILED — 트랜시버 방향 그대로 · 재협상 0')
+    answerLast(x, Op.PUBLISH_TRACKS); await tick()
+    slot.transceiver.sender.replaceTrack = put
+    const q = x.r.c.media.publish(a!)
+    await settlePublish(x, 't-mic2')
+    assert.equal((await q).state, 'sending', '같은 트랙을 다시 발행할 수 있다')
+  } finally { spy.restore() }
+})
+
 test('C-proc-PUB.C.STAGED.pub_ok — PUBLISH_TRACKS 성공이면 REGISTERED(sending) · 실패면 잡은 트랜시버를 되돌린다(유령 발행 0 · remove 송신 0)', async () => {
   const x = await pubUp()
   const [a] = await x.r.c.media.acquire({ microphone: true })

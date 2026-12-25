@@ -111,7 +111,7 @@ node examples/web/server.mjs --https     # 찍히는 https://<LAN IP>:5590 을 �
 | `LocalTrack` | 내가 보내는 트랙 | `trackId` · `state` · `muted` · `duplex` · `mediaStreamTrack` |
 | `RemoteTrack` | 받는 트랙 | `attach(el)` · `detach()` · `setLayer()` · `volume` · `userId` · `type`(individual · slot) · 이벤트 `ended` · `active` |
 | `OxLensError` | 모든 실패 | `code` · `name` · `category` · `retryable` |
-| `client.chat` | 채팅(공간) — 방 입장과 무관 | `send(spaceId, content, {msgId})` · `history(spaceId, {after · before · limit})` · `spaces()` · `spaceList` · `view()` · `focus()` · `enabled` · 이벤트 `messages`(배열 + 출처 live · catchup · history) · `spaces` |
+| `client.chat` | 채팅(공간) — 방 입장과 무관 | `send(spaceId, content, {msgId})` · `history(spaceId, {after · before · limit})` · `spaces()` · `spaceList` · `view()` · `catchup()` · `enabled` · 이벤트 `messages`(배열 + 출처 live · catchup · history) · `spaces` |
 | `client.diagnostics` | 진단 | `logs()` · `setLogLevel()` · `probe()` · 이벤트 `transition` |
 
 `ClientOptions` 의 손잡이(연결 방식 `pcMode` · `adaptiveStream` · 복구 시계 등)는 [`src/domain/defaults.ts`](src/domain/defaults.ts) 에 있다.
