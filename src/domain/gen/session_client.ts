@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/ses/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 bb379d5644db2539 · 영역 SES 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 f18d347fd3827a94 · 영역 SES 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
@@ -154,6 +154,9 @@ export function bindRes(s: St, m: { readonly code: number; readonly heartbeat_in
   if (m.code === 2002) {
     return done(s, { ...s, cs: 'DISCONNECTED', sock: 'CLOSED', wait: 'NONE' }, 'SES.C.RESUMING.bind_2002', [], ['app.disconnected'], [{ fx: 'floor.down_all', to: 'FLR', at: 'all' }, { fx: 'rooms.close_all', to: 'ROOM', at: 'all' }, { fx: 'media.close_all', to: 'LINK', at: 'all' }], [])
   }
+  if (m.part === 'fail' && m.code < 2000) {
+    return done(s, { ...s, cs: 'DISCONNECTED', sock: 'CLOSED', wait: 'NONE' }, 'SES.C.RESUMING.bind_1xxx', [], ['app.bug'], [{ fx: 'floor.down_all', to: 'FLR', at: 'all' }, { fx: 'rooms.close_all', to: 'ROOM', at: 'all' }, { fx: 'media.close_all', to: 'LINK', at: 'all' }], [])
+  }
   if (m.part === 'fail') {
     return done(s, { ...s, sock: 'CLOSED', wait: 'NONE' }, 'SES.C.RESUMING.bind_fail', [], [], [], [])
   }
@@ -195,9 +198,11 @@ export function late(s: St): Step | null {
   return done(s, { ...s, late: true }, 'SES.C.RESUMING.window_passed', [], [], [], [])
 }
 
-/** 앱이 연결을 끊는다(RULE-SES-LEAVE-PROC) (앱: 앱이 연결을 끊는다) — 받는 상태 밖이면 null(사건이 없던 것) */
-export function disconnect(s: St): Step | null {
-  if (!(s.cs !== 'DISCONNECTED')) return null
+/** 앱이 연결을 끊는다(RULE-SES-LEAVE-PROC) (앱: 앱이 연결을 끊는다) */
+export function disconnect(s: St): Step {
+  if (s.cs === 'DISCONNECTED') {
+    return done(s, s, 'SES.C.DISCONNECTED.disconnect', [], [], [{ fx: 'rooms.close_all', to: 'ROOM', at: 'all' }], [])
+  }
   if (s.cs === 'ACTIVE') {
     return done(s, { ...s, cs: 'DISCONNECTED', sock: 'CLOSED', wait: 'NONE', hb: false }, 'SES.C.ACTIVE.disconnect', [{ ws: 'LEAVE', part: 'req' }], ['app.disconnected'], [{ fx: 'floor.down_all', to: 'FLR', at: 'all' }, { fx: 'rooms.close_all', to: 'ROOM', at: 'all' }, { fx: 'media.close_all', to: 'LINK', at: 'all' }], [])
   }
