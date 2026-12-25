@@ -28,6 +28,8 @@ export class Relay {
   private fronts = new Map<string, dgram.Socket>()
   rate = 0
   dir: 'down' | 'up' = 'down'
+  /** 켜면 종류 · 방향을 가리지 않고 다 버린다 — UDP 길만 막힌 망(WS 는 산다) */
+  cut = false
   private rnd = rng(0)
   dropped = 0
   passed = 0
@@ -45,6 +47,7 @@ export class Relay {
   }
 
   private keep(m: Buffer, dir: 'down' | 'up'): boolean {
+    if (this.cut) return false
     if (isRtp(m) && m.length > 60) { this.len[dir][0] += m.length; this.len[dir][1] += 1 }
     if (isRtp(m)) { const k = `${dir}:pt${m[1]! & 0x7f}:pad${(m[0]! & 0x20) ? 1 : 0}:${m.length < 100 ? 's' : m.length < 220 ? 'm' : 'l'}`; this.kinds.set(k, (this.kinds.get(k) ?? 0) + 1) }
     if (dir !== this.dir || !isRtp(m)) return true

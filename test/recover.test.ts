@@ -195,6 +195,30 @@ for (const [code, name] of [[2009, 'SESSION_REVOKED'], [5004, 'SERVER_SHUTDOWN']
   })
 }
 
+test('연:DEV-SES-FRESH-REJOIN · 연:RULE-SES-REBUILD-JITTER — 다시 들어가기를 늦춰 둔 동안 또 끊기면 그 시계는 버린다 · 새 세션이 새로 뽑아 들어간다', async () => {
+  const rnd = mock.method(Math, 'random', () => 0.99)
+  try {
+    const r = await up({ massJitterMs: 60 })
+    const h = await enter(r, 'r1')
+    const cut = async (ws: FakeWS): Promise<void> => { ws.notify(Op.LEAVE, { code: 2009, name: 'SESSION_REVOKED', permanent: false }); ws.close(); await tick(5) }
+    await cut(r.ws)
+    const ws2 = await next(r.ws)
+    ws2.open(); await tick()
+    ws2.reply(Op.BIND, { ...BIND_OK, session_id: 's-2' }); await tick(5)
+    assert.deepEqual([r.c.session.state, ws2.requests(Op.ROOM_JOIN).length], ['active', 0], 'stand check — 새 세션이 섰고 다시 들어가기는 아직 늦춰져 있다')
+    await cut(ws2)
+    const ws3 = await next(ws2)
+    await tick(120)
+    assert.equal(h.state, 'joining', '연결 전에는 들어가기를 시작하지 않고 표시만 남는다')
+    ws3.open(); await tick()
+    ws3.reply(Op.BIND, { ...BIND_OK, session_id: 's-3' }); await tick(5)
+    assert.equal(ws3.requests(Op.ROOM_JOIN).length, 0, '새 재구축이 새로 뽑은 만큼 늦춘다')
+    await tick(120)
+    assert.equal(ws3.requests(Op.ROOM_JOIN).length, 1, '그 뒤 다시 들어간다')
+    await r.c.close()
+  } finally { rnd.mock.restore() }
+})
+
 test('연:DEV-SES-NET-CHANGE-PROBE — 망 바뀜 신호는 방이 없어도 WS 를 바로 점검한다 · 답이 없으면 닫고 다시 붙는다 · 재접속 중의 신호는 대기를 줄이지 않는다', async () => {
   const g = globalThis as unknown as { window?: unknown }
   const prev = g.window

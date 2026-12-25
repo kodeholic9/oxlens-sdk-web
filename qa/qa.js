@@ -157,6 +157,7 @@ const qa = {
     state.transitions = []
     client.diagnostics.setLogLevel('debug')
     client.diagnostics.on('transition', (t) => { state.transitions.push(t); if (state.transitions.length > 2000) state.transitions.shift() })
+    client.on('link', (l) => note('link', { server: l.server, state: l.state, attempt: l.attempt, cause: l.cause ?? null }))
     client.on('session', (s) => note('session', { state: s.state, recovering: s.recovering }))
     client.chat.on('messages', (spaceId, msgs, source) => note('chat', { spaceId, source, msgs: msgs.map((m) => ({ msgId: m.msgId, userId: m.userId, t: m.t, content: m.content, ...(m.kind ? { kind: m.kind, target: m.target } : {}), ...(m.ref ? { ref: m.ref } : {}), ...(m.file ? { file: m.file } : {}), ...(m.edited ? { edited: true } : {}), ...(m.deleted ? { deleted: true } : {}), ...(m.reactions && Object.keys(m.reactions).length ? { reactions: m.reactions } : {}) })) }))
     client.chat.on('spaces', (spaces) => note('chatSpaces', spaces))
@@ -826,6 +827,8 @@ const qa = {
   sent(op) { return op ? sentReqs.filter((r) => r.op === op) : sentReqs },
   /** ★진단 — 지금까지 만든 연결마다 협상 왕복 수 · 닫힘. 판정하지 않는다. */
   rounds() { return seenPcs.map((pc) => ({ rounds: pc.qaRounds, closed: pc.signalingState === 'closed' })) },
+  /** 앱이 다시 접속한다(SDK 표면 그대로 — 포기한 뒤의 접속은 앱이 부른다) */
+  async reconnect() { await state.client.connect() },
   /** ★원치 않은 WS 끊김 흉내 — 앱의 나감이 아니라 소켓만 닫는다(SDK 는 다시 붙어 이어받는다) */
   cutSocket() { const w = seenWs.at(-1); w?.close(); return Boolean(w) },
   /** ★받는 트랙에 보기를 붙여 본다 — 던지면 분류 이름을 돌려준다 */

@@ -215,8 +215,7 @@ export class Core {
     this.chatInbox.push({ t: 'closed' })
     this.media.closeForApp()
     this.watchPage(false)
-    this.jitter?.stop()
-    this.jitterRooms.clear()
+    this.dropJitter()
   }
 
   /** 연결 전 · 복구 중 요청은 기다린다(SDK:RULE-API-ASYNC) · 끝난 세션이면 closed */
@@ -466,7 +465,7 @@ export class Core {
   private seam(fx: SES.SeamFx): void {
     switch (fx) {
       case 'floor.down_all': for (const r of this.rooms.values()) r.floor.down(); break
-      case 'rooms.down_all': for (const r of [...this.rooms.values()]) r.downAll(); break
+      case 'rooms.down_all': this.dropJitter(); for (const r of [...this.rooms.values()]) r.downAll(); break
       case 'rooms.close_all': for (const r of [...this.rooms.values()]) r.closeAll(); break
       case 'media.close_all': for (const l of [...this.links.values()]) l.closeAll(); break
       case 'media.repair': for (const l of this.links.values()) l.repair(); break
@@ -491,6 +490,12 @@ export class Core {
       this.jitterRooms.clear()
       for (const r of due) if (this.rooms.get(r.id) === r) r.rejoin()
     })
+  }
+
+  /** 늦춰 둔 다시 들어가기를 버린다 — 세션이 또 내려가면 새 세션의 재구축이 새로 뽑는다(연결 전에 울리면 그 입장은 새 세션이 서며 버려진다) */
+  private dropJitter(): void {
+    this.jitter?.stop()
+    this.jitterRooms.clear()
   }
 
   private resumeSnapshots(): void {
