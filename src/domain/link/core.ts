@@ -14,6 +14,10 @@ import { TableStore } from './table.js'
 
 export type LinkState = 'connecting' | 'up' | 'wobbly' | 'restarting' | 'rebuilding' | 'lost' | 'closed'
 
+/**
+ * 서버마다 연결 상태(SDK:IMPL-SES-API `link`). `lost` = 그 서버의 미디어를 포기했다 — 방은 남아 있고, 방을 나갔다 다시 들어가면 새로 세운다.
+ * ★`lost` 인 동안 서버가 재기동하면 SDK 가 모를 수 있어 그 서버 방들의 명단과 상태가 옛것일 수 있다 — 나갔다 다시 들어가면 맞는다(연:DEV-LINK-GIVE-UP).
+ */
 export interface LinkInfo {
   readonly server: string
   readonly state: LinkState

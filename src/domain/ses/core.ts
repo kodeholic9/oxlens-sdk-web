@@ -559,10 +559,11 @@ export class Core {
 
   localsOn(sfuId: string | null): LocalCore[] { return this.media.on(sfuId) }
 
-  /** 토큰을 싣는 HTTP 하나 — 401 이면 새 토큰으로 한 번 다시 보낸다 · 토큰을 못 구하면 이 요청만 auth 로 실패한다(연:DEV-SES-TOKEN-PROVIDER) */
+  /** 토큰을 싣는 HTTP 하나 — 실을 토큰이 없으면 보내기 전에 구한다(막 받은 토큰이 401 이면 다시 부르지 않는다) · 401 이면 새 토큰으로 한 번 다시 보낸다 · 토큰을 못 구하면 이 요청만 auth 로 실패한다(연:DEV-SES-TOKEN-PROVIDER) */
   private async withToken<R extends { readonly status: number }>(send: (auth: Record<string, string>) => Promise<R>, first?: Record<string, string>): Promise<R> {
     const used = this.token
-    const bearer = (t: string): Record<string, string> => (t ? { Authorization: `Bearer ${t}` } : {})
+    const bearer = (t: string): Record<string, string> => ({ Authorization: `Bearer ${t}` })
+    if (!first && used === '') return send(bearer(await this.freshToken(used)))
     const r = await send(first ?? bearer(used))
     if (r.status !== 401) return r
     return send(bearer(await this.freshToken(used)))

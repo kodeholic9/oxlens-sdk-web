@@ -125,6 +125,46 @@ test('SD-EFFECT-SES-TOKEN-FETCH①② · CP-CODE-TOKEN-EXPIRED③ — HTTP 둘�
   } finally { http.restore() }
 })
 
+test('SD-API-CLIENT-LIST-ROOMS② · SDK:IMPL-SES-API — 접속 전 HTTP 에 토큰이 없으면 보내기 전에 구한다 · 토큰 없이 나간 요청 0 · 막 받은 토큰이 401 이면 다시 부르지 않는다 · 못 구하면 요청 0', async () => {
+  let give: string | null = 'tok-1'
+  let asks = 0
+  const http = httpMock((_u, h) => (h['Authorization'] === 'Bearer tok-1' ? { status: 200, body: { rooms: [] } } : { status: 401, body: FAIL(2003, 'TOKEN_EXPIRED') }))
+  const make = (): OxLensClient => createClient({ base: 'https://hub.example', tokenProvider: async () => { asks++; return give }, pcMode: '2pc' })
+  try {
+    const c = make()
+    await Promise.all([c.listRooms(), c.listRooms()])
+    assert.deepEqual([asks, http.calls.map((x) => x.headers['Authorization'])], [1, ['Bearer tok-1', 'Bearer tok-1']], '둘이 함수 하나를 함께 기다린다')
+    asks = 0; http.calls.length = 0; give = 'bad'
+    const e = await make().listRooms().catch((x: unknown) => x)
+    assert.deepEqual([(e as OxLensError).category, asks, http.calls.length], ['auth', 1, 1])
+    asks = 0; http.calls.length = 0; give = null
+    const n = await make().listRooms().catch((x: unknown) => x)
+    assert.deepEqual([(n as OxLensError).name, asks, http.calls.length], ['TOKEN_REFUSED', 1, 0])
+  } finally { http.restore() }
+})
+
+test('SDK:IMPL-SES-API closed — 토큰 함수가 null 이면 TOKEN_REFUSED · retryable false 로 곧바로 · 끝내 못 구하면 TOKEN_FAILED · retryable true', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    for (const [name, give, retryable, asks] of [
+      ['TOKEN_REFUSED', async () => null, false, 1],
+      ['TOKEN_FAILED', async () => { throw new Error('백엔드가 안 닿는다') }, true, SES.LADDER.waits.length],
+      ['TOKEN_FAILED', async () => 'old', true, SES.LADDER.waits.length],
+    ] as [string, () => Promise<string | null>, boolean, number][]) {
+      const t = timed()
+      let ws = await timedUp(t)
+      t.asks = 0; t.give = give
+      ws.close(); await flush()
+      for (let i = 0; i < 4000 && !t.closed.length; i++) {
+        if (last() !== ws && last().readyState === 0) { ws = last(); ws.open(); await flush(); ws.reply(Op.BIND, FAIL(2003, 'TOKEN_EXPIRED'), false); await flush() }
+        await wait(100)
+      }
+      assert.deepEqual(t.closed, [{ code: 0, name, retryable }], `${name}(${t.asks})`)
+      assert.ok(retryable ? t.asks > 1 && t.asks <= asks : t.asks === asks, `함수를 부른 수 ${t.asks}`)
+    }
+  } finally { mock.timers.reset() }
+})
+
 // ══ 다시 붙기 ═══════════════════════════════════════════════════════════════════════════
 
 test('SD-ENTRY-SES-CONNECT①②③④ — 복구 중 connect() 는 남은 대기를 건너뛰고 새 소켓 하나(횟수 그대로) · 시도 중이면 새 소켓 0 · 어느 길로 붙든 그 호출이 끝난다', async () => {
@@ -343,6 +383,62 @@ test('연:DEV-ROOM-LEAVE-OFFLINE · 연:ROOM.C.NONE.resume_orphan — 끊긴 중
   assert.deepEqual([again.requests(Op.ROOM_LEAVE).map((f) => (f.body as { room_id: string }).room_id), r.c.rooms.size], [['r9'], 0], '연:ROOM.C.NONE.resume_orphan — 이쪽에 없는 방에 ROOM_LEAVE 하나')
   await r.c.close()
 })
+
+/** 소속을 받은 차례대로 바꾸는 서버 — 방에 없거나 다른 입장이면 3002(연:RULE-ROOM-JOIN-ID) */
+interface Seat { inside: Map<string, string>; log: string[]; n: number; done: Set<unknown> }
+function seatServe(r: Rig, ws: FakeWS, s: Seat, only = Infinity): number {
+  let k = 0
+  for (const f of ws.frames()) {
+    if (f.kind !== 'request' || (f.op !== Op.ROOM_JOIN && f.op !== Op.ROOM_LEAVE) || s.done.has(`${FakeWS.made.indexOf(ws)}/${f.pid}`)) continue
+    if (k++ >= only) break
+    s.done.add(`${FakeWS.made.indexOf(ws)}/${f.pid}`)
+    const { room_id: id, join_id: jid } = f.body as { room_id: string; join_id?: string }
+    if (f.op === Op.ROOM_LEAVE) {
+      const ok = s.inside.has(id) && (jid === undefined || jid === s.inside.get(id))
+      s.log.push(ok ? 'leave' : 'leave:3002')
+      if (ok) s.inside.delete(id)
+      ws.answer(f, ok ? { room_id: id, affiliation: { sub_rooms: [...s.inside.keys()], pub_room: null } } : FAIL(3002, 'NOT_IN_ROOM'), ok)
+    } else {
+      if (!s.inside.has(id)) s.inside.set(id, `j${++s.n}`)
+      s.log.push('join')
+      linkOf(r, SA)
+      ws.answer(f, joinBody(r, id, { jid: s.inside.get(id)! }))
+    }
+  }
+  return k
+}
+const seated = async (r: Rig, s: Seat): Promise<void> => { for (let i = 0; i < 12; i++) { seatServe(r, r.ws, s); await tick(2); await drain(r) } }
+const seatSnap = (s: Seat): unknown => ({ ...RESUMED, snapshot: Object.fromEntries([...s.inside.keys()].map((id) => [id, getRoom(id, 3)])) })
+
+for (const how of ['same', 'cutAgain', 'lost', 'expired', 'fresh'] as const) {
+  test(`연:DEV-ROOM-LEAVE-OFFLINE — 끊긴 중에 나가고 곧바로 다시 들어가면 퇴장이 모두 입장보다 먼저 닿는다 · 끝에는 방 안이다 (${how})`, async () => {
+    const r = await up()
+    const s: Seat = { inside: new Map([['r1', 'j-r1']]), log: [], n: 0, done: new Set() }
+    const h = await enter(r, 'r1')
+    r.ws.close(); await tick(5)
+    await h.leave()
+    const p = r.c.join('r1')
+    if (how === 'fresh') {
+      const ws = await next(r.ws)
+      ws.open(); await tick()
+      ws.reply(Op.BIND, { ...BIND_OK, session_id: 's-2' }); await tick(5)
+      s.inside.clear()
+      r.ws = ws
+    } else await resume(r, seatSnap(s))
+    if (how === 'cutAgain' || how === 'lost' || how === 'expired') {
+      await tick(5)
+      if (how === 'lost') { s.inside.delete('r1'); s.log.push('leave') } // 서버는 받았는데 응답이 안 왔다
+      r.ws.close(); await tick(5)
+      if (how === 'expired') { const sig = r.core.sig as unknown as { held: { sentAt: number }[]; checkTimeouts(): void }; assert.equal(sig.held.length, 1, 'stand check — 보낸 퇴장 하나를 들고 있다'); sig.held[0]!.sentAt -= 1e6; sig.checkTimeouts() }
+      await resume(r, seatSnap(s))
+    }
+    await seated(r, s)
+    const again = await p
+    const at = s.log.lastIndexOf('join')
+    assert.deepEqual([s.log.filter((x) => x === 'join').length, s.log.slice(at + 1), [...s.inside.keys()], again.state, again === h], [1, [], ['r1'], 'joined', false])
+    await r.c.close()
+  })
+}
 
 test('SDK:IMPL-ROOM-API — 끊긴 중의 join() 은 붙은 뒤 들어간다 · 그 사이 포기하면 closed 로 reject', async () => {
   const r = await up()

@@ -593,7 +593,7 @@ test('SD-API-CLIENT-JOIN — 기본은 listen(select:false) · talk 는 발언 �
   await r.c.close()
 })
 
-test('SD-API-CLIENT-PREVIEW · SD-API-CLIENT-LIST-ROOMS — preview 는 입장 없이 HTTP 하나(Bearer · 정원 미점유) · 401 이면 토큰 함수 하나 · 한 번 다시 · 또 401 이면 auth · listRooms 는 rec 를 싣는다', async () => {
+test('SD-API-CLIENT-PREVIEW · SD-API-CLIENT-LIST-ROOMS① — preview 는 입장 없이 HTTP 하나(Bearer · 정원 미점유) · 401 이면 토큰 함수 하나 · 한 번 다시 · 또 401 이면 auth · listRooms 는 rec 를 싣는다', async () => {
   const http = httpMock((url) => {
     if (url.endsWith('/rooms/r9')) return { status: 200, body: getRoom('r9', 3, [mem('u2', ALL, { select: true })]) }
     if (url.endsWith('/rooms/gone')) return { status: 401, body: { code: 2003, name: 'TOKEN_EXPIRED', permanent: false } }
@@ -614,8 +614,8 @@ test('SD-API-CLIENT-PREVIEW · SD-API-CLIENT-LIST-ROOMS — preview 는 입장 �
     assert.deepEqual([asks, http.calls.filter((x) => x.url.endsWith('/rooms/gone')).length], [1, 2], 'SD-API-CLIENT-PREVIEW — 401 → 토큰 함수 하나 · 한 번만 다시')
     const r = await up()
     const list = await r.c.listRooms()
-    assert.deepEqual(list.map((x) => [x.roomId, x.rec]), [['r1', true], ['r2', false]], 'SD-API-CLIENT-LIST-ROOMS — GET /rooms 의 rec 를 싣는다')
-    assert.ok(http.calls.at(-1)!.url.endsWith('/rooms'), 'SD-API-CLIENT-LIST-ROOMS — GET /rooms')
+    assert.deepEqual(list.map((x) => [x.roomId, x.rec]), [['r1', true], ['r2', false]], 'SD-API-CLIENT-LIST-ROOMS① — GET /rooms 의 rec 를 싣는다')
+    assert.ok(http.calls.at(-1)!.url.endsWith('/rooms'), 'SD-API-CLIENT-LIST-ROOMS① — GET /rooms')
     await r.c.close()
   } finally { http.restore() }
 })

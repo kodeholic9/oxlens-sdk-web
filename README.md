@@ -62,6 +62,7 @@ client.on('track', (room, t) => {
 })
 client.on('audioPlayback', (ok) => { if (!ok) showTapToEnableAudio() })   // 브라우저 자동재생 정책
 client.on('closed', (e) => showDisconnected(e.name))                      // SDK 가 재접속을 포기했다 — 다 놓았다 · 다시 붙을지는 앱이 정한다
+client.on('link', (l) => { if (l.state === 'lost') showMediaLost(l.server) })   // 그 서버의 음성 · 영상만 포기했다 — 아래 「포기한 뒤」
 
 await client.connect()
 const room = await client.join('my-room', { mode: 'talk' })   // 기본은 'listen'(듣기만)
@@ -71,6 +72,16 @@ await client.media.enableCamera()
 room.on('participants', (list) => renderRoster(list))
 window.addEventListener('pagehide', () => { void client.close() })
 ```
+
+**포기한 뒤** — SDK 는 정한 횟수만큼 스스로 다시 해 보고, 안 되면 놓고 앱에 알린다. 그 뒤로는 스스로 다시 하지 않는다.
+
+| 알림 | 무엇을 잃었나 | 앱이 할 일 |
+|---|---|---|
+| `closed` · `retryable: true` | 전부(WS · 방 · 음성 · 영상). 다시 해 볼 만하다 | 재시도 버튼 — `connect()` 뒤 방에 다시 들어간다 |
+| `closed` · `retryable: false` | 전부. 다시 붙어도 소용없다. 토큰 함수가 `null` 을 줬으면 `name` 이 `TOKEN_REFUSED` 다 | 다시 로그인하는 화면 |
+| `link` · `state: 'lost'` | 그 서버의 음성 · 영상만. WS 와 방은 남아 있다 | 그 서버의 방을 나갔다 다시 들어간다 |
+
+`link` 가 `lost` 인 서버의 방은 명단과 상태를 믿지 않는다. 그 사이 서버가 재기동하면 SDK 가 모를 수 있어 옛 명단이 남는다. 방을 나갔다 다시 들어가면 맞는다.
 
 무전(PTT)은 방 핸들의 `ptt` 로 한다.
 
