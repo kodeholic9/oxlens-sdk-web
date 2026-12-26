@@ -133,13 +133,13 @@ test('SD-API-CLIENT-LIST-ROOMS② · SDK:IMPL-SES-API — 접속 전 HTTP 에 �
   try {
     const c = make()
     await Promise.all([c.listRooms(), c.listRooms()])
-    assert.deepEqual([asks, http.calls.map((x) => x.headers['Authorization'])], [1, ['Bearer tok-1', 'Bearer tok-1']], '둘이 함수 하나를 함께 기다린다')
+    assert.deepEqual([asks, http.calls.map((x) => x.headers['Authorization'])], [1, ['Bearer tok-1', 'Bearer tok-1']], 'SD-API-CLIENT-LIST-ROOMS② — 보내기 전에 함수 하나를 함께 기다린다 · 토큰 없이 나간 요청 0')
     asks = 0; http.calls.length = 0; give = 'bad'
     const e = await make().listRooms().catch((x: unknown) => x)
     assert.deepEqual([(e as OxLensError).category, asks, http.calls.length], ['auth', 1, 1])
     asks = 0; http.calls.length = 0; give = null
     const n = await make().listRooms().catch((x: unknown) => x)
-    assert.deepEqual([(n as OxLensError).name, asks, http.calls.length], ['TOKEN_REFUSED', 1, 0])
+    assert.deepEqual([(n as OxLensError).name, asks, http.calls.length], ['TOKEN_REFUSED', 1, 0], 'SD-API-CLIENT-LIST-ROOMS② — 못 구하면 요청 0')
   } finally { http.restore() }
 })
 
