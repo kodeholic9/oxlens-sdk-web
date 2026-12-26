@@ -53,7 +53,7 @@ const LOG = { debug: () => undefined, info: () => undefined, warn: () => undefin
 
 interface U {
   f: FloorCore
-  room: { id: string; sfuId: string; st: { rs: string }; permission: { floorRequest: boolean }; rebuilding: boolean; closed: boolean; sessionClosed: boolean; path: 'open' | 'transport'; no: Fault | null; asked: boolean[]; slots: string[]; rendered: number }
+  room: { id: string; sfuId: string; st: { rs: string }; permission: { floorRequest: boolean }; rebuilding: boolean; hold: 'client' | 'room' | null; closed: boolean; sessionClosed: boolean; path: 'open' | 'transport'; no: Fault | null; asked: boolean[]; slots: string[]; rendered: number }
   media: { half: boolean; cold: boolean; opened: number; closed: number; ensured: number; fail: Fault | null; hold: Promise<void> | null; gate: Promise<void> | null }
   aff: { speakingRoom: string | null; selects: string[] }
   sent: C.Message[]
@@ -69,7 +69,7 @@ function unit(o: { half?: boolean; tailMs?: number } = {}): U {
   const labels: string[] = []
   const impossible: string[] = []
   const room = {
-    id: 'ch-3', sfuId: 'sfu-a', st: { rs: 'JOINED' }, permission: { floorRequest: true }, rebuilding: false, closed: false, sessionClosed: false,
+    id: 'ch-3', sfuId: 'sfu-a', st: { rs: 'JOINED' }, permission: { floorRequest: true }, rebuilding: false, hold: null, closed: false, sessionClosed: false,
     path: 'open' as 'open' | 'transport', no: null as Fault | null, asked: [] as boolean[], slots: [] as string[], rendered: 0,
     floorPath() { return room.path },
     floorBlocked(needsWs: boolean) { room.asked.push(needsWs); return room.no },

@@ -120,6 +120,8 @@ function tapPc(pc) {
 // 연:RULE-TRN-HTTP-AUTH-TWO — /auth/token 은 앱 백엔드 몫이다. 페이지가 부르지 않는다.
 // 시험에서는 하니스(node)가 그 자리를 맡아 토큰을 넣어 준다.
 
+const named = async (f) => { try { await f(); return 'ok' } catch (e) { return `${e?.category ?? '?'}:${e?.name ?? String(e)}` } }
+
 const qa = {
   async connect({ base, token, pcMode, iceTcp, dropUdpCandidate, publishDefaults, adaptiveStream, frameTap, pttTailMs, sdkFrameTap, audioRed, opusFmtpDefault }) {
     if (frameTap) startFrameTap(typeof frameTap === 'object' ? frameTap.rxShiftMs : 0, typeof frameTap === 'object' ? frameTap.txJitter : null)
@@ -326,6 +328,14 @@ const qa = {
     return { at, resolvedAt: Date.now() }
   },
 
+  /** 멈춤 · 되돌림(SDK 표면 그대로 — 방을 안 주면 전체) — 실패는 값으로 돌려준다(까닭 판정은 spec 몫) */
+  async suspend(roomId) { return named(() => (roomId ? state.client.rooms.get(roomId) : state.client).suspend()) },
+  async restore(roomId) { return named(() => (roomId ? state.client.rooms.get(roomId) : state.client).restore()) },
+  suspended() { return { client: state.client.suspended, rooms: Object.fromEntries([...state.client.rooms.values()].map((r) => [r.id, r.suspended])) } },
+  /** ★재생 요소가 지금 소리를 내나 — 받는 음성 트랙마다(방 · 소리 끔 · 멎음). 판정하지 않는다 */
+  heardOut() {
+    return [...document.querySelectorAll('audio[data-oxlens-track]')].map((el) => ({ id: el.dataset.oxlensTrack, roomId: state.tracks.get(el.dataset.oxlensTrack)?.roomId ?? null, muted: el.muted, paused: el.paused }))
+  },
   keepWarm(roomId, ms) { state.client.rooms.get(roomId).ptt.keepWarm(ms) },
 
   /** 학습 탐침 — 내 트랙의 속성을 산 채로 바꾼다 · 음소거(연:PUB.op.TRACK_SET muted) · 회의↔무전(연:PUB.op.TRACK_SET duplex) */

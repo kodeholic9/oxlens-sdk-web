@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/pub/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 89a445a4dbfa3691 · 영역 PUB 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 3007f8e04023de4e · 영역 PUB 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
@@ -8,7 +8,7 @@ export type Ice = 'OK' | 'DISC' | 'FAILED'
 export type Part = 'req' | 'res' | 'fail' | 'body'
 export type PubAction = 'add' | 'remove'
 export type Duplex = 'full' | 'half'
-export type Fx = 'app.duplex' | 'app.duplex_failed' | 'app.publish_failed' | 'app.publishing' | 'app.revoked' | 'track.attach' | 'track.detach' | 'transceiver.inactive'
+export type Fx = 'app.duplex' | 'app.duplex_failed' | 'app.publish_failed' | 'app.publishing' | 'app.revoked' | 'app.stopped' | 'track.attach' | 'track.detach' | 'transceiver.inactive'
 export type SeamFx = 'link.pub_lost' | 'sdp.rebuild'
 export type TimerName = never
 
@@ -63,9 +63,10 @@ export const REACTS = {
   resumeCheck: ['SES:pub.resume_check'],
   dropServer: ['LINK:pub.drop_server'],
   linkLost: ['LINK:pub.link_lost'],
-  roomGone: ['ROOM:pub.room_gone', 'ROOM:pub.room_left'],
+  roomGone: ['ROOM:pub.room_gone', 'ROOM:pub.room_left', 'ROOM:pub.room_down'],
   moveOut: ['AFF:pub.move_out'],
   moveIn: ['AFF:pub.move_in'],
+  noRoom: ['AFF:pub.no_room'],
 } as const
 /** 읽는 것 — 판단이 다른 영역 상태를 읽는 인자(부르는 쪽이 넣는다 · 무엇을 읽는지는 위가 정한다) */
 export const READS = {
@@ -194,7 +195,7 @@ export function floorClose(s: St): Step {
 /** RESUME 성공 — 응답의 publications[] 에 내 발행이 있나(listed) · 있으면 서버가 아는 반이중 여부(shalf — 그 항목의 duplex)를 본다(RULE-SES-RES-RESUME-OK 2 ③ · 4 · RULE-TRN-REQ-ABANDON 의 TRACK_SET 행) · 끊긴 동안 사라진 요청 · 응답도 이것으로 잡는다 */
 export function resumeCheck(s: St, listed: boolean, shalf: boolean): Step {
   if (s.lost && (s.ps === 'REGISTERED' || s.ps === 'SENDING') && !listed) {
-    return done(s, { ...s, lost: false, ps: 'IDLE', nego: false }, 'PUB.C.any.resume_lost_drop', [], ['track.detach'], [], [])
+    return done(s, { ...s, lost: false, ps: 'IDLE', nego: false, want: false }, 'PUB.C.any.resume_lost_drop', [], ['track.detach', 'app.stopped'], [], [])
   }
   if (s.lost && !s.dset && (s.ps === 'REGISTERED' || s.ps === 'SENDING')) {
     return done(s, { ...s, lost: false, half: shalf, ps: shalf ? 'REGISTERED' : s.ps }, 'PUB.C.any.resume_lost_keep', [], ['track.detach', 'app.duplex'], [], [])
@@ -242,8 +243,14 @@ export function linkLost(s: St): Step {
   return done(s, { ...s, want: false }, 'PUB.C.IDLE.link_lost', [], [], [], [])
 }
 
-/** 발행한 방을 잃었다(퇴장 · 강퇴 · 방 닫힘 · 스냅샷에 없는 방) — 서버가 그 방의 전이중 발행을 정리했다(원칙 ③) · self = 클라가 떠나기 시작했다(pub.room_left — 서버는 먼저 보낸 요청을 처리한 뒤 떠남을 처리한다) · 아니면 서버가 먼저 정리했고 클라가 나중에 안다 */
-export function roomGone(s: St, self: boolean): Step {
+/** 발행한 방을 잃었다(퇴장 · 강퇴 · 방 닫힘 · 스냅샷에 없는 방) — 서버가 그 방의 전이중 발행을 정리했다(원칙 ③) · self = 클라가 떠나기 시작했다(pub.room_left — 서버는 먼저 보낸 요청을 처리한 뒤 떠남을 처리한다) · 아니면 서버가 먼저 정리했고 클라가 나중에 안다 · again = 옛 Peer 축출로 목록에서 빠진 방에 클라가 스스로 다시 들어간다(pub.room_down) — 갈 방이 있으니 켜 둘 의지를 거두지 않는다 */
+export function roomGone(s: St, self: boolean, again: boolean): Step {
+  if (again && !s.half && (s.ps === 'REGISTERED' || s.ps === 'SENDING')) {
+    return done(s, { ...s, ps: 'IDLE', nego: false, lost: false }, 'PUB.C.any.room_down', [], ['track.detach'], [], [])
+  }
+  if (again && !s.half && s.ps === 'STAGED') {
+    return done(s, { ...s, ps: 'IDLE', nego: false }, 'PUB.C.STAGED.room_down', [], ['app.publish_failed'], [], [])
+  }
   if (self && s.dset && (s.ps === 'REGISTERED' || s.ps === 'SENDING')) {
     return done(s, { ...s, lost: true }, 'PUB.C.any.room_gone_pending', [], [], [], [])
   }
@@ -251,10 +258,13 @@ export function roomGone(s: St, self: boolean): Step {
     return done(s, { ...s, lost: true }, 'PUB.C.any.room_gone_kicked_pending', [], [], [], [])
   }
   if (!s.half && (s.ps === 'REGISTERED' || s.ps === 'SENDING')) {
-    return done(s, { ...s, ps: 'IDLE', nego: false, lost: false }, 'PUB.C.any.room_gone', [], ['track.detach'], [], [])
+    return done(s, { ...s, ps: 'IDLE', nego: false, lost: false, want: false }, 'PUB.C.any.room_gone', [], ['track.detach', 'app.stopped'], [], [])
   }
   if (!s.half && s.ps === 'STAGED') {
-    return done(s, { ...s, ps: 'IDLE', nego: false }, 'PUB.C.STAGED.room_gone', [], ['app.publish_failed'], [], [])
+    return done(s, { ...s, ps: 'IDLE', nego: false, want: false }, 'PUB.C.STAGED.room_gone', [], ['app.publish_failed'], [], [])
+  }
+  if (!s.half && s.ps === 'IDLE' && s.want && !s.mv) {
+    return done(s, { ...s, want: false, lost: false }, 'PUB.C.IDLE.room_gone', [], [], [], [])
   }
   return done(s, { ...s, lost: false }, 'PUB.C.any.room_gone_other', [], [], [], [])
 }
@@ -293,6 +303,29 @@ export function moveIn(s: St, gone: boolean): Step {
   return done(s, s, 'PUB.C.any.move_in_other', [], [], [], [])
 }
 
+/** 갈 방이 없다 — 고르기 · 옮기기가 실패로 끝났거나 가려던 방을 잃었고 발언 방이 비었다(RULE-AFF-NO-ROOM) · 전이중은 끝내고 앱에 알린다 · 반이중은 그대로다 */
+export function noRoom(s: St): Step {
+  if (s.half || s.lost) {
+    return done(s, s, 'PUB.C.any.no_room_other', [], [], [], [])
+  }
+  if (s.ps === 'SENDING') {
+    return done(s, { ...s, ps: 'IDLE', want: false }, 'PUB.C.SENDING.no_room', [{ ws: 'PUBLISH_TRACKS', part: 'req', action: 'remove' }], ['track.detach', 'app.stopped'], [], [])
+  }
+  if (s.ps === 'REGISTERED') {
+    return done(s, { ...s, ps: 'IDLE', want: false }, 'PUB.C.REGISTERED.no_room', [{ ws: 'PUBLISH_TRACKS', part: 'req', action: 'remove' }], ['app.stopped'], [], [])
+  }
+  if (s.ps === 'STAGED' && !s.nego) {
+    return done(s, { ...s, want: false }, 'PUB.C.STAGED.no_room_sent', [], ['app.publish_failed'], [], [])
+  }
+  if (s.ps === 'STAGED') {
+    return done(s, { ...s, ps: 'IDLE', nego: false, want: false }, 'PUB.C.STAGED.no_room', [], ['app.publish_failed'], [], [])
+  }
+  if (s.want) {
+    return done(s, { ...s, mv: false, want: false }, 'PUB.C.IDLE.no_room', [], ['app.stopped'], [], [])
+  }
+  return done(s, { ...s, mv: false }, 'PUB.C.IDLE.no_room_off', [], [], [], [])
+}
+
 /** 응답 없이 버려진 발행 · 전환 요청 — 상태를 맞추고 앱에 알린다(§[RULE-TRN-REQ-ABANDON]) · remove 는 응답을 기다리지 않으니 버릴 것이 없다 (바깥: 이 트랙의 발행 · 전환 요청이 기한(T-req)을 넘겼다 — 응답 없이 버린다(운반 · RULE-TRN-REQ-LIFE 5)) — 받는 상태 밖이면 null(사건이 없던 것) */
 export function reqExpired(s: St): Step | null {
   if (!((s.ps === 'STAGED' && !s.nego) || s.dset)) return null
@@ -320,7 +353,7 @@ export function setDuplexRes(s: St, m: { readonly code: number; readonly duplex:
     return done(s, { ...s, dset: false, lost: false }, 'PUB.C.any.set_res_gone', [], ['app.duplex_failed'], [], [])
   }
   if (s.lost && ((m.part === 'res' && m.duplex === 'full') || (m.part !== 'res' && (!s.half || m.code === 3005)))) {
-    return done(s, { ...s, dset: false, lost: false, ps: 'IDLE', nego: false }, 'PUB.C.any.set_lost_drop', [], ['track.detach', 'app.duplex_failed'], [], [])
+    return done(s, { ...s, dset: false, lost: false, ps: 'IDLE', nego: false, want: false }, 'PUB.C.any.set_lost_drop', [], ['track.detach', 'app.duplex_failed', 'app.stopped'], [], [])
   }
   if (m.part !== 'res') {
     return done(s, { ...s, dset: false, lost: false }, 'PUB.C.any.set_fail', [], ['app.duplex_failed'], [], [])

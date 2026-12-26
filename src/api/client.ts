@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:RULE-API-HANDLES OxLensClient · SDK:IMPL-SES-API · SDK:IMPL-AFF-SPEAKING-ROOM · SDK:IMPL-PUB-API media · SDK:RULE-SRC-DEVICES · SDK:RULE-DIAG-EVENTS · SDK:IMPL-CHAT-API chat · SDK:RULE-PLAT-WEB-MIC-FIRST 앞 마이크 · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:RULE-API-HANDLES OxLensClient · SDK:IMPL-SES-API · SDK:IMPL-AFF-SPEAKING-ROOM · SDK:IMPL-PUB-API media · SDK:RULE-SRC-DEVICES · SDK:RULE-DIAG-EVENTS · SDK:IMPL-CHAT-API chat · SDK:RULE-PLAT-WEB-MIC-FIRST 앞 마이크 · SDK:RULE-API-SUSPEND 전체 멈춤 · model: claude-opus-5-5
 import { Core, type SessionInfo, type SessionState, type Health, type Quality, type Transition } from '../domain/ses/core.js'
 import type { ClientOptions } from '../domain/defaults.js'
 import type { LinkInfo } from '../domain/link/core.js'
@@ -114,6 +114,9 @@ export class Media {
     const room = speakingRoomCore(this.core)
     const bit = kind === 'audio' ? room.permission.publishAudio : source === 'screen' ? room.permission.publishScreen : room.permission.publishVideo
     if (!bit) throw toError(stateFault('STATE_NO_PERMISSION', { denied: [kind === 'audio' ? 'publish_audio' : source === 'screen' ? 'publish_screen' : 'publish_video'] }))
+    // 뺏긴 같은 종류의 트랙이 있으면 새로 만들지 않고 그것을 다시 연다(SDK:RULE-SRC-SEIZED)
+    const taken = this.core.media.takenOf(source, 'full')
+    if (taken) { await wrap(taken.reopen('enable')); return localOf(taken) }
     const c = await wrap(this.core.media.acquireOne(kind, source, o, 'sdk'))
     try { await wrap(c.publish(room.id, 'full')) } catch (e) { await c.stop(); throw e }
     return localOf(c)
@@ -304,6 +307,13 @@ export class OxLensClient {
 
   connect(): Promise<void> { return logged(this.core.book, 'client.connect', undefined, () => this.core.connect()) }
   close(): Promise<void> { return logged(this.core.book, 'client.close', undefined, () => this.core.close()) }
+
+  /** 전체 멈춤 — 방마다의 것은 `room.suspended` */
+  get suspended(): boolean { return this.core.rooms.suspended }
+  /** 이 기기에서 나가고 들리고 보이는 것을 모두 멈춘다 — resolve = 단말에서 막은 때 · 접속 · 방 · 켜 둔 것은 그대로(SDK:RULE-API-SUSPEND) */
+  suspend(): Promise<void> { return logged(this.core.book, 'client.suspend', undefined, async () => this.core.rooms.suspend()) }
+  /** 전체 멈춤을 푼다 — resolve = 푼 방에서 켜 둔 것이 다시 나가고 들린다 · 접속 · 연결이 복구 중이면 그 결과로 답한다 · 발언권은 다시 잡지 않는다 */
+  restore(): Promise<void> { return logged(this.core.book, 'client.restore', undefined, () => this.core.rooms.restore()) }
 
   join(roomId: string, opts: { mode?: 'listen' | 'talk'; role?: number } = {}): Promise<Room> {
     return logged(this.core.book, 'client.join', { room: roomId, ...(opts.mode ? { mode: opts.mode } : {}) }, async () => roomOf(await wrap(this.core.rooms.join(roomId, opts))))

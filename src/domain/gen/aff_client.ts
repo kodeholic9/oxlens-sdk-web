@@ -1,12 +1,12 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/aff/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 89a445a4dbfa3691 · 영역 AFF 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 3007f8e04023de4e · 영역 AFF 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
 export type AffWait = 'NONE' | 'SELECT' | 'DESELECT' | 'JOIN'
 export type RoomSt = 'NONE' | 'JOINING' | 'JOINED' | 'LEAVING'
 export type Fx = 'app.aff_failed' | 'app.affiliation'
-export type SeamFx = 'floor.pub_away' | 'floor.pub_select' | 'pub.move_in' | 'pub.move_out'
+export type SeamFx = 'floor.pub_away' | 'floor.pub_select' | 'pub.move_in' | 'pub.move_out' | 'pub.no_room'
 export type TimerName = never
 
 /** 클라 상태 — 원천 AFF K */
@@ -38,6 +38,7 @@ export const SEAMS = {
   'floor.pub_select': { to: 'FLR', react: ['CPubSel'] },
   'pub.move_in': { to: 'PUB', react: ['CMoveIn'] },
   'pub.move_out': { to: 'PUB', react: ['CMoveOut'] },
+  'pub.no_room': { to: 'PUB', react: ['CNoRoom'] },
 } as const
 /** 이음매가 부르는 입구 — 다른 영역(또는 이 영역)의 효과가 부른다 · 부르는 곳은 위가 정했다(아래가 넣는 사건이 아니다) */
 export const REACTS = {
@@ -93,6 +94,9 @@ export function res(s: St, ok: boolean, p: string, onPub: boolean, onWant: boole
   if (!ok && s.wait === 'DESELECT' && s.want !== 'NONE') {
     return done(s, { ...s, wait: 'NONE', want: 'NONE', from: 'NONE' }, 'AFF.C.PUB.switch_out_fail', [], ['app.aff_failed'], [{ fx: 'pub.move_in', to: 'PUB', at: 'all' }], [])
   }
+  if (!ok && s.pub === 'NONE' && s.back === 'NONE') {
+    return done(s, { ...s, wait: 'NONE', want: 'NONE', from: 'NONE' }, 'AFF.C.NOPUB.fail', [], ['app.aff_failed'], [{ fx: 'pub.no_room', to: 'PUB', at: 'all' }], [])
+  }
   if (!ok) {
     return done(s, { ...s, wait: 'NONE', want: 'NONE', from: 'NONE' }, 'AFF.C.any.fail', [], ['app.aff_failed'], [], [])
   }
@@ -100,7 +104,7 @@ export function res(s: St, ok: boolean, p: string, onPub: boolean, onWant: boole
     return done(s, { ...s, wait: 'SELECT', want: s.from, from: 'NONE' }, 'AFF.C.PUB.res_gone_back', [{ ws: 'AFFILIATION', part: 'req', pub_select: s.from }], ['app.aff_failed'], [], [])
   }
   if (p !== 'NONE' && !pIn) {
-    return done(s, { ...s, pub: 'NONE', wait: 'NONE', want: 'NONE' }, 'AFF.C.any.res_gone', [], ['app.affiliation', 'app.aff_failed'], [{ fx: 'floor.pub_away', to: 'FLR', at: 'room' }], [])
+    return done(s, { ...s, pub: 'NONE', wait: 'NONE', want: 'NONE' }, 'AFF.C.any.res_gone', [], ['app.affiliation', 'app.aff_failed'], [{ fx: 'floor.pub_away', to: 'FLR', at: 'room' }, { fx: 'pub.no_room', to: 'PUB', at: 'all' }], [])
   }
   if (s.wait === 'DESELECT' && s.want !== 'NONE' && !onWant && p === 'NONE') {
     return done(s, { ...s, pub: 'NONE', wait: 'SELECT' }, 'AFF.C.PUB.switch_in', [{ ws: 'AFFILIATION', part: 'req', pub_select: s.want }], ['app.affiliation'], [{ fx: 'floor.pub_away', to: 'FLR', at: 'room' }], [])
@@ -117,8 +121,14 @@ export function res(s: St, ok: boolean, p: string, onPub: boolean, onWant: boole
   if (p !== 'NONE' && s.pub !== p) {
     return done(s, { ...s, pub: p, wait: 'NONE', want: 'NONE', from: 'NONE' }, 'AFF.C.PUB.res_moved', [], ['app.affiliation'], [{ fx: 'floor.pub_away', to: 'FLR', at: 'room' }, { fx: 'floor.pub_select', to: 'FLR', at: 'room' }], [])
   }
+  if (p === 'NONE' && onPub && s.pub !== 'NONE' && s.from !== 'NONE') {
+    return done(s, { ...s, pub: 'NONE', wait: 'NONE', want: 'NONE', from: 'NONE' }, 'AFF.C.PUB.res_away_nowhere', [], ['app.affiliation'], [{ fx: 'floor.pub_away', to: 'FLR', at: 'room' }, { fx: 'pub.no_room', to: 'PUB', at: 'all' }], [])
+  }
   if (p === 'NONE' && onPub && s.pub !== 'NONE') {
     return done(s, { ...s, pub: 'NONE', wait: 'NONE', want: 'NONE', from: 'NONE' }, 'AFF.C.PUB.res_away', [], ['app.affiliation'], [{ fx: 'floor.pub_away', to: 'FLR', at: 'room' }], [])
+  }
+  if (p === 'NONE' && s.wait !== 'NONE' && s.pub === 'NONE' && s.back === 'NONE') {
+    return done(s, { ...s, wait: 'NONE', want: 'NONE', from: 'NONE' }, 'AFF.C.NOPUB.res_nowhere', [], [], [{ fx: 'pub.no_room', to: 'PUB', at: 'all' }], [])
   }
   return done(s, { ...s, wait: 'NONE', want: 'NONE', from: 'NONE' }, 'AFF.C.any.res_same', [], [], [], [])
 }
@@ -144,7 +154,7 @@ export function implicit(s: St, r: string, sel: boolean, p: string, onPub: boole
     return done(s, { ...s, pub: p, wait: 'NONE', want: 'NONE' }, 'AFF.C.any.implicit_joined', [], ['app.affiliation'], [{ fx: 'floor.pub_select', to: 'FLR', at: 'room' }, { fx: 'pub.move_out', to: 'PUB', at: 'all' }, { fx: 'pub.move_in', to: 'PUB', at: 'all' }], [])
   }
   if (sel && s.wait === 'JOIN' && s.want === r) {
-    return done(s, { ...s, wait: 'NONE', want: 'NONE' }, 'AFF.C.any.implicit_join_unselected', [], ['app.aff_failed'], [], [])
+    return done(s, { ...s, wait: 'NONE', want: 'NONE' }, 'AFF.C.any.implicit_join_unselected', [], ['app.aff_failed'], [{ fx: 'pub.no_room', to: 'PUB', at: 'all' }], [])
   }
   if (s.wait !== 'NONE') {
     return done(s, s, 'AFF.C.any.implicit_busy', [], [], [], [])
@@ -167,13 +177,13 @@ export function left(s: St, r: string): Step {
     return done(s, { ...s, pub: 'NONE', from: s.from === r ? 'NONE' : s.from }, 'AFF.C.any.left', [], ['app.affiliation'], [], [])
   }
   if (s.back !== 'NONE' && s.back === r) {
-    return done(s, { ...s, back: 'NONE' }, 'AFF.C.any.left_back', [], [], [], [])
+    return done(s, { ...s, back: 'NONE' }, 'AFF.C.any.left_back', [], [], [{ fx: 'pub.no_room', to: 'PUB', at: 'all' }], [])
   }
   if (s.from !== 'NONE' && s.from === r) {
     return done(s, { ...s, from: 'NONE' }, 'AFF.C.any.left_from', [], [], [], [])
   }
   if (s.wait === 'JOIN' && s.want === r) {
-    return done(s, { ...s, wait: 'NONE', want: 'NONE' }, 'AFF.C.any.left_join', [], ['app.aff_failed'], [], [])
+    return done(s, { ...s, wait: 'NONE', want: 'NONE' }, 'AFF.C.any.left_join', [], ['app.aff_failed'], [{ fx: 'pub.no_room', to: 'PUB', at: 'all' }], [])
   }
   if (s.want !== 'NONE' && s.want === r) {
     return done(s, { ...s, want: 'NONE' }, 'AFF.C.any.left_want', [], [], [], [])
@@ -198,10 +208,10 @@ export function down(s: St, r: string): Step {
 /** 방 r 입장이 실패했다(응답이 실패 · 응답의 pc_mode 불일치로 되돌림) — select:true 입장이 건 기다림이면 푼다(소속 요청의 실패 응답이 AFF.C.any.fail 로 푸는 것과 같은 꼴) */
 export function joinFailed(s: St, r: string): Step {
   if (s.back !== 'NONE' && s.back === r) {
-    return done(s, { ...s, back: 'NONE' }, 'AFF.C.any.join_failed_back', [], [], [], [])
+    return done(s, { ...s, back: 'NONE' }, 'AFF.C.any.join_failed_back', [], [], [{ fx: 'pub.no_room', to: 'PUB', at: 'all' }], [])
   }
   if (s.wait === 'JOIN' && s.want === r) {
-    return done(s, { ...s, wait: 'NONE', want: 'NONE' }, 'AFF.C.any.join_failed', [], ['app.aff_failed'], [], [])
+    return done(s, { ...s, wait: 'NONE', want: 'NONE' }, 'AFF.C.any.join_failed', [], ['app.aff_failed'], [{ fx: 'pub.no_room', to: 'PUB', at: 'all' }], [])
   }
   return done(s, s, 'AFF.C.any.join_failed_other', [], [], [], [])
 }

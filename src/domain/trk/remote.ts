@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-TRK-RECEIVE RemoteTrack · attach · adaptiveStream · room.audio · SDK:RULE-TRK-RECV-PAUSE · 연:RULE-SUB-LAYER-PROC · SDK:IMPL-SRC-BLOCKS Playback · SDK:IMPL-DIAG-PROBE · SDK:RULE-MOD-TEST-SEAM · SDK:RULE-MOD-AREA-MIRROR domain/trk · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-TRK-RECEIVE RemoteTrack · attach · adaptiveStream · room.audio · SDK:RULE-TRK-RECV-PAUSE · SDK:RULE-API-SUSPEND 재생 · 연:RULE-SUB-LAYER-PROC · SDK:IMPL-SRC-BLOCKS Playback · SDK:IMPL-DIAG-PROBE · SDK:RULE-MOD-TEST-SEAM · SDK:RULE-MOD-AREA-MIRROR domain/trk · model: claude-opus-5-5
 import type { TrackEntry, MlineEntry } from '../../internal/wire/ws.js'
 import { Emitter } from '../../platform/emitter.js'
 import { documentTarget, pixelRatio, intersectionObserver, resizeObserver } from '../../platform/env.js'
@@ -194,7 +194,7 @@ export class RemoteCore {
     this.row = row
     this.receiver = row ? receiver : null
     if (!row) {
-      const why = rowGone({ active: this.active, paused: this.announced && this.trk.sub.asked.get(this.id)?.paused === true })
+      const why = rowGone({ active: this.active, paused: this.announced && this.trk.sub.lastAsked(this.id)?.paused === true })
       const was = this.gone
       const step = rowGoneStep(was, why, lost)
       this.gone = why
@@ -212,7 +212,7 @@ export class RemoteCore {
     if (!now) return
     if (this.announced && (prev !== now || this.owed)) {
       this.owed = false
-      for (const el of this.attached) el.srcObject = streamOf(now)
+      for (const el of this.attached) this.show(el)
       this.events.emit('active', { active: this.active, mediaStreamTrack: now })
     }
     this.watchReceiving(now)
@@ -257,6 +257,18 @@ export class RemoteCore {
     if (!prev) return
     for (const el of this.attached) if (el.srcObject) el.srcObject = null
     if (this.announced) this.events.emit('active', { active: this.active, mediaStreamTrack: null })
+  }
+
+  /** 보기에 지금 트랙을 얹는다 — 멈춘 동안은 비워 둔다(서버가 멈추지 않는 무전 슬롯이 그려지지 않게 · SDK:RULE-API-SUSPEND) */
+  private show(el: HTMLMediaElement): void {
+    const t = this.mediaStreamTrack
+    if (this.room.hold !== null) { if (el.srcObject) el.srcObject = null } else if (t) el.srcObject = streamOf(t)
+  }
+
+  /** 멈춤이 바뀌었다 — 소리는 재생에서 · 영상은 보기에서 막고 연다 */
+  holdChanged(): void {
+    this.applyPlayback()
+    for (const el of this.attached) this.show(el)
   }
 
   /** 첫 디코딩 프레임(로컬 관측 · wire 아님) — 수신 트랙 unmute */
@@ -304,7 +316,7 @@ export class RemoteCore {
     const cur = el.srcObject as MediaStream | null
     if (!cur || cur.getAudioTracks()[0] !== t) el.srcObject = streamOf(t)
     const a = this.trk.audio
-    el.muted = a.muted
+    el.muted = a.muted || this.room.hold !== null
     el.volume = Math.max(0, Math.min(1, a.volume * this.volume))
     playback.play(el)
   }
@@ -378,8 +390,7 @@ export class RemoteCore {
   /** 영상 장착 — adaptiveStream 이면 가시성 · 크기로 setLayer 를 대신 한다(audio 는 bug — SDK 가 재생한다) */
   attach(el: HTMLMediaElement): void {
     if (this.kind === 'audio') throw bugFault('ATTACH_AUDIO')
-    const t = this.mediaStreamTrack
-    if (t) el.srcObject = streamOf(t)
+    this.show(el)
     el.autoplay = true
     ;(el as HTMLVideoElement).playsInline = true
     el.muted = true

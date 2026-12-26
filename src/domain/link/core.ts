@@ -563,6 +563,6 @@ export class LinkCore {
       this.since = wall()
     }
     this.core.emitLink(this.info())
-    for (const r of this.core.roomsOn(this.server)) r.floor.linkChanged()
+    for (const r of this.core.roomsOn(this.server)) r.linkChanged()
   }
 }

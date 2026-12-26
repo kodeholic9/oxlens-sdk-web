@@ -96,6 +96,7 @@ export class RoomTracks {
   /** trk.snapshot — 방이 받아들인 보관본의 그 방 트랙 전부(입장 응답 · 이어받기 · 재동기) · list 가 없으면 지금 보관본 그대로 */
   snapshot(list: readonly TrackEntry[] | null, cause: string): void {
     if (list) {
+      this.sub.forgetHeld()
       this.entries.clear()
       for (const t of list) this.entries.set(t.track_id, t)
     }
@@ -115,6 +116,7 @@ export class RoomTracks {
   storeDrop(cause: string): void {
     const plan = this.enter('storeDrop', cause, [])
     this.entries.clear()
+    this.sub.forgetHeld()
     if (plan) this.run(plan)
   }
 
@@ -138,7 +140,17 @@ export class RoomTracks {
       else r.update(t)
       r.bind(row, row ? link?.peer?.receiverOf(row.mid) ?? null : null)
     }
+    this.followHold()
     this.room.tracksChanged()
+  }
+
+  private followHold(): void { this.sub.followHold([...this.remotes.values()].filter((r) => r.kind === 'video' && !r.ended).map((r) => r.id)) }
+
+  /** 이 방의 멈춤이 바뀌었다 — 재생 · 보기 · 받기(SDK:RULE-API-SUSPEND) */
+  holdChanged(): void {
+    if (this.room.closed) return
+    for (const r of this.remotes.values()) r.holdChanged()
+    this.followHold()
   }
 
   /** 방이 닫혔다 — 핸들을 전부 끝낸다 */

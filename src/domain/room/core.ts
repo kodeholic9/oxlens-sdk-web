@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-ROOM-API · SDK:RULE-ROOM-PERMISSION-BITS · SDK:RULE-ROOM-RESYNC · SDK:RULE-MOD-EVENT-ORDER · SDK:RULE-MOD-AREA-MIRROR domain/room · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-ROOM-API · SDK:RULE-ROOM-PERMISSION-BITS · SDK:RULE-ROOM-RESYNC · SDK:RULE-MOD-EVENT-ORDER · SDK:RULE-API-SUSPEND 방 멈춤 · SDK:RULE-MOD-AREA-MIRROR domain/room · model: claude-opus-5-5
 import * as ROOM from '../gen/room_client.js'
 import * as RB from '../gen/room_binding.js'
 import type { RoomJoinRes, MemberInfo, TrackEntry, MediaCodecs, GetRoomRes, RoomSnapshot, Version } from '../../internal/wire/ws.js'
@@ -13,6 +13,7 @@ import { FloorCore } from '../flr/core.js'
 import { LinkCore } from '../link/core.js'
 import { RoomTracks } from '../trk/tracks.js'
 import type { RemoteCore, RemoteInfo } from '../trk/remote.js'
+import { holdOf, Restores, type Hold } from './hold.js'
 import { RoomStore, ALL_TRUE, type Participant, type Permission, type PermissionChange } from './store.js'
 
 /** join_id 칸 — 모르면 싣지 않는다(입장 응답 전 · 버려진 입장의 퇴장 — 연:RULE-ROOM-LEAVE-FORM) */
@@ -84,6 +85,11 @@ export class RoomCore {
   joinPending = false
   /** 이 입장이 select:true 로 나갔다 — 입장이 곁들여 발언 방을 정한다(SDK:IMPL-AFF-SPEAKING-ROOM 입구 joinSelect) */
   joinSel = false
+  /** 이 방의 멈춤 — 전체 멈춤과 따로다 · 같은 핸들이면 재구축에도 남는다(SDK:RULE-API-SUSPEND) */
+  suspended = false
+  readonly restores = new Restores()
+  /** 이 방 미디어의 결과를 기다리는 되돌림을 깨우는 것 */
+  private movers: (() => void)[] = []
   private joinWaiter: { resolve: (r: RoomCore) => void; reject: (f: Fault) => void } | null = null
   private leaveWaiter: (() => void) | null = null
   /** 지금 넣는 입장 응답 — 이음매(link.table · room.sub_rooms · aff.implicit)가 읽는다 */
@@ -129,9 +135,70 @@ export class RoomCore {
    * 값이 없는 방(첫 입장 응답 전)의 상태 요청은 정상 흐름에 없다 — 발행은 입장 뒤 · 소속 전환은 입장 응답을 기다린다(연:RULE-ROOM-JOIN-START 2) — 생기면 칸 없이 가 서버 1003(bug)이 그 결함을 드러낸다
    */
   get joinId(): string | undefined { return this.jid(this.st.jid) }
+
   /** 위 값을 요청 본문 칸으로 — 모르면 빈 칸 */
   get joinIdField(): { join_id?: string } { return jidField(this.joinId) }
   private jid(n: number): string | undefined { return n ? this.core.jids.str(n) : undefined }
+
+  // ── 멈춤 · 되돌림(SDK:RULE-API-SUSPEND) ───────────────────────────────
+
+  /** 이 방에서 지금 내보내고 들려도 되나 — null 이면 된다(재생 · 받기 · 누름 · 송출이 이것 하나를 읽는다) */
+  get hold(): Hold { return holdOf(this.core.rooms?.suspended ?? false, this.suspended) }
+
+  suspend(): void {
+    if (this.closed) throw closedFault('CLOSED')
+    if (this.suspended) return
+    this.setSuspended(true, 'app')
+    this.restores.cancel(stateFault('STATE_SUSPENDED'))
+    this.core.rooms.holdChanged([this], 'room.suspend')
+  }
+
+  async restore(): Promise<void> {
+    if (this.closed) throw closedFault('CLOSED')
+    if (this.suspended) this.setSuspended(false, 'app')
+    this.core.rooms.holdChanged([this], 'room.restore')
+    await this.restores.run(this.core.rooms.bring([this], this))
+  }
+
+  private setSuspended(on: boolean, cause: string): void {
+    this.suspended = on
+    this.core.record('ROOM', this.id, on ? 'open' : 'suspended', on ? 'suspended' : 'open', 'SDK.hold', cause)
+  }
+
+  /** 멈춤이 바뀌었다 — 누름 · 재생 · 받기가 판정을 다시 읽는다 */
+  holdChanged(): void {
+    this.floor.holdChanged()
+    this.trk.holdChanged()
+    this.moved()
+  }
+
+  /** 들어가 있거나 SDK 가 다시 들어가는 방 — 되돌림이 결과를 기다리는 방 */
+  get standing(): boolean { return !this.closed && this.hold === null && (this.st.rs === 'JOINED' || this.rebuilding || this.st.want) }
+
+  /** 이 방 미디어가 지금 섰나 — 섰다 · 그 서버의 미디어를 포기했다 · 아직이다 */
+  get media(): 'up' | 'lost' | 'wait' {
+    const link = this.link
+    if (link?.state === 'lost') return 'lost'
+    return this.st.rs === 'JOINED' && !this.rebuilding && (!link || link.state === 'up') ? 'up' : 'wait'
+  }
+
+  /** 되돌림이 기다리는 이 방 미디어의 결과 — 섰으면 null · 닫히거나 다시 멈춘 방은 기다리지 않는다 */
+  async settled(): Promise<Fault | null> {
+    while (this.standing) {
+      const m = this.media
+      if (m !== 'wait') return m === 'lost' ? closedFault('LINK_LOST') : null
+      await new Promise<void>((r) => this.movers.push(r))
+    }
+    return null
+  }
+
+  private moved(): void { for (const r of this.movers.splice(0)) r() }
+
+  /** 그 서버 연결 · 세션 · 재구축이 바뀌었다 — 누름의 가부와 기다리는 되돌림이 다시 본다 */
+  linkChanged(): void {
+    this.floor.linkChanged()
+    this.moved()
+  }
 
   get permission(): Permission { return this.store.permission ?? ALL_TRUE }
 
@@ -186,8 +253,9 @@ export class RoomCore {
     return link && link.state === 'up' && link.peer?.dcOpen ? 'open' : 'transport'
   }
 
-  /** 복구 중이라 지금 할 수 없는 누름의 까닭 · 할 수 있으면 null(SDK:IMPL-FLR-BUTTON) — needsWs = 발언 방을 바꾸거나 마이크를 발행해야 한다(그 둘은 WS 로 간다) */
+  /** 멈췄거나 복구 중이라 지금 할 수 없는 누름의 까닭 · 할 수 있으면 null(SDK:IMPL-FLR-BUTTON) — needsWs = 발언 방을 바꾸거나 마이크를 발행해야 한다(그 둘은 WS 로 간다) */
   floorBlocked(needsWs: boolean): Fault | null {
+    if (this.hold !== null) return stateFault('STATE_SUSPENDED')
     const link = this.link
     if (link?.state === 'lost') return closedFault('LINK_LOST')
     if (this.rebuilding || (link && link.stood && link.state !== 'up') || (needsWs && this.core.ses.cs !== 'ACTIVE')) return stateFault('STATE_RECOVERING')
@@ -439,7 +507,7 @@ export class RoomCore {
   downAll(): void {
     this.enter('downAll', 'rebuild', [])
     this.rebuilding = this.st.want
-    this.floor.linkChanged()
+    this.linkChanged()
   }
 
   closeAll(): void {
@@ -508,8 +576,9 @@ export class RoomCore {
       case 'aff.join_failed': core.rooms.aff.joinFailed(this.id, this.lastFault, label); break
       case 'floor.join': this.floor.join(); break
       case 'floor.leave': this.floor.leave(); break
-      case 'pub.room_gone': for (const l of core.media.inRoom(this.id)) l.roomGone(false); break
-      case 'pub.room_left': for (const l of core.media.inRoom(this.id)) l.roomGone(true); break
+      case 'pub.room_gone': for (const l of core.media.inRoom(this.id)) l.roomGone(false, false); break
+      case 'pub.room_left': for (const l of core.media.inRoom(this.id)) l.roomGone(true, false); break
+      case 'pub.room_down': for (const l of core.media.inRoom(this.id)) l.roomGone(false, true); break
     }
   }
 
@@ -522,6 +591,7 @@ export class RoomCore {
         if (this.st.rs !== 'JOINED') return
         // 재구축이 끝났다 — recovering · health 는 세션 표면이 한 곳에서 다시 잰다
         if (this.rebuilding) { this.rebuilding = false; this.core.surface() }
+        this.moved()
         this.joinPending = true
         this.settleTimer.start(JOIN_SETTLE_MS, () => this.finishJoin())
         this.events.emit('joined')
@@ -600,6 +670,9 @@ export class RoomCore {
     this.settleTimer.stop()
     this.trk.endAll()
     this.floor.dispose()
+    if (this.suspended) this.setSuspended(false, 'room_end')
+    this.restores.cancel(closedFault('CLOSED'))
+    this.moved()
     this.core.rooms.drop(this)
     this.showState()
   }

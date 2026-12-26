@@ -15,7 +15,7 @@ import * as PB from '../src/domain/gen/ptt_binding.js'
 import { Op, type TrackEntry } from '../src/internal/wire/ws.js'
 import { createClient, OxLensError, type LocalTrack } from '../src/index.js'
 import type { LocalCore } from '../src/domain/pub/local.js'
-import { ft, nav, dev, pubUp, answerAdd, answerLast, pubReqs, settlePublish, mic, halfMic, grant, ungrant, wire, type FT, type Gum, type FakeSender, type X, type PubPeer } from './_pub.js'
+import { ft, nav, dev, pubUp, answerAdd, answerAff, answerLast, pubReqs, settlePublish, mic, halfMic, grant, ungrant, wire, type FT, type Gum, type FakeSender, type X, type PubPeer } from './_pub.js'
 import * as Mbcp from '../src/internal/flr/mbcp.js'
 import { injectFloor } from './_inject.js'
 
@@ -268,7 +268,7 @@ test('SD-ENTRY-PUB-RESUME-CHECK — 이어받기 응답 대조(위 이음매 SES
 test('SD-ENTRY-PUB-ROOM-GONE — 발행한 방을 잃으면(위 이음매 ROOM pub.room_gone) ENTRY.roomGone 하나 · SDK 사건으로 넣는 곳 0 · 같은 서버에 방이 남으면 연결은 그대로(drop_server 0)', async () => {
   const spy = spyOn()
   try {
-    assert.deepEqual(PUB.REACTS.roomGone, ['ROOM:pub.room_gone', 'ROOM:pub.room_left'], 'SD-ENTRY-PUB-ROOM-GONE — 위가 정한 부르는 곳(방 — 서버가 정리 · 앱이 떠남)')
+    assert.deepEqual(PUB.REACTS.roomGone, ['ROOM:pub.room_gone', 'ROOM:pub.room_left', 'ROOM:pub.room_down'], 'SD-ENTRY-PUB-ROOM-GONE — 위가 정한 부르는 곳(방 — 서버가 정리 · 앱이 떠남 · SDK 가 다시 들어감)')
     const x = await pubUp()
     await enter(x.r, 'r2', { pub: 'r1' })
     const t = await mic(x)
@@ -279,8 +279,7 @@ test('SD-ENTRY-PUB-ROOM-GONE — 발행한 방을 잃으면(위 이음매 ROOM p
     assert.equal(spy.n('roomGone'), 1, 'SD-ENTRY-PUB-ROOM-GONE — 발행한 방의 퇴장이 ENTRY.roomGone 하나')
     assert.equal(planOf(spy, 'roomGone').label, 'PUB.C.any.room_gone')
     assert.equal(spy.n('dropServer'), 0, '같은 서버 방(r2)이 남았다 — 연결은 닫히지 않는다')
-    assert.equal(t.state, 'acquired', '발행 단만 내린다(registered → acquired)')
-    assert.equal(nav.gum[0]!.track.stops, 0, 'Source 는 남긴다(SDK:RULE-MOD-TEARDOWN room.leave)')
+    assert.deepEqual([t.state, nav.gum[0]!.track.stops], ['idle', 1], '갈 방이 없다 — 전이중은 끝나고 SDK 가 연 장치를 놓는다(연:RULE-AFF-NO-ROOM)')
   } finally { spy.restore() }
 })
 
@@ -468,7 +467,7 @@ test('SD-API-LOCAL-TRACK-SET-MUTED — setDuplex 뒤 enabled=true · 반이중 �
   assert.equal(x.r.ws.requests(Op.TRACK_SET).length, sets3006, 'CP-CODE-TRACK-OP-UNSUPPORTED② · C-sym-R-PUB-SET-SYMPTOMS-3 · C-sym-R-ERR-SYMPTOMS-2 — 3006 뒤 SDK 재시도 0(TRACK_SET 다시 보냄 0)')
   assert.deepEqual([c.duplex, x.peer.slots[1]!.transceiver.sender.replaced.length], ['full', gate], '응답 전엔 아무것도 바꾸지 않는다(게이트 그대로 — 벙어리 0)')
   const a = x.r.c.setSpeakingRoom(null); await tick()
-  answerLast(x, Op.AFFILIATION, { sub_rooms: ['r1'], pub_room: null }); await a
+  await answerAff(x, ['r1'], null); await a
   const sets2 = x.r.ws.requests(Op.TRACK_SET).length
   const e3 = await c.setDuplex('half').catch((e: unknown) => e)
   assert.ok(e3 instanceof OxLensError && e3.category === 'state' && e3.name === 'STATE_NO_SPEAKING_ROOM' && e3.code === 0, 'SD-API-LOCAL-TRACK-SET-MUTED② — half 기준 방 없음 → STATE_NO_SPEAKING_ROOM(code 0)')
@@ -619,6 +618,8 @@ test('SD-OWNER-SDK — enable* 트랙은 SDK 가 장치 수명을 쥔다: 무발
   const ended: unknown[] = []
   t.on('ended', (e) => ended.push(e))
   const before = nav.gum.length
+  // 뽑힌 것 — 장치가 목록에서 사라졌다(남아 있으면 뺏긴 것이다 — SDK:RULE-SRC-SEIZED)
+  nav.devices = nav.devices.filter((d) => d.deviceId !== 'mic-2')
   ;(t.mediaStreamTrack as unknown as FT).fire('ended'); await tick(5)
   assert.equal(nav.gum.length, before + 1, 'SD-OWNER-SDK — device_lost: 대체 장치로 재획득')
   assert.deepEqual([ended.length, t.state], [0, 'sending'], 'SD-OWNER-SDK — 트랙은 계속(ended 0)')

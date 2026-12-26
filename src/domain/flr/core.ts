@@ -7,7 +7,7 @@ import { Timers, Revoke } from '../../internal/wire/floor_consts.js'
 import * as Mbcp from '../../internal/flr/mbcp.js'
 import { Emitter } from '../../platform/emitter.js'
 import { Timer, sleep, wall } from '../../platform/clock.js'
-import { Fault, closedFault } from '../../platform/fault.js'
+import { Fault, closedFault, stateFault } from '../../platform/fault.js'
 import type { Logger } from '../../platform/log.js'
 import type { RoomCore } from '../room/core.js'
 import type { MediaRegistry } from '../pub/registry.js'
@@ -169,8 +169,10 @@ export class FloorCore {
   /** 발언 의지 — 접수에 resolve(arming 에 들어갔거나 입구에 닿았다) · 허가는 granted */
   async press(o: { source?: PressSource } = {}): Promise<void> {
     if (this.disposed || this.room.sessionClosed) throw closedFault('CLOSED')
-    this.held = true
     this.source = o.source ?? 'user'
+    // 멈춘 동안의 누름은 그 자리에서 거절한다 — 되돌린 뒤에 넣지 않는다(SDK:RULE-API-SUSPEND)
+    if (this.room.hold !== null) { this.refuse(stateFault('STATE_SUSPENDED')); return }
+    this.held = true
     if (this.acceptPending && this.input === 'toggle') { this.enter('intent', 'press', []); return }
     // 말끝 중 다시 누름 — 놓지 않고 말을 잇는다(발언권을 쥔 채다 · 위 입구에 넣지 않는다)
     if (this.tail.pending) { this.dropTail('press'); return }
@@ -200,6 +202,21 @@ export class FloorCore {
     this.lastEnd = 'arm_failed'
     this.lastError = f
     this.surface()
+  }
+
+  /** 멈춤이 바뀌었다 — 멈췄으면 쥔 것 · 기다리던 것 · 밟던 누름을 말끝 없이 놓는다 · 풀렸으면 누름의 가부만 다시 낸다(발언권은 다시 잡지 않는다 · SDK:RULE-API-SUSPEND) */
+  holdChanged(): void {
+    if (this.disposed) return
+    if (this.room.hold === null) { this.surface(); return }
+    if (this.arming) { this.held = false; this.refuse(stateFault('STATE_SUSPENDED')); return }
+    this.letGo('suspend')
+    this.surface()
+  }
+
+  /** 말끝 없이 놓는다 — 멈춤 · 말하는 중 마이크를 뺏김(보낼 소리가 없다 · SDK:IMPL-FLR-BUTTON 입구 release) */
+  letGo(cause: 'suspend' | 'capture.taken'): void {
+    this.held = false
+    this.enter('release', cause, [], { quiet: true, end: this.holding('released') })
   }
 
   /** arming — 발언 방 → 반이중 발행(없을 때만) → DC 열림(처음 세우는 중) → 입구 press(시한 없음 · 단계 차례는 위가 정한다)

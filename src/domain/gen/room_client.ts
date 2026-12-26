@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/room/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 89a445a4dbfa3691 · 영역 ROOM 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 3007f8e04023de4e · 영역 ROOM 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
@@ -9,7 +9,7 @@ export type Conn = 'DISCONNECTED' | 'CONNECTING' | 'ACTIVE' | 'RESUMING'
 export type Part = 'req' | 'res' | 'fail' | 'body'
 export type RoomEv = 'affiliation' | 'sync_required'
 export type Fx = 'app.bug' | 'app.join_failed' | 'app.joined' | 'app.left' | 'app.members' | 'app.room_gone' | 'http.abandon' | 'ws.abandon'
-export type SeamFx = 'aff.down' | 'aff.implicit' | 'aff.join_failed' | 'aff.leave' | 'floor.join' | 'floor.leave' | 'link.epoch_changed' | 'link.revive' | 'link.room_left' | 'link.server_ice' | 'link.table' | 'pub.room_gone' | 'pub.room_left' | 'ready.tracks' | 'room.sub_rooms' | 'sdp.rebuild' | 'store.drop' | 'sub.drop' | 'trk.delta' | 'trk.snapshot'
+export type SeamFx = 'aff.down' | 'aff.implicit' | 'aff.join_failed' | 'aff.leave' | 'floor.join' | 'floor.leave' | 'link.epoch_changed' | 'link.revive' | 'link.room_left' | 'link.server_ice' | 'link.table' | 'pub.room_down' | 'pub.room_gone' | 'pub.room_left' | 'ready.tracks' | 'room.sub_rooms' | 'sdp.rebuild' | 'store.drop' | 'sub.drop' | 'trk.delta' | 'trk.snapshot'
 export type TimerName = never
 
 /** 클라 상태 — 원천 ROOM K */
@@ -64,6 +64,7 @@ export const SEAMS = {
   'link.room_left': { to: 'LINK', react: ['CRoomLeft'] },
   'link.server_ice': { to: 'LINK', react: ['CServerIce'] },
   'link.table': { to: 'LINK', react: ['CTableCarried'] },
+  'pub.room_down': { to: 'PUB', react: ['CRoomGone'] },
   'pub.room_gone': { to: 'PUB', react: ['CRoomGone'] },
   'pub.room_left': { to: 'PUB', react: ['CRoomGone'] },
   'ready.tracks': { to: 'SUB', react: ['CReady'] },
@@ -237,7 +238,7 @@ export function snapshot(s: St, m: { readonly version: { readonly epoch: number;
 /** 같은 서버 방의 입장 응답이 왔다 — 응답 affiliation.sub_rooms 가 그 서버의 진실이다(RULE-ROOM-JOIN-PROC) · listed = 이 방이 그 목록에 있다 */
 export function subRooms(s: St, listed: boolean): Step {
   if (s.rs === 'JOINED' && !listed) {
-    return done(s, { ...s, rs: 'JOINING', cseq: 0, cepoch: 0, rsync: false, ahead: 0, retry: false, jid: 0, jsure: false }, 'ROOM.C.JOINED.not_in_sub_rooms', [{ ws: 'ROOM_JOIN', part: 'req', join_id: 0 }], ['http.abandon'], [{ fx: 'store.drop', to: 'TRK', at: 'self' }, { fx: 'floor.leave', to: 'FLR', at: 'self' }, { fx: 'aff.down', to: 'AFF', at: 'self' }, { fx: 'sub.drop', to: 'SUB', at: 'self' }, { fx: 'pub.room_gone', to: 'PUB', at: 'sameRoom' }], [])
+    return done(s, { ...s, rs: 'JOINING', cseq: 0, cepoch: 0, rsync: false, ahead: 0, retry: false, jid: 0, jsure: false }, 'ROOM.C.JOINED.not_in_sub_rooms', [{ ws: 'ROOM_JOIN', part: 'req', join_id: 0 }], ['http.abandon'], [{ fx: 'store.drop', to: 'TRK', at: 'self' }, { fx: 'floor.leave', to: 'FLR', at: 'self' }, { fx: 'aff.down', to: 'AFF', at: 'self' }, { fx: 'sub.drop', to: 'SUB', at: 'self' }, { fx: 'pub.room_down', to: 'PUB', at: 'sameRoom' }], [])
   }
   return done(s, s, 'ROOM.C.any.sub_rooms_ok', [], [], [], [])
 }

@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-AFF-SPEAKING-ROOM · SDK:RULE-MOD-AREA-MIRROR domain/aff · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-AFF-SPEAKING-ROOM · 연:RULE-PUB-HELD 옮기는 중 · 연:RULE-AFF-NO-ROOM · SDK:RULE-MOD-AREA-MIRROR domain/aff · model: claude-opus-5-5
 import * as AFF from '../gen/aff_client.js'
 import * as AB from '../gen/aff_binding.js'
 import type { Affiliation, AffiliationRes } from '../../internal/wire/ws.js'
@@ -42,12 +42,18 @@ export class AffCore {
   /** 지금 발언 방 — 늘 실제 발행 방이다 · 재구축이 내린 방을 되찾는 동안은 null(SDK:IMPL-AFF-SPEAKING-ROOM 입구 down · 연:PROP-AFF-APP-VIEW) */
   get speakingRoom(): string | null { return this.st.pub !== NONE ? this.st.pub : null }
 
+  /** 내 전이중 소리가 지금 갈 수 있는 방들 — 발언 방 · 옮기는 중이면 떠나는 방과 갈 방 모두(연:RULE-PUB-HELD) */
+  get flows(): string[] { return [...new Set([this.st.pub, this.st.want, this.st.from, this.st.back])].filter((r) => r !== NONE) }
+
+  /** 떠 있는 전환이 끝날 때까지 */
+  async idle(): Promise<void> { while (this.st.wait !== NONE) await new Promise<void>((r) => this.idlers.push(r)) }
+
   // ── 앱 조작 ──────────────────────────────────────────────────────────
 
   /** 발언 방 고르기 · 빼기 — 입구 select · deselect(SDK:IMPL-AFF-SPEAKING-ROOM) · 떠 있는 전환은 끝나기를 기다린다 */
   async setSpeakingRoom(roomId: string | null): Promise<void> {
     await this.rooms.untilActive()
-    while (this.st.wait !== NONE) await new Promise<void>((r) => this.idlers.push(r))
+    await this.idle()
     if (roomId === this.speakingRoom) return
     if (roomId !== null) {
       const room = this.rooms.get(roomId)
@@ -104,8 +110,12 @@ export class AffCore {
     const plan = AB.plan(step)
     this.st = plan.state
     this.rooms.record('AFF', 'client', show(prev), show(this.st), plan.label, cause)
+    // 옮기기 전에 막는다 — 떠나는 방과 갈 방 가운데 하나라도 멈췄으면 전환 요청보다 음소거 알림이 먼저 나간다(연:RULE-PUB-HELD ①)
+    if (plan.send.length) this.rooms.media.shutOut(plan.label)
     for (const tx of plan.send) this.send(tx)
     for (const sm of plan.seams) this.seam(sm.fx, prev)
+    // 응답이 정한 발언 방이 섰다 — 트랙의 방을 그 방으로 맞추고 그 방의 멈춤을 다시 본다(연:RULE-PUB-HELD ③)
+    if (this.st.wait === NONE && this.st.pub !== NONE) this.rooms.media.routed(this.st.pub, plan.label)
     for (const e of plan.events) this.emit(e)
     if (this.st.wait === NONE) this.settle()
   }
@@ -164,6 +174,7 @@ export class AffCore {
       }
       // ② · ③ — 발행 방이 섰다(새 방 · 되돌린 옛 방) · 서버를 그 방의 서버로 다시 읽는 것은 발행 몫(SDK:IMPL-PUB-API LocalTrack.server)
       case 'pub.move_in': this.rooms.media.moveIn(this.st.pub === NONE ? null : this.st.pub); break
+      case 'pub.no_room': this.rooms.media.noRoom(); break
       default: {
         const missing: never = fx
         throw new Error(`이음매 표에 없는 위 이음매: ${String(missing)}`)

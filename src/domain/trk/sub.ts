@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-TRK-RECEIVE 구독 입구 표 · 연:RULE-SUB-READY-PROC · 연:RULE-SUB-LAYER-PROC · SDK:RULE-MOD-AREA-MIRROR domain/trk(SUB 는 TRK 로 접힌다) · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-TRK-RECEIVE 구독 입구 표 · 연:RULE-SUB-READY-PROC · 연:RULE-SUB-LAYER-PROC · SDK:RULE-TRK-RECV-PAUSE 앱의 멈춤 · SDK:RULE-MOD-AREA-MIRROR domain/trk(SUB 는 TRK 로 접힌다) · model: claude-opus-5-5
 import * as SUB from '../gen/sub_client.js'
 import * as UB from '../gen/sub_binding.js'
 import { Fault, fromFailure, closedFault } from '../../platform/fault.js'
@@ -30,8 +30,10 @@ export class Subscription {
   private readyFault: Fault | null = null
   private queue = new Map<string, LayerTarget>()
   private waiters: Waiter[] = []
-  /** 트랙마다 마지막으로 요청한 레이어 상한 — probe sub_tracks 의 spatial · temporal · paused(SDK:IMPL-DIAG-PROBE) */
-  readonly asked = new Map<string, LayerTarget>()
+  /** 트랙마다 마지막으로 바란 레이어 상한 — 앱 setLayer 와 adaptiveStream 이 같이 쓴다 */
+  private readonly asked = new Map<string, LayerTarget>()
+  /** 방의 멈춤이 paused:true 를 낸 영상 트랙 */
+  private readonly held = new Set<string>()
 
   constructor(private readonly room: RoomCore) {}
 
@@ -62,14 +64,41 @@ export class Subscription {
 
   /** 받을 레이어 상한 하나를 싣고 입구 layer — 범위는 부르는 쪽(RemoteTrack)이 이미 잘랐다 · 내 요청이라 실패는 reject */
   setLayer(t: LayerTarget): Promise<void> {
-    const cur = this.queue.get(t.track_id) ?? { track_id: t.track_id }
-    this.queue.set(t.track_id, { ...cur, ...t })
     this.asked.set(t.track_id, { ...(this.asked.get(t.track_id) ?? {}), ...t })
+    // 멈춘 동안은 바란 값만 적는다 — 되돌릴 때 그 값으로 한 번 낸다(SDK:RULE-TRK-RECV-PAUSE)
+    if (this.room.hold !== null) return Promise.resolve()
+    this.put(t)
     return new Promise((resolve, reject) => {
       this.waiters.push({ resolve, reject })
       this.enter('layer', 'app', [])
     })
   }
+
+  /** 트랙마다 마지막으로 낸 요청의 값 — 멈춘 동안은 paused 가 늘 참(줄 없음 판정 · probe sub_tracks) */
+  lastAsked(id: string): LayerTarget | undefined {
+    const a = this.asked.get(id)
+    return this.held.has(id) ? { ...(a ?? {}), track_id: id, paused: true } : a
+  }
+
+  private put(t: LayerTarget): void { this.queue.set(t.track_id, { ...(this.queue.get(t.track_id) ?? {}), ...t }) }
+
+  /** 방의 멈춤을 그 방 영상 전부에 맞춘다 — 멈췄으면 아직 안 멈춘 것(새로 온 것 포함)을 멈추고 · 풀렸으면 멈춘 것을 바란 값으로 한 번 낸다(SDK:RULE-TRK-RECV-PAUSE) */
+  followHold(videos: readonly string[]): void {
+    for (const id of [...this.held]) if (!videos.includes(id)) this.held.delete(id)
+    const on = this.room.hold !== null
+    const ids = on ? videos.filter((id) => !this.held.has(id)) : [...this.held]
+    if (!ids.length || this.room.st.rs !== 'JOINED') return
+    for (const id of ids) {
+      if (on) { this.held.add(id); this.put({ track_id: id, paused: true }); continue }
+      this.held.delete(id)
+      const a = this.asked.get(id)
+      this.put({ ...(a ?? {}), track_id: id, paused: a?.paused ?? false })
+    }
+    this.enter('layer', on ? 'suspend' : 'restore', [])
+  }
+
+  /** 서버가 이 방 구독을 새로 시작했다 — 멈춤을 다시 낸다 */
+  forgetHeld(): void { this.held.clear() }
 
   private flushLayers(): void {
     const targets = [...this.queue.values()]

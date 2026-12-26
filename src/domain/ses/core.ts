@@ -214,6 +214,7 @@ export class Core {
     this.diag.close()
     this.chatInbox.push({ t: 'closed' })
     this.media.closeForApp()
+    this.rooms.forgetHold()
     this.watchPage(false)
     this.dropJitter()
   }
@@ -319,6 +320,8 @@ export class Core {
       this.diag.sessionActive(true)
       for (const w of this.activeWaiters.splice(0)) w.resolve()
       for (const l of this.links.values()) l.sessionBack()
+      // 끊긴 동안 버려진 음소거 알림을 다시 맞춘다(연:RULE-PUB-HELD)
+      this.media.syncOut('session')
     }
     if (over) {
       const fault = this.failure ?? closedFault(entry === 'expire' ? 'BACKOFF_EXHAUSTED' : 'CLOSED')
@@ -326,7 +329,7 @@ export class Core {
       for (const w of this.activeWaiters.splice(0)) w.reject(closedFault('CLOSED'))
     }
     // 세션이 서고 끊긴 것은 누름의 가부를 바꾼다(SDK:IMPL-FLR-BUTTON 복구 중 거절)
-    if ((this.ses.cs === 'ACTIVE') !== (prev.cs === 'ACTIVE')) for (const r of this.rooms.values()) r.floor.linkChanged()
+    if ((this.ses.cs === 'ACTIVE') !== (prev.cs === 'ACTIVE')) for (const r of this.rooms.values()) r.linkChanged()
     this.surface()
   }
 

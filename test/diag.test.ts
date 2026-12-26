@@ -187,12 +187,12 @@ test('SDK:IMPL-DIAG-PROBE adaptiveStream 까닭 — 요소 없음 · 문서 숨�
 test('SDK:IMPL-DIAG-PROBE 송신 상태 — 게이트 · 캡처 · 마이크 전원 · 잡힌 장치 · 마지막 데우기(모르는 칸은 뺀다)', async () => {
   const { sendState } = await import('../src/domain/diag.js')
   const track = { label: 'Mic A', readyState: 'live', muted: false, enabled: true, getSettings: () => ({ deviceId: 'mic-a' }) }
-  const base = { kind: 'audio', source: 'microphone', duplex: 'half', gateOpen: false, capture: 'cold', cold: true, trackId: 't1', sfuId: 'sfu-a', mediaStreamTrack: track, lastWarm: null, media: { floorsOn: () => [] } }
+  const base = { kind: 'audio', source: 'microphone', duplex: 'half', gateOpen: false, power: 'cold', cold: true, trackId: 't1', sfuId: 'sfu-a', mediaStreamTrack: track, lastWarm: null, media: { floorsOn: () => [] } }
   const a = sendState(base as never)
   assert.deepEqual(a, { kind: 'audio', source: 'microphone', duplex: 'half', gate: 'closed', capture: 'cold', track_id: 't1', mic: 'cold', device_label: 'Mic A', device_id: 'mic-a', track_state: { ready_state: 'live', muted: false, enabled: true } }, '쉬는 마이크 — 발언권이 없어도 cold 는 안다')
-  const b = sendState({ ...base, gateOpen: true, capture: 'live', cold: false, lastWarm: { at: 5, ms: 412, label: 'Mic B', deviceId: 'mic-b' }, media: { floorsOn: () => [{ mic: 'hot' }] } } as never)
+  const b = sendState({ ...base, gateOpen: true, power: 'live', cold: false, lastWarm: { at: 5, ms: 412, label: 'Mic B', deviceId: 'mic-b' }, media: { floorsOn: () => [{ mic: 'hot' }] } } as never)
   assert.deepEqual([b['gate'], b['mic'], b['warm']], ['open', 'hot', { at: 5, ms: 412, device_label: 'Mic B', device_id: 'mic-b' }], 'SDK:RULE-FLR-MIC-POWER 발언권의 mic · 다시 잡은 때 · 걸린 ms · 그때 장치')
-  const c = sendState({ ...base, duplex: 'full', kind: 'video', source: 'camera', trackId: null, cold: false, capture: 'live', mediaStreamTrack: { label: '', readyState: 'live', muted: false, enabled: true, getSettings: () => ({}) } } as never)
+  const c = sendState({ ...base, duplex: 'full', kind: 'video', source: 'camera', trackId: null, cold: false, power: 'live', mediaStreamTrack: { label: '', readyState: 'live', muted: false, enabled: true, getSettings: () => ({}) } } as never)
   assert.equal('mic' in c || 'track_id' in c || 'device_label' in c || 'device_id' in c, false, '전이중 영상 · 모르는 칸은 뺀다(null 0)')
 })
 
@@ -406,7 +406,7 @@ test('SDK:IMPL-DIAG-PROBE settings · SDK.settings — 보내는 음성의 적�
   const { sendState } = await import('../src/domain/diag.js')
   let set: Record<string, unknown> = { deviceId: 'mic-a', echoCancellation: true, noiseSuppression: true, autoGainControl: false, sampleRate: 48000, channelCount: 1, foo: 1 }
   const track = { label: 'Mic A', readyState: 'live', muted: false, enabled: true, getSettings: () => set }
-  const base = { kind: 'audio', source: 'microphone', duplex: 'full', gateOpen: true, capture: 'live', cold: false, trackId: 't1', sfuId: 'sfu-a', mediaStreamTrack: track, lastWarm: null, media: { floorsOn: () => [] } }
+  const base = { kind: 'audio', source: 'microphone', duplex: 'full', gateOpen: true, power: 'live', cold: false, trackId: 't1', sfuId: 'sfu-a', mediaStreamTrack: track, lastWarm: null, media: { floorsOn: () => [] } }
   assert.deepEqual(sendState(base as never)['settings'], { echoCancellation: true, noiseSuppression: true, autoGainControl: false, sampleRate: 48000, channelCount: 1 }, 'getSettings() 가운데 정한 이름만 · 그대로')
   const v = sendState({ ...base, kind: 'video', source: 'camera' } as never)
   assert.equal('settings' in v, false, '영상은 싣지 않는다')

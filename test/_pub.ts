@@ -135,6 +135,8 @@ export function answerAdd(x: X, trackId: string, ws = x.r.ws): void {
   ws.answer(f, { tracks: [{ mid, track_id: trackId }] })
 }
 export function answerLast(x: X, op: number, body: unknown = {}, ok = true): void { x.r.ws.answer(x.r.ws.last(op), body, ok) }
+/** 마지막 AFFILIATION 에 답한다. */
+export async function answerAff(x: X, sub_rooms: string[], pub_room: string | null): Promise<void> { x.r.ws.answer(x.r.ws.last(Op.AFFILIATION), { sub_rooms, pub_room, cause: 'user' }, true) }
 export const pubReqs = (x: X, action?: 'add' | 'remove'): { action: string; track_ids?: string[]; tracks?: Record<string, unknown>[]; room_id: string }[] =>
   x.r.ws.requests(Op.PUBLISH_TRACKS).map((f) => f.body as never).filter((b: { action: string }) => !action || b.action === action)
 

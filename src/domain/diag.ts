@@ -227,9 +227,10 @@ export class Diag {
       if (play.sink !== null) audio['sink_id'] = play.sink
       const state: Record<string, unknown> = {
         session: core.sessionState,
-        rooms: [...core.rooms.values()].map((x) => ({ room_id: x.id, state: x.state, floor: x.floor.phase, mic: x.floor.mic, link: x.link?.state ?? null, audio: x.trk.audio })),
+        rooms: [...core.rooms.values()].map((x) => ({ room_id: x.id, state: x.state, floor: x.floor.phase, mic: x.floor.mic, link: x.link?.state ?? null, audio: x.trk.audio, suspended: x.suspended })),
         links: [...core.links.values()].map((l) => l.info()),
         pub_room: core.rooms.aff.speakingRoom,
+        suspended: core.rooms.suspended,
         audio,
       }
       const doc = documentTarget()
@@ -285,7 +286,7 @@ export class Diag {
   private recvState(room: RoomCore, remote: RemoteCore, since: number, now: number, at: number | undefined): Record<string, unknown> {
     const out: Record<string, unknown> = { track_id: remote.id, kind: remote.kind }
     if (remote.userId !== undefined) out['user_id'] = remote.userId
-    const asked = room.trk.sub.asked.get(remote.id)
+    const asked = room.trk.sub.lastAsked(remote.id)
     if (asked?.spatial !== undefined) out['spatial'] = asked.spatial
     if (asked?.temporal !== undefined) out['temporal'] = asked.temporal
     if (asked?.paused !== undefined) out['paused'] = asked.paused
@@ -361,7 +362,7 @@ const AUDIO_SETTINGS = ['echoCancellation', 'noiseSuppression', 'autoGainControl
 
 /** 발행 하나의 송신 상태(SDK:IMPL-DIAG-PROBE pub_tracks 송신 상태) — 모르는 칸은 뺀다 */
 export function sendState(t: LocalCore): Record<string, unknown> {
-  const o: Record<string, unknown> = { kind: t.kind, source: t.source, duplex: t.duplex, gate: t.gateOpen ? 'open' : 'closed', capture: t.capture }
+  const o: Record<string, unknown> = { kind: t.kind, source: t.source, duplex: t.duplex, gate: t.gateOpen ? 'open' : 'closed', capture: t.power }
   if (t.trackId !== null) o['track_id'] = t.trackId
   if (t.duplex === 'half' && t.kind === 'audio') {
     const f = [...t.media.floorsOn(t.sfuId)][0]

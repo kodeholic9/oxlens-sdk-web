@@ -1,9 +1,9 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-PUB-API acquire · enable* · publish · SDK:RULE-SRC-PROFILE · SDK:RULE-SRC-DEVICES · SDK:RULE-SRC-DEVICE-WATCH · SDK:RULE-SRC-MIC-REGRAB · SDK:IMPL-SRC-BLOCKS Source · SDK:RULE-ROOM-PERMISSION-BITS 자동 발행을 멈춘다 · SDK:RULE-MOD-TEARDOWN · SDK:IMPL-MOD-TABLE media-registry · SDK:RULE-MOD-AREA-MIRROR domain/pub · SDK:RULE-PLAT-WEB-MIC-FIRST 앞 마이크 · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-PUB-API acquire · enable* · publish · SDK:RULE-SRC-PROFILE · SDK:RULE-SRC-DEVICES · SDK:RULE-SRC-DEVICE-WATCH · SDK:RULE-SRC-MIC-REGRAB · SDK:IMPL-SRC-BLOCKS Source · SDK:RULE-ROOM-PERMISSION-BITS 자동 발행을 멈춘다 · SDK:RULE-MOD-TEARDOWN · SDK:IMPL-MOD-TABLE media-registry · SDK:RULE-MOD-AREA-MIRROR domain/pub · SDK:RULE-PLAT-WEB-MIC-FIRST 앞 마이크 · SDK:RULE-SRC-SEIZED · 연:RULE-PUB-HELD · model: claude-opus-5-5
 // 옛 domain/media-registry.ts 의 발행 몫(로컬 트랙 목록 · 획득 · 장치 정책)을 다시 지었다 — 재생(Playback)은 trk/ · 진단 수집은 domain/diag(가로지름) 로 옮겼다.
 import type { Publication } from '../../internal/wire/ws.js'
 import { Emitter } from '../../platform/emitter.js'
-import { closedFault, stateFault, type Fault } from '../../platform/fault.js'
+import { closedFault, stateFault, Fault } from '../../platform/fault.js'
 import { capture, enumerate, permission, deviceChanges, type PermState } from '../../platform/env.js'
 import type { LogBook, Logger } from '../../platform/log.js'
 import { opusFmtpLine, type Settings } from '../defaults.js'
@@ -11,6 +11,7 @@ import type { LinkCore } from '../link/core.js'
 import type { AffCore } from '../aff/core.js'
 import type { RoomTable } from '../room/table.js'
 import type { FloorCore } from '../flr/core.js'
+import type { Hold } from '../room/hold.js'
 import { LocalCore, type Owner, type Source, type Profile, type TrackOptions } from './local.js'
 
 /** 발행이 읽는 createClient 설정(정책:sdk) */
@@ -139,6 +140,8 @@ export class MediaRegistry {
   private watching = false
   /** 앞 마이크 — 입장 때 받는 소리보다 먼저 연 입력(보내지 않는다 · SDK:RULE-PLAT-WEB-MIC-FIRST) */
   private lead: MediaStreamTrack | null = null
+  /** 여는 중인 카메라 수 */
+  private opening = 0
   /** 여는 중인 앞 마이크 — 겹친 join 이 같은 여닫음을 기다린다 */
   private leading: Promise<void> | null = null
   /** 세션이 끝난 뒤 — 여는 중이던 앞 마이크는 열리는 대로 닫는다 */
@@ -197,6 +200,56 @@ export class MediaRegistry {
   /** 발행 거절 2006 — 막힌 비트로 그 방의 내 권한을 맞춘다(SDK:RULE-PUB-DENIED) */
   denied(roomId: string, bits: readonly string[]): void { this.rooms.get(roomId)?.denied(bits) }
 
+  // ── 멈춤이 읽는 것 — 송출 판정은 트랙 하나(LocalCore.syncOut)에 있다 ─────────────
+
+  /** 그 트랙이 흐르는 방들의 멈춤 — 발언 방 · 옮기는 중이면 두 방 가운데 하나라도(연:RULE-PUB-HELD) · 발언 방이 없으면 전체 멈춤만 */
+  holdNow(): Hold {
+    if (this.rooms.suspended) return 'client'
+    return this.aff.flows.some((id) => this.rooms.get(id)?.hold != null) ? 'room' : null
+  }
+
+  /** 멈춤 · 소속 · 세션이 바뀌었다 — 모든 발행이 판정을 다시 본다 */
+  syncOut(cause: string): void {
+    // 나가는 것을 모두 막은 뒤에 요청 · 장치를 본다
+    for (const t of this.tracks) t.applyEnabled()
+    for (const t of [...this.tracks]) t.syncOut(cause)
+  }
+
+  /** 발언 방을 옮기기 전 — 막을 것만 막는다 */
+  shutOut(cause: string): void { for (const t of [...this.tracks]) t.shutOut(cause) }
+
+  /** 발언 방이 섰다 — 트랙의 방을 맞추고 그 방의 멈춤을 다시 본다 */
+  routed(roomId: string, cause: string): void {
+    const room = this.pubRoom(roomId)
+    if (room) for (const t of [...this.tracks]) t.route(room)
+    this.syncOut(cause)
+  }
+
+  /** AFF pub.no_room — 갈 방이 없다(연:RULE-AFF-NO-ROOM) */
+  noRoom(): void { for (const t of [...this.tracks]) t.noRoom() }
+
+  /** 그 서버에 누름을 받을 방이 있다 — 없으면 데울 데가 없다(SDK:RULE-FLR-MIC-POWER) */
+  pressableOn(sfuId: string | null): boolean { return [...this.rooms.values()].some((r) => r.sfuId === sfuId && r.hold === null) }
+
+  private sends(roomId: string | null): LocalCore[] { return [...this.tracks].filter((t) => roomId === null || t.roomId === roomId || this.aff.flows.includes(roomId)) }
+
+  /** 되돌림 — 뺏긴 것 · 놓은 카메라를 다시 연다(roomId = 그 방으로 나가는 것만 · null = 전부) · 못 연 첫 까닭(없으면 null) */
+  async reopen(roomId: string | null): Promise<Fault | null> {
+    const ran = await Promise.all(this.sends(roomId).filter((t) => t.reopens).map((t) => t.reopen('restore').then(() => null, (e: unknown) => (t.ended ? null : e))))
+    const e = ran.find((x) => x !== null)
+    if (e === undefined || e === null) return null
+    if (e instanceof Fault) return e
+    throw e
+  }
+
+  /** 되돌림 — 다시 올리는 중인 발행이 끝날 때까지 · 그 사이 끝난 트랙은 켜 둔 것이 아니고 · 연결이 또 끊겨 진 발행은 SDK 가 다시 올린다(부른 쪽이 접속 · 연결부터 다시 본다) */
+  async resent(roomId: string | null): Promise<void> {
+    await Promise.all(this.sends(roomId).filter((t) => t.st.ps === 'STAGED').map((t) => settled(t).catch((e: unknown) => { if (!t.ended && !(e instanceof Fault && e.category === 'closed')) throw e })))
+  }
+
+  /** 뺏긴 같은 종류의 SDK 트랙 — 켜기는 새로 만들지 않고 이것을 다시 연다(SDK:RULE-SRC-SEIZED) */
+  takenOf(source: Source, duplex: 'full' | 'half'): LocalCore | undefined { return [...this.tracks].find((t) => t.source === source && t.duplex === duplex && t.owner === 'sdk' && !t.ended && t.capture !== 'active') }
+
   register(t: LocalCore): void { this.tracks.add(t) }
   unregister(t: LocalCore): void { this.tracks.delete(t) }
 
@@ -238,6 +291,7 @@ export class MediaRegistry {
     const mine = [...this.tracks].find((t) => t.kind === 'audio' && t.duplex === 'half' && !t.ended && (t.st.ps !== 'IDLE' || t.st.mv))
     if (mine) {
       if (Object.keys(o).length) this.log.info('내 반이중 마이크가 이미 있다 — 첫 enable 의 옵션이 이긴다(뒤 것은 무시)', { room: roomId })
+      if (mine.capture !== 'active') await mine.reopen('enable')
       return mine
     }
     return this.ensureHalfMic(this.aff.speakingRoom ?? roomId, o)
@@ -247,6 +301,18 @@ export class MediaRegistry {
 
   /** SDK 가 카메라를 잡았다 — 쥔 반이중 마이크를 곧바로 다시 잡는다 · 카메라를 잡는 쪽은 기다리지 않는다(SDK:RULE-SRC-MIC-REGRAB) */
   cameraOpened(): void { for (const t of [...this.tracks]) if (t.holdsMic) void t.regrab('camera') }
+
+  /** 카메라 열기 — 여는 동안과 그 직후의 마이크 mute 는 뺏긴 것이 아니다(SDK:RULE-SRC-SEIZED 대상) */
+  async openCamera(open: () => Promise<MediaStreamTrack>): Promise<MediaStreamTrack> {
+    this.opening++
+    try {
+      const t = await open()
+      this.cameraOpened()
+      return t
+    } finally { this.opening-- }
+  }
+
+  get cameraJustOpened(): boolean { return this.opening > 0 }
 
   floorOpen(sfuId: string | null): void { for (const t of this.on(sfuId)) if (t.duplex === 'half') t.floorOpen() }
   floorClose(sfuId: string | null): void { for (const t of this.on(sfuId)) if (t.duplex === 'half') t.floorClose() }
@@ -359,10 +425,10 @@ export class MediaRegistry {
   async acquireOne(kind: 'audio' | 'video', source: Source, o: TrackOptions, owner: Owner): Promise<LocalCore> {
     const profile = o.profile ?? 'conference'
     const deviceId = o.deviceId ?? o.capture?.deviceId ?? (kind === 'audio' ? this.preferred.audioinput : this.preferred.videoinput)
-    const track = await capture({ kind, screen: source === 'screen', deviceId, constraints: this.constraintsFor(kind, source, profile, o), timeoutMs: o.timeoutMs ?? this.cfg.deviceAcquireTimeoutMs })
+    const open = (): Promise<MediaStreamTrack> => capture({ kind, screen: source === 'screen', deviceId, constraints: this.constraintsFor(kind, source, profile, o), timeoutMs: o.timeoutMs ?? this.cfg.deviceAcquireTimeoutMs })
+    const track = kind === 'video' && source === 'camera' ? await this.openCamera(open) : await open()
     // 권한이 막 풀렸을 수 있다 — 기준 목록을 다시 센다(SDK:RULE-SRC-DEVICE-WATCH)
     if (source !== 'screen') void this.observe('capture').catch(() => undefined)
-    if (kind === 'video' && source === 'camera') this.cameraOpened()
     if (kind === 'audio') this.micOpened('acquire')
     if (source === 'screen') {
       const hint = o.encoding?.contentHint ?? this.cfg.screenShare.contentHint
@@ -396,12 +462,21 @@ export class MediaRegistry {
 
   // ── 장치 선택 정책(SDK:RULE-SRC-DEVICES) — sdk 소유만 · 비트가 막는 트랙은 재획득하지 않는다 ─────
 
-  /** 장치 상실 — 대체가 있으면 정책이 살리고 · 없으면(또는 비트가 재획득을 막으면) ended{device_lost} */
+  /** 장치 트랙이 끝났다 — 장치가 목록에 남아 있으면 뺏긴 것이고(SDK:RULE-SRC-SEIZED) · 사라졌으면 대체로 잇고 · 대체가 없으면(또는 비트가 재획득을 막으면) ended{device_lost} */
   async deviceLost(t: LocalCore): Promise<void> {
+    if (t.source === 'screen') { await t.stop('device_lost'); return }
+    // 진행 중인 견줌이 이 트랙을 이미 옮겼으면 할 일이 없다
+    const gone = t.track
+    await this.watchChain
     const list = await enumerate()
+    if (t.ended || t.track !== gone) return
     const kind = t.kind === 'audio' ? 'audioinput' : 'videoinput'
-    if (t.source !== 'screen' && t.allowedNow() && list.some((d) => d.kind === kind)) {
-      try { await t.switchTo(null); return } catch { /* 대체 실패 — 아래 */ }
+    const plan = followPlan({ kind, on: gone.getSettings?.().deviceId, pref: this.preferred[kind], list, diff: diffDevices(this.lastDevices, list) })
+    if (list.some((d) => d.kind === kind)) {
+      if (plan.act !== 'switch' || plan.why === 'added' || plan.why === 'back') { t.seized('ended'); return }
+      if (t.allowedNow()) {
+        try { await t.switchTo(null); return } catch (e) { if (e instanceof Fault && e.name === 'DEVICE_IN_USE') { t.seized('ended'); return } }
+      }
     }
     await t.stop('device_lost')
   }
@@ -438,9 +513,9 @@ export class MediaRegistry {
     this.watchDevices(true)
     if (requestPermissions) {
       try {
-        const t = await capture({ kind: kind === 'videoinput' ? 'video' : 'audio', timeoutMs: this.cfg.deviceAcquireTimeoutMs })
+        const open = (): Promise<MediaStreamTrack> => capture({ kind: kind === 'videoinput' ? 'video' : 'audio', timeoutMs: this.cfg.deviceAcquireTimeoutMs })
+        const t = kind === 'videoinput' ? await this.openCamera(open) : await open()
         t.stop()
-        if (kind === 'videoinput') this.cameraOpened()
       } catch { /* 권한이 없다 — 목록은 그대로 */ }
     }
     // 목록 읽기도 견줌의 한 때다 — 기준을 덮기만 하지 않고 그 차이를 처리한다(SDK:RULE-SRC-DEVICE-WATCH)

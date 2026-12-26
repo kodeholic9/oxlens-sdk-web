@@ -1,8 +1,8 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:RULE-API-HANDLES · SDK:RULE-API-ASYNC · SDK:IMPL-ROOM-API · SDK:IMPL-FLR-BUTTON · SDK:IMPL-PUB-API · SDK:IMPL-TRK-RECEIVE · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:RULE-API-HANDLES · SDK:RULE-API-ASYNC · SDK:RULE-API-SUSPEND 방 멈춤 · SDK:RULE-SRC-SEIZED capture · SDK:IMPL-ROOM-API · SDK:IMPL-FLR-BUTTON · SDK:IMPL-PUB-API · SDK:IMPL-TRK-RECEIVE · model: claude-opus-5-5
 import type { RoomCore, RoomState } from '../domain/room/core.js'
 import type { RemoteCore, RemoteInfo } from '../domain/trk/remote.js'
-import type { LocalCore, LocalState, Owner, EndReason, TrackOptions, VideoEncoding, AudioEncoding } from '../domain/pub/local.js'
+import type { LocalCore, LocalState, Owner, EndReason, CaptureState, TrackOptions, VideoEncoding, AudioEncoding } from '../domain/pub/local.js'
 import type { FloorCore, PttState as CorePttState, PressSource } from '../domain/flr/core.js'
 import type { Participant, Permission } from '../domain/room/store.js'
 import type { LinkState } from '../domain/link/core.js'
@@ -68,6 +68,13 @@ export class Room {
   get mediaCodecs(): { audio?: string; video?: string } { return { ...this.core.store.mediaCodecs } }
 
   leave(): Promise<void> { return logged(this.core.core?.book, 'room.leave', { room: this.core.id }, () => this.core.leave()) }
+
+  /** 이 방의 멈춤 — 전체 멈춤은 `client.suspended`(각자 제 값) */
+  get suspended(): boolean { return this.core.suspended }
+  /** 이 방만 멈춘다 — resolve = 단말에서 막은 때 · 명단 · 통지는 그대로 온다(SDK:RULE-API-SUSPEND) */
+  suspend(): Promise<void> { return logged(this.core.core?.book, 'room.suspend', { room: this.core.id }, async () => this.core.suspend()) }
+  /** 이 방의 멈춤을 푼다 — 전체가 멈춘 동안이면 이 방 값만 풀린다 */
+  restore(): Promise<void> { return logged(this.core.core?.book, 'room.restore', { room: this.core.id }, () => this.core.restore()) }
 
   /** 봇 방의 봇에게 메서드 하나 — 뜻은 그 방 봇 종류의 메서드 표가 정한다(SDK 는 모른다) · 판정은 서버 · 응답의 result 로 resolve(SDK:IMPL-ROOM-API · 연:ROOM.http.BOT_COMMAND) */
   async botCommand(method: string, params?: Record<string, unknown>): Promise<unknown> {
@@ -143,6 +150,8 @@ export class Ptt {
     if (!this.room.permission.publishVideo) throw toError(stateFault('STATE_NO_PERMISSION', { denied: ['publish_video'] }))
     const media = this.room.core.media
     let t: LocalCore
+    const taken = o.track ? undefined : media.takenOf('camera', 'half')
+    if (taken) { await wrap(taken.reopen('enable')); return localOf(taken) }
     if (o.track) {
       t = media.external('video', 'external', o.track, o)
     } else t = await wrap(media.acquireOne('video', 'camera', { ...o, simulcast: false }, 'sdk'))
@@ -175,6 +184,8 @@ export class LocalTrack {
   get server(): string | null { return this.core.server }
   get duplex(): 'full' | 'half' { return this.core.duplex }
   get muted(): boolean { return this.core.muted }
+  /** 장치를 전화 · 다른 앱이 가져갔나 — `taken` · `returned` 동안은 안 나간다 · 다시 나가는 길은 restore() · enable*() · setMuted(false)(SDK:RULE-SRC-SEIZED) */
+  get capture(): CaptureState { return this.core.capture }
   get trackId(): string | null { return this.core.trackId }
   get mediaStreamTrack(): MediaStreamTrack { return this.core.mediaStreamTrack }
   get simulcast(): boolean { return this.core.simulcast }
@@ -188,6 +199,7 @@ export class LocalTrack {
 
   on(name: 'ended', fn: Fn<[{ reason: EndReason }]>): Off
   on(name: 'silence' | 'published', fn: Fn<[]>): Off
+  on(name: 'capture', fn: Fn<[CaptureState]>): Off
   on(name: 'publishFailed', fn: Fn<[OxLensError]>): Off
   on(name: string, fn: Fn<never[]>): Off {
     const f = fn as unknown as Fn<unknown[]>
