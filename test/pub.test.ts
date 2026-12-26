@@ -368,6 +368,37 @@ test('C-proc-PUB.C.STAGED.pub_ok — PUBLISH_TRACKS 성공이면 REGISTERED(send
   assert.equal(ok.state, 'sending', 'C-proc-PUB.C.STAGED.pub_ok① — 성공이면 REGISTERED(전이중 sending)')
 })
 
+test('연:RULE-PUB-REVOKED 4 · 연:RULE-AFF-SWITCH-TRACKS — 같은 서버의 다른 방으로 옮기거나 발언 방을 빼면 켜 둔 전이중은 산다(응답 전에 온 옛 방의 빠짐은 회수가 아니다) · 반대쪽: 전환이 없을 때 발언 방에서 온 빠짐은 회수다', async () => {
+  const x = await pubUp()
+  const t = await mic(x)
+  await enter(x.r, 'r2', { pub: 'r1' })
+  const ended: string[] = []
+  t.on('ended', (e) => ended.push(e.reason))
+  const dev = t.mediaStreamTrack as unknown as { enabled: boolean; readyState: string }
+  const go = async (to: string | null): Promise<unknown[]> => {
+    const p = x.r.c.setSpeakingRoom(to); await tick()
+    await answerAff(x, ['r1', 'r2'], to); await p; await tick(5)
+    return [ended, t.state, dev.readyState, dev.enabled, x.r.c.speakingRoom?.id ?? null]
+  }
+  const adds = pubReqs(x, 'add').length
+  assert.deepEqual(await go('r2'), [[], 'sending', 'live', true, 'r2'], '옮기기 — 방 1 에서 방 2 로')
+  assert.deepEqual(await go(null), [[], 'sending', 'live', true, null], '빼기 — 앱이 고른 것이다(연:RULE-AFF-NO-ROOM 끝 행)')
+  assert.deepEqual(await go('r1'), [[], 'sending', 'live', true, 'r1'], '다시 고르기')
+  assert.deepEqual([pubReqs(x, 'add').length, pubReqs(x, 'remove').length], [adds, 0], '재발행 0')
+  await note(x.r, Op.TRACK_EVENT, { action: 'remove', room_id: 'r1', tracks: [mine('t-mic')], version: vers((x.r.core.rooms.get('r1')!.st.cseq as number) + 1) }); await tick()
+  assert.deepEqual([ended, t.state, dev.readyState], [['revoked'], 'idle', 'ended'], '반대쪽 — 진짜 회수는 끝난다')
+})
+
+test('연:RULE-ROOM-JOIN-START 2 — 말하던 채 같은 서버의 다른 방에 talk 로 들어가도(select:false 입장 뒤 전환) 켜 둔 전이중은 산다', async () => {
+  const x = await pubUp()
+  const t = await mic(x)
+  const ended: string[] = []
+  t.on('ended', (e) => ended.push(e.reason))
+  const p = enter(x.r, 'r2', { mode: 'talk', pub: 'r1' }); await tick(5)
+  await answerAff(x, ['r1', 'r2'], 'r2'); await p; await tick(5)
+  assert.deepEqual([ended, t.state, x.r.c.speakingRoom?.id], [[], 'sending', 'r2'])
+})
+
 test('SD-EFFECT-PUB-APP-REVOKED · SD-EFFECT-PUB-TRANSCEIVER-INACTIVE — 서버가 내 발행을 지우면 ended{revoked} · state idle · 그 트랜시버 inactive + 재협상 · remove 송신 0 · Source 를 멈춘다(핸들이 끝나 아무도 못 놓는다) · 결합 plan() 이 낸다', async () => {
   const spy = spyOn()
   try {

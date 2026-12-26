@@ -1,9 +1,10 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/trk/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 3007f8e04023de4e · 영역 TRK 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 2c39050d96962cc8 · 영역 TRK 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
 export type TrackId = 'A' | 'B' | 'S'
+export type AffWait = 'NONE' | 'SELECT' | 'DESELECT' | 'JOIN'
 export type TrackAction = 'add' | 'remove'
 export type Layer = 'NONE' | 'ACTIVE' | 'RESTING'
 export type Fx = 'app.track_state' | 'app.tracks'
@@ -40,7 +41,8 @@ export const REACTS = {
 } as const
 /** 읽는 것 — 판단이 다른 영역 상태를 읽는 인자(부르는 쪽이 넣는다 · 무엇을 읽는지는 위가 정한다) */
 export const READS = {
-
+  'trackEvent.here': ['AFF.pub'],
+  'trackEvent.moving': ['AFF.wait'],
 } as const
 
 /** 원장 — 타이머(ms) · 횟수 */
@@ -59,11 +61,14 @@ export function armed(s: St): TimerName[] {
   return on
 }
 
-/** TRACK_EVENT 를 받았다 — 트랙 목록(보기용)을 고친다(RULE-TRK-STORE-UPDATE · 키 = track_id) · mine = 내 track_id(★ROOM 이 받은 델타만 온다 — version 판정은 ROOM 한 곳 · trk.delta · RULE-TRK-TRACK-EVENT-PROC) · ★배정표는 건드리지 않는다 — 받는 상태 밖이면 null(사건이 없던 것) */
-export function trackEvent(s: St, m: { readonly action: TrackAction; readonly t: 'TRACK_EVENT' | 'TRACK_STATE'; readonly tracks: { readonly active: boolean; readonly muted: boolean; readonly track_id: TrackId } }, mine: boolean): Step | null {
+/** TRACK_EVENT 를 받았다 — 트랙 목록(보기용)을 고친다(RULE-TRK-STORE-UPDATE · 키 = track_id) · mine = 내 track_id(★ROOM 이 받은 델타만 온다 — version 판정은 ROOM 한 곳 · trk.delta · RULE-TRK-TRACK-EVENT-PROC) · ★배정표는 건드리지 않는다 — 받는 상태 밖이면 null(사건이 없던 것) · 읽는 것: here = AFF.pub / moving = AFF.wait */
+export function trackEvent(s: St, m: { readonly action: TrackAction; readonly t: 'TRACK_EVENT' | 'TRACK_STATE'; readonly tracks: { readonly active: boolean; readonly muted: boolean; readonly track_id: TrackId } }, mine: boolean, here: boolean, moving: boolean): Step | null {
   if (!(m.t === 'TRACK_EVENT')) return null
-  if (mine && m.action === 'remove') {
+  if (mine && m.action === 'remove' && here && !moving) {
     return done(s, s, 'TRK.C.any.mine_removed', [], [], [{ fx: 'pub.revoked', to: 'PUB', at: 'sameRoom' }], [])
+  }
+  if (mine && m.action === 'remove') {
+    return done(s, s, 'TRK.C.any.mine_moved', [], [], [], [])
   }
   if (mine) {
     return done(s, s, 'TRK.C.any.mine_other', [], [], [], [])

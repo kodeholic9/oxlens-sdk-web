@@ -42,6 +42,9 @@ export class AffCore {
   /** 지금 발언 방 — 늘 실제 발행 방이다 · 재구축이 내린 방을 되찾는 동안은 null(SDK:IMPL-AFF-SPEAKING-ROOM 입구 down · 연:PROP-AFF-APP-VIEW) */
   get speakingRoom(): string | null { return this.st.pub !== NONE ? this.st.pub : null }
 
+  /** 발언 방 전환(옮기기 · 빼기 · select:true 입장)의 응답을 기다린다 — 읽는 값 moving(연:RULE-PUB-REVOKED 4) */
+  get moving(): boolean { return this.st.wait !== NONE }
+
   /** 내 전이중 소리가 지금 갈 수 있는 방들 — 발언 방 · 옮기는 중이면 떠나는 방과 갈 방 모두(연:RULE-PUB-HELD) */
   get flows(): string[] { return [...new Set([this.st.pub, this.st.want, this.st.from, this.st.back])].filter((r) => r !== NONE) }
 

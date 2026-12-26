@@ -119,8 +119,16 @@ test('SD-ENTRY-TRK-TRACK-EVENT — 방 상태기가 받은 트랙 통지의 항�
     assert.deepEqual([room.trk.entries.has('t2'), room.trk.entries.has('t-mine')], [true, false], 'SD-ENTRY-TRK-TRACK-EVENT — 위가 고친 것만 보관본에(내 발행은 받을 트랙이 아니다)')
     await note(r, Op.TRACK_EVENT, trackEvent('add', [tr('t5')], 2))
     assert.equal(spy.n('trackEvent'), 2, 'SD-ENTRY-TRK-TRACK-EVENT — 낡은 seq 의 통지는 방 상태기가 버린다(0)')
-    await note(r, Op.TRACK_EVENT, trackEvent('remove', [tr('t-mine', { user_id: 'u1' })], 3))
-    assert.equal(spy.n('trackEvent'), 3)
+    // 읽는 값 here · moving — 발언 방이 아니거나 전환이 떠 있으면 회수가 아니다(연:RULE-PUB-REVOKED 4)
+    const aff = r.core.rooms.aff
+    for (const [k, [pub, wait]] of ([['NONE', 'NONE'], ['r1', 'SELECT'], ['r1', 'DESELECT']] as const).entries()) {
+      aff.st = { ...aff.st, pub, wait }
+      await note(r, Op.TRACK_EVENT, trackEvent('remove', [tr('t-mine', { user_id: 'u1' })], 3 + k))
+      assert.equal(revoked, 0, `연:TRK.C.any.mine_moved — 발언 방 ${pub} · 전환 ${wait}`)
+    }
+    aff.st = { ...aff.st, pub: 'r1', wait: 'NONE' }
+    await note(r, Op.TRACK_EVENT, trackEvent('remove', [tr('t-mine', { user_id: 'u1' })], 6))
+    assert.equal(spy.n('trackEvent'), 6)
     assert.equal(revoked, 1, 'SD-ENTRY-TRK-TRACK-EVENT — 내 트랙의 remove 는 이음매 pub.revoked 로 그 발행에 닿는다')
     await r.c.close()
   } finally { spy.restore() }

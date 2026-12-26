@@ -3,7 +3,7 @@
 // 발행(pub.test) · 가로지르는 것(api · err · src · diag 시험)이 같이 쓴다. 불러들이면 globalThis.navigator 를 갈아 끼운다.
 import { afterEach } from 'node:test'
 import { tick } from './_ws.js'
-import { SA, up, enter, drain, type Rig } from './_rig.js'
+import { SA, up, enter, drain, note, vers, type Rig } from './_rig.js'
 import { Op, type ServerConfig } from '../src/internal/wire/ws.js'
 import type { Room, LocalTrack } from '../src/index.js'
 import type { LocalCore } from '../src/domain/pub/local.js'
@@ -135,8 +135,21 @@ export function answerAdd(x: X, trackId: string, ws = x.r.ws): void {
   ws.answer(f, { tracks: [{ mid, track_id: trackId }] })
 }
 export function answerLast(x: X, op: number, body: unknown = {}, ok = true): void { x.r.ws.answer(x.r.ws.last(op), body, ok) }
-/** 마지막 AFFILIATION 에 답한다. */
-export async function answerAff(x: X, sub_rooms: string[], pub_room: string | null): Promise<void> { x.r.ws.answer(x.r.ws.last(Op.AFFILIATION), { sub_rooms, pub_room, cause: 'user' }, true) }
+/** 마지막 AFFILIATION 에 실제 서버처럼 답한다 — 발언 방이 바뀌면 옛 방에 내 전이중의 빠짐 · 같은 서버의 새 방에 더함을 응답보다 먼저 보낸다(연:RULE-AFF-SWITCH-TRACKS 같은 서버 행 · 발행자 본인도 그 방 사람이다) */
+export async function answerAff(x: X, sub_rooms: string[], pub_room: string | null, o: { answer?: boolean } = {}): Promise<void> {
+  const f = x.r.ws.last(Op.AFFILIATION)
+  const was = (f.body as { pub_deselect?: string }).pub_deselect
+  const mine = x.r.c.media.tracks.filter((t) => t.duplex === 'full' && t.trackId && x.r.core.rooms.get(was ?? '')?.sfuId === t.server)
+  const tell = async (action: 'add' | 'remove', room: string): Promise<void> => {
+    const seq = (x.r.core.rooms.get(room)!.st.cseq as number) + 1
+    await note(x.r, Op.TRACK_EVENT, { action, room_id: room, tracks: mine.map((t) => ({ type: 'individual', room_id: room, track_id: t.trackId, kind: t.kind, user_id: 'u1' })), version: vers(seq) })
+  }
+  if (was && was !== pub_room && mine.length) {
+    await tell('remove', was)
+    if (pub_room && x.r.core.rooms.get(pub_room)?.sfuId === x.r.core.rooms.get(was)?.sfuId) await tell('add', pub_room)
+  }
+  if (o.answer !== false) x.r.ws.answer(f, { sub_rooms, pub_room, cause: 'user' }, true)
+}
 export const pubReqs = (x: X, action?: 'add' | 'remove'): { action: string; track_ids?: string[]; tracks?: Record<string, unknown>[]; room_id: string }[] =>
   x.r.ws.requests(Op.PUBLISH_TRACKS).map((f) => f.body as never).filter((b: { action: string }) => !action || b.action === action)
 

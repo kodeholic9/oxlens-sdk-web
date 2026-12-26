@@ -135,6 +135,8 @@ export class RoomCore {
    * 값이 없는 방(첫 입장 응답 전)의 상태 요청은 정상 흐름에 없다 — 발행은 입장 뒤 · 소속 전환은 입장 응답을 기다린다(연:RULE-ROOM-JOIN-START 2) — 생기면 칸 없이 가 서버 1003(bug)이 그 결함을 드러낸다
    */
   get joinId(): string | undefined { return this.jid(this.st.jid) }
+  /** 소속이 갖는 읽는 값 둘 — 이 방이 지금 발언 방이다 · 발언 방 전환이 떠 있다(연:TRK READS AFF.pub · AFF.wait) */
+  get speaking(): { here: boolean; moving: boolean } { const a = this.core.rooms.aff; return { here: a.speakingRoom === this.id, moving: a.moving } }
 
   /** 위 값을 요청 본문 칸으로 — 모르면 빈 칸 */
   get joinIdField(): { join_id?: string } { return jidField(this.joinId) }

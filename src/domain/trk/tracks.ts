@@ -80,10 +80,12 @@ export class RoomTracks {
   delta(op: string, body: Record<string, unknown>): void {
     if (op === 'TRACK_EVENT') {
       const b = body as unknown as TrackEventBody
+      // 읽는 값 — 통지가 온 방이 지금 발언 방인가 · 발언 방 전환이 떠 있나(회수인가 옮김인가는 위가 정한다 · 연:RULE-PUB-REVOKED 4)
+      const { here, moving } = this.room.speaking
       for (const t of b.tracks) {
         const mine = this.media.ownsTrack(t.track_id)
         const m = { t: 'TRACK_EVENT' as const, action: b.action, tracks: { active: t.active ?? true, muted: t.muted ?? false, track_id: at(t.track_id) } }
-        const plan = this.enter('trackEvent', op, [m, mine], t.track_id)
+        const plan = this.enter('trackEvent', op, [m, mine, here, moving], t.track_id)
         if (plan) this.run(plan, t.track_id, t)
       }
     } else if (op === 'TRACK_STATE') {
