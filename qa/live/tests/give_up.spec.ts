@@ -142,6 +142,8 @@ test('GIVEUP-MEDIA 미디어 연결만 포기하면 방은 남는다 — 명단 
   const still = await held(a)
   expect([await roomState(a), await linkStates(a), still.openPcs], '방은 남아 있고, 포기한 연결을 스스로 다시 세우지 않는다').toEqual([[`${room}:joined`], ['lost'], 0])
 
+  // 다시 뜬 뒤 들어온 사람 — 그동안 단말의 명단은 옛것일 수 있어 여기서는 보지 않는다(연:DEV-LINK-GIVE-UP 한계)
+  await c.call('join', room, 'talk')
   // 망이 풀린 뒤에도 앱이 나갔다 들어와야 선다
   relay.cut = false
   await wait(3_000)
@@ -150,6 +152,7 @@ test('GIVEUP-MEDIA 미디어 연결만 포기하면 방은 남는다 — 명단 
   await a.call('join', room, 'talk')
   await expect.poll(() => linkStates(a), { message: '나갔다 들어오면 다시 선다', timeout: 30_000 }).toEqual(['up'])
   await expect.poll(() => flows(a), { message: '다시 들린다', timeout: 30_000 }).toBeGreaterThan(50)
+  expect((await names()).sort(), '명단이 지금 방과 맞는다').toEqual([S.user('media_A'), S.user('media_B'), S.user('media_C')].sort())
 })
 
 test('GIVEUP-CUTS 서버가 두 번 이어 끊어도 방이 남는다', { annotation: { type: 'spec', description: '연:RULE-SES-REBUILD-JITTER · 연:SES.C.any' } }, async ({ browser }) => {
