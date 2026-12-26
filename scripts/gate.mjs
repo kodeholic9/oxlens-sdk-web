@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const PORTS = JSON.parse(readFileSync(join(root, 'ports.json'), 'utf8'))
 const live = process.argv.includes('--live')
 const rows = []
 
@@ -75,7 +76,7 @@ process.exit(ok ? 0 : 1)
 
 /** 떠 있는 hub 의 빌드 신원(`/healthz/ready` 의 `build` — `{SHA 12}{-dirty}.{초}[+라벨]`). 안 떠 있으면 null. */
 async function serverBuild() {
-  const hub = process.env.OXE2E_HUB ?? '127.0.0.1:1974'
+  const hub = process.env.OXE2E_HUB ?? `127.0.0.1:${PORTS.hub}`
   try {
     const res = await fetch(`http://${hub}/healthz/ready`)
     return (await res.json()).build ?? null
@@ -126,7 +127,7 @@ function keepGateRecord() {
 }
 
 async function keepLiveRecord(passed) {
-  const hub = process.env.OXE2E_HUB ?? '127.0.0.1:1974'
+  const hub = process.env.OXE2E_HUB ?? `127.0.0.1:${PORTS.hub}`
   const server = await serverBuild()
   const sha = spawnSync('git', ['rev-parse', '--short=12', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim()
   const dirty = spawnSync('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: root, encoding: 'utf8' }).stdout.trim() !== ''

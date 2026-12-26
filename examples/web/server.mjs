@@ -18,8 +18,9 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))        // examples/web
 const ROOT = join(HERE, '..', '..')                          // 저장소 뿌리(dist/ 가 여기)
-const PORT = Number(process.env.PORT ?? 5590)
-const BASE = process.env.OXLENS_BASE ?? 'http://127.0.0.1:1974/media'     // hub 접속점
+const PORTS = JSON.parse(readFileSync(join(ROOT, 'ports.json'), 'utf8'))
+const PORT = Number(process.env.PORT ?? PORTS.example)
+const BASE = process.env.OXLENS_BASE ?? `http://127.0.0.1:${PORTS.hub}/media`     // hub 접속점
 const API_KEY = process.env.OXLENS_API_KEY ?? 'ox_k_demo'                 // 서버 system.toml 의 시연 계정
 const API_SECRET = process.env.OXLENS_API_SECRET ?? 'ox_s_demo'
 const HTTPS = process.argv.includes('--https')
@@ -169,7 +170,7 @@ async function handle(req, res) {
 }
 
 if (HTTPS) {
-  if (!HUB_PATH) throw new Error(`--https 중계는 클라 접두가 있는 접속점만 — ${BASE} 는 루트라 운영 경로(/admin)와 가를 수 없다(예: OXLENS_BASE=http://127.0.0.1:1974/media)`)
+  if (!HUB_PATH) throw new Error(`--https 중계는 클라 접두가 있는 접속점만 — ${BASE} 는 루트라 운영 경로(/admin)와 가를 수 없다(예: OXLENS_BASE=http://127.0.0.1:${PORTS.hub}/media)`)
   const ip = await lanIp()
   const { cert, key, ca } = tlsFor(ip)
   caCert = ca

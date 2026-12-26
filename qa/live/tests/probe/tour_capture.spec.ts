@@ -9,7 +9,7 @@ import { createServer, connect as tcpConnect, Server, Socket } from 'node:net'
 import { join } from 'node:path'
 import { Browser, BrowserContext, Page, test } from '@playwright/test'
 import { Participant, Scope, ensureRoom, ensureSpace, expect } from '../../fixtures/scope.js'
-import { HUB, ROOT, placementOf, roomFor, sfuIds } from '../../fixtures/env.js'
+import { HUB, PORTS, ROOT, placementOf, roomFor, sfuIds } from '../../fixtures/env.js'
 
 /** 신호만 끊는 TCP 중계 — 페이지의 WS · HTTP 를 hub 로 그대로 잇고, cut() 이면 열린 연결을 끊고 잠시 받지 않는다(미디어 UDP 는 안 지난다). */
 class Relay {
@@ -390,13 +390,13 @@ scopes.push(S5)
 test('TOUR-10 신호 연결이 끊겼다 돌아온다 — RESUME', { annotation: { type: 'spec', description: 'none' } }, async ({ browser }) => {
   const ids = await sfuIds()
   const ROOM = roomOn('tourcut', 'node-a', ids)
-  const relay = new Relay(19_740)
+  const relay = new Relay(PORTS.tourRelay)
   await relay.start()
   try {
     const c = new Capture(S5, browser)
     c.mark('ensureRoom')
     await ensureRoom(ROOM)
-    const a = await c.open('A', 'http://127.0.0.1:19740/media')
+    const a = await c.open('A', `http://127.0.0.1:${PORTS.tourRelay}/media`)
     c.mark('A.join')
     await a.call('join', ROOM, 'talk')
     const b = await c.open('B')
@@ -628,7 +628,7 @@ test('TOUR-20 채팅 — 실시간 · 따라잡기 · 관계 접기 · 목록 ·
   // A · B 는 entry node(node-a) hub · C 는 node-b hub 에 붙는다 — 다른 node 로 가는 실시간(oxmesh sess 토큰)
   const a = await c.open('A')
   const b = await c.open('B')
-  const cc = await c.open('C', `http://127.0.0.1:1975/media`)
+  const cc = await c.open('C', `http://127.0.0.1:${PORTS.hubB}/media`)
   c.mark('catchup0')
   for (const p of [a, b, cc]) await p.call('chatCatchup', {})
   await sleep(1_000)

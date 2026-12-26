@@ -11,7 +11,7 @@
 
 ## 빠른 시작
 
-**1. 서버를 띄운다** — [oxlens-sfu 빠른 시작](https://github.com/kodeholic9/oxlens-sfu#quick-start). 기본 접속점은 `http://127.0.0.1:1974/media` 다.
+**1. 서버를 띄운다** — [oxlens-sfu 빠른 시작](https://github.com/kodeholic9/oxlens-sfu#quick-start). 기본 접속점은 `http://127.0.0.1:11001/media` 다.
 
 **2. SDK 를 짓는다** — 아직 npm 에 올리지 않았다. 저장소를 받아 짓고 `dist/`(ES 모듈)를 쓴다.
 
@@ -27,7 +27,7 @@ cd oxlens-sdk-web && npm install && npm run build
 
 ```ts
 // 백엔드(Node 18+)
-const BASE = 'http://127.0.0.1:1974/media'
+const BASE = 'http://127.0.0.1:11001/media'
 export async function tokenFor(userId: string): Promise<string> {
   const r = await fetch(`${BASE}/auth/token`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -49,7 +49,7 @@ export async function createRoom(roomId: string, token: string): Promise<void> {
 ```ts
 import { createClient, OxLensError } from './oxlens-sdk-web/dist/index.js'
 
-const client = createClient({ base: 'http://127.0.0.1:1974/media', tokenProvider: () => myBackend.token() })
+const client = createClient({ base: 'http://127.0.0.1:11001/media', tokenProvider: () => myBackend.token() })
 
 // 받는 트랙은 join 전에 client 에 건다 — 입장 직후 오는 트랙을 놓치지 않는다
 client.on('track', (room, t) => {
@@ -103,12 +103,12 @@ button.onpointerup = () => { void ch.ptt.release() }
 npm run build && node examples/web/server.mjs
 ```
 
-브라우저 탭 둘로 `http://localhost:5590` 을 열고 이름을 달리해 같은 방에 들어가면 회의(서로의 영상) · 무전(누르고 말하기 또는 토글 · 화자 표시)을 볼 수 있다. 화면은 폰 폭에 맞춰 한 단으로 쌓이고, 로그는 복사할 수 있다(상태가 그대로인 하트비트 줄은 기본으로 숨긴다). 접속점 · 계정은 환경 변수 `OXLENS_BASE` · `OXLENS_API_KEY` · `OXLENS_API_SECRET` 로 바꾼다.
+브라우저 탭 둘로 `http://localhost:11903` 을 열고 이름을 달리해 같은 방에 들어가면 회의(서로의 영상) · 무전(누르고 말하기 또는 토글 · 화자 표시)을 볼 수 있다. 화면은 폰 폭에 맞춰 한 단으로 쌓이고, 로그는 복사할 수 있다(상태가 그대로인 하트비트 줄은 기본으로 숨긴다). 접속점 · 계정은 환경 변수 `OXLENS_BASE` · `OXLENS_API_KEY` · `OXLENS_API_SECRET` 로 바꾼다.
 
 카메라 · 마이크는 `localhost` 또는 https 에서만 열린다. 폰 같은 다른 기기에서 붙이려면 `--https` 로 띄운다 — LAN IP 인증서([mkcert](https://github.com/FiloSottile/mkcert) · 또는 `OXLENS_TLS_CERT` · `OXLENS_TLS_KEY`)로 https 를 열고 hub 접속점(HTTP · WebSocket)을 같은 주소 아래로 중계한다. 미디어는 서버로 곧장 가므로 같은 네트워크여야 한다.
 
 ```bash
-node examples/web/server.mjs --https     # 찍히는 https://<LAN IP>:5590 을 폰에서 연다 · 경고가 뜨면 /ca.crt 로 CA 를 깔거나 한 번 넘긴다
+node examples/web/server.mjs --https     # 찍히는 https://<LAN IP>:11903 을 폰에서 연다 · 경고가 뜨면 /ca.crt 로 CA 를 깔거나 한 번 넘긴다
 ```
 
 ## 표면 한눈에

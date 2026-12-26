@@ -1,8 +1,9 @@
 // author: kodeholic (powered by Claude)
 // 3층 — 실 인코더·실 디코딩. 정적 서버는 자체 기동한다(라이브 리로드가 붙으면 실행 맥락이 죽는다).
 import { defineConfig } from '@playwright/test'
+import { PORTS } from './fixtures/env.js'
 
-const PORT = 5599
+const PORT = PORTS.qaStatic
 
 /** 가짜 장치·자동재생 — 브라우저마다 손잡이가 다르다. */
 export const CHROMIUM_MEDIA = [

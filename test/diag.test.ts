@@ -201,11 +201,11 @@ test('SDK:IMPL-DIAG-PROBE 송신 상태 — 게이트 · 캡처 · 마이크 전
 test('SD-FIELD-NETWORK-PATHS — 서버마다 선택된 후보 쌍(내 쪽 주소 0) · 쌍이 없으면 칸 부재', async () => {
   navWith()
   const local = { id: 'lc', type: 'local-candidate', candidateType: 'srflx', protocol: 'udp', networkType: 'wifi', address: '10.0.0.2', port: 5000 }
-  const remote = { id: 'rc', type: 'remote-candidate', candidateType: 'host', protocol: 'udp', address: '1.2.3.4', port: 19745 }
+  const remote = { id: 'rc', type: 'remote-candidate', candidateType: 'host', protocol: 'udp', address: '1.2.3.4', port: 11101 }
   const pair = { ...PAIR[1], localCandidateId: 'lc', remoteCandidateId: 'rc' }
   const r = await joined(async () => [report(IN, PAIR[0]!, pair, local, remote)])
   const a = await r.c.diagnostics.probe() as { network?: { paths?: Record<string, unknown>[] } }
-  assert.deepEqual(a.network?.paths, [{ currentRoundTripTime: 0.02, availableOutgoingBitrate: 900000, local: { candidateType: 'srflx', protocol: 'udp', networkType: 'wifi' }, remote: { candidateType: 'host', protocol: 'udp', address: '1.2.3.4', port: 19745 } }], 'SD-FIELD-NETWORK-PATHS — 종류 · 프로토콜 · 망 종류 · 내 쪽 주소 · 포트는 뺀다')
+  assert.deepEqual(a.network?.paths, [{ currentRoundTripTime: 0.02, availableOutgoingBitrate: 900000, local: { candidateType: 'srflx', protocol: 'udp', networkType: 'wifi' }, remote: { candidateType: 'host', protocol: 'udp', address: '1.2.3.4', port: 11101 } }], 'SD-FIELD-NETWORK-PATHS — 종류 · 프로토콜 · 망 종류 · 내 쪽 주소 · 포트는 뺀다')
   ;(r.peers.get('sfu-a') as unknown as { stats: () => Promise<RTCStatsReport[]> }).stats = async () => [report(IN)]
   const b = await r.c.diagnostics.probe() as { network?: Record<string, unknown> }
   assert.equal('paths' in (b.network ?? {}), false, 'SD-FIELD-NETWORK-PATHS — 쌍이 없으면 칸이 없다(빈 목록 0)')

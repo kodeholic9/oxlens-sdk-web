@@ -8,6 +8,7 @@ import { chromium, test } from '@playwright/test'
 import { Participant, Scope, ensureRoom, expect } from '../../fixtures/scope.js'
 import { TrackStat } from '../../fixtures/delta.js'
 import { buildPeer, runPeer } from '../../fixtures/oxpeer.js'
+import { PORTS } from '../../fixtures/env.js'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -18,7 +19,7 @@ const S = new Scope('peer_a5')
 test.beforeAll(() => { buildPeer() })
 test.afterEach(async () => { await S.teardown() })
 
-const AI_URL = process.env.AIDEMO_URL ?? 'ws://127.0.0.1:8765/agent'
+const AI_URL = process.env.AIDEMO_URL ?? `ws://127.0.0.1:${PORTS.aiAgent}/agent`
 const WAVS = process.env.AIDEMO_WAVS ?? join(homedir(), '.local/share/oxlens-aidemo/out/supertonic/q')
 const LEAD_S = 1.0
 const MEDIA = ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required']
