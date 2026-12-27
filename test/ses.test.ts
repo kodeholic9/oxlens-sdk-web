@@ -1388,10 +1388,10 @@ test('PL-SDK-MASS-JITTER-MS — 기본 5,000 · 재구축 칸 첫 ROOM_JOIN 지�
 test('PL-SDK-WAKE-DETECT-MS — 기본 2,000 · 문턱보다 덜 늦은 만료는 시한 초과로 센다 · 문턱을 넘긴 만료(동결 뒤 깨어남)는 시한 초과로 안 세고 다시 잰다', async () => {
   assert.equal(DEFAULTS.wakeDetectMs, 2000, 'PL-SDK-WAKE-DETECT-MS — 기본값 2,000(정책:sdk.wakeDetectMs)')
   const block = (ms: number): void => { const e = performance.now() + ms; while (performance.now() < e) { /* 이벤트 고리를 붙잡는다(동결 흉내) */ } }
-  const fired = (late: number): Promise<{ lateMs: number; woke: boolean }> => new Promise((res) => { const t = new Timer(100); t.start(5, res); block(late) })
+  const fired = (late: number): Promise<{ lateMs: number; woke: boolean }> => new Promise((res) => { const t = new Timer(400); t.start(5, res); block(late) })
   const a = await fired(60)
-  const b = await fired(300)
-  assert.deepEqual([a.woke, b.woke], [false, true], `PL-SDK-WAKE-DETECT-MS — 문턱 100 에 늦음 ${Math.round(a.lateMs)}ms(1.2s 꼴) → 시한 초과로 셈 · ${Math.round(b.lateMs)}ms(30s 꼴) → 깨어남`)
+  const b = await fired(500)
+  assert.deepEqual([a.woke, b.woke], [false, true], `PL-SDK-WAKE-DETECT-MS — 문턱 400 에 늦음 ${Math.round(a.lateMs)}ms(1.2s 꼴) → 시한 초과로 셈 · ${Math.round(b.lateMs)}ms(30s 꼴) → 깨어남`)
   const r = rig()
   const labels: string[] = []
   r.c.diagnostics.on('transition', (t) => labels.push(`${t.label}|${t.cause}`))

@@ -158,6 +158,15 @@ async function until(ok: () => boolean, ms = 1500): Promise<void> {
   assert.ok(ok(), '시한 안에 조건이 서지 않았다')
 }
 
+/** SDK 가 그 타이머에 건 시간(ms)을 차례로 적는다 — 「늦어도 언제」는 이것으로 본다(실제 경과는 시험 프로세스가 멈춘 만큼 늘어나 위쪽 경계를 잴 수 없다) */
+function armedMs(link: LinkCore, timer: 'grace' | 'checkTimer' | 'reopenTimer'): number[] {
+  const t = (link as unknown as Record<string, { start(ms: number, fire: unknown): void }>)[timer]!
+  const start = t.start.bind(t)
+  const out: number[] = []
+  t.start = (ms, fire) => { out.push(ms); start(ms, fire) }
+  return out
+}
+
 /** 그 서버 PC 전부를 세운다 — ICE connected · DC open(SCTP · DTLS 는 협상 뒤 connected) */
 async function stand(pcs: FakePC[]): Promise<void> {
   for (const p of pcs) if (!p.closed) p.ice('connected')
@@ -298,7 +307,7 @@ test('SD-ENTRY-LINK-LINK-EVENT①②③ — LINK_EVENT{suspect} 가 ENTRY.linkEv
     await until(() => heartbeats(x) > hb0)
     await x.r.c.close()
 
-    const y = await upLink()
+    const y = await upLink({ wobblyGraceMs: 300 })
     spy.reset()
     const hb1 = heartbeats(y)
     await note(y.r, Op.LINK_EVENT, { type: 'suspect', sfu_id: 'sfu-a', ufrag: 'pubUf0-old' })
@@ -338,7 +347,7 @@ test('SD-ENTRY-LINK-ONLINE①② — 브라우저 online 이 연결마다 ENTRY.
     assert.equal(x.link.state, 'restarting', 'SD-ENTRY-LINK-ONLINE① — 쉬던 연결은 WS 부터 확인하고 재시작으로 간다')
     await x.r.c.close()
 
-    const y = await upLink()
+    const y = await upLink({ wobblyGraceMs: 300 })
     spy.reset()
     const hb1 = heartbeats(y)
     y.pc.ice('disconnected'); await tick()
@@ -1124,23 +1133,20 @@ test('SD-EFFECT-LINK-DC-REOPEN — 위 효과 dc.reopen 은 같은 PC 위 DC 를
     const x = await upLink()
     spy.reset()
     const pcs = FakePC.made.length
+    const armed = armedMs(x.link, 'reopenTimer')
     const t0 = performance.now()
     x.pc.dcs[0]!.drop(); await tick()
     assert.deepEqual(planOf(spy, 'dcClosed').actions, ['dc.reopen'], 'SD-EFFECT-LINK-DC-REOPEN — plan() 이 dc.reopen 을 낸다')
-    await tick(OPTS.dcReopen.intervalMs / 2)
-    assert.equal(x.pc.dcs.length, 1, 'SD-EFFECT-LINK-DC-REOPEN — 시도 1 은 intervalMs 전에 열지 않는다')
     await until(() => x.pc.dcs.length === 2)
     const dc = x.pc.dcs[1]!
     assert.deepEqual([dc.label, dc.init.ordered, dc.init.maxRetransmits], ['unreliable', false, 0], 'SD-EFFECT-LINK-DC-REOPEN — 같은 PC 위 같은 꼴의 DC')
     assert.equal(FakePC.made.length, pcs, 'SD-EFFECT-LINK-DC-REOPEN — 새 PC 0(재협상 0)')
-    await tick(OPTS.dcReopen.intervalMs / 2)
-    assert.equal(x.pc.dcs.length, 2, 'SD-EFFECT-LINK-DC-REOPEN — 시도 2 는 2 × intervalMs 전에 열지 않는다')
     await until(() => x.pc.dcs.length === 3)
     const I = OPTS.dcReopen.intervalMs
     const at = x.pc.dcs.slice(1).map((d) => d.at - t0)
-    assert.ok(at[0]! >= I - 2 && at[0]! < 2 * I, `SD-EFFECT-LINK-DC-REOPEN — 시도 1 은 닫힌 뒤 1 × intervalMs(${at[0]!.toFixed(0)}ms)`)
-    assert.ok(at[1]! >= 2 * I - 2 && at[1]! < 3 * I, `SD-EFFECT-LINK-DC-REOPEN — 시도 2 는 닫힌 뒤 2 × intervalMs(${at[1]!.toFixed(0)}ms)`)
-    assert.deepEqual(spy.calls['reopened'], [['fail']], '시도 1 의 판정 시한 = 시도 2 시각')
+    assert.ok(at[0]! >= I - 2 && armed[0]! <= I, `SD-EFFECT-LINK-DC-REOPEN — 시도 1 은 닫힌 뒤 1 × intervalMs — 그 전에 열지 않고(${at[0]!.toFixed(0)}ms) 그보다 늦게 걸지 않는다(${armed[0]}ms)`)
+    assert.ok(at[1]! >= 2 * I - 2 && armed[2]! <= 2, `SD-EFFECT-LINK-DC-REOPEN — 시도 2 는 닫힌 뒤 2 × intervalMs — 그 전에 열지 않고(${at[1]!.toFixed(0)}ms) 시도 1 의 판정 뒤 더 기다리지 않는다(${armed[2]}ms)`)
+    assert.deepEqual([spy.calls['reopened']![0], armed[1]], [['fail'], I], '시도 1 의 판정 시한 = 시도 2 시각')
     await x.r.c.close()
   } finally { spy.restore() }
 })
@@ -1451,29 +1457,35 @@ test('C-sym-RULE-SUB-RESTING-HAS-PT-1② — 쉬는 트랙으로 줄이 비어�
 
 test('PL-SDK-WOBBLY-GRACE-MS — 기본 2,000 · ICE disconnected 는 기다림 안에 돌아오면 재시작 0 · 넘기면 기다림 뒤 재시작 1 · DC 만 닫힘엔 기다림 0', async () => {
   assert.equal(DEFAULTS.wobblyGraceMs, 2000, 'PL-SDK-WOBBLY-GRACE-MS — 기본값 2,000(정책:sdk.wobblyGraceMs)')
-  const g = OPTS.wobblyGraceMs
   {
-    const x = await upLink()
+    const g = 300
+    const x = await upLink({ wobblyGraceMs: g })
     const rs0 = restarts(x)
-    x.pc.ice('disconnected'); await tick(g / 2)
-    x.pc.ice('connected'); await tick(g * 3)
-    assert.deepEqual([restarts(x) - rs0, x.link.state], [0, 'up'], 'PL-SDK-WOBBLY-GRACE-MS — 기다림 반에 돌아옴(1s 꼴) → 재시작 0')
+    x.pc.ice('disconnected'); await tick(20)
+    x.pc.ice('connected'); await tick(g + 60)
+    assert.deepEqual([restarts(x) - rs0, x.link.state], [0, 'up'], 'PL-SDK-WOBBLY-GRACE-MS — 기다림 안에 돌아옴(1s 꼴) → 재시작 0')
     await x.r.c.close()
   }
   {
     const x = await upLink()
+    const g = OPTS.wobblyGraceMs
     const [rs0, hb0] = [restarts(x), heartbeats(x)]
-    x.pc.ice('disconnected'); await tick(g / 2)
-    const early = [restarts(x) - rs0, heartbeats(x) - hb0]
-    await tick(g + 100)
-    assert.deepEqual([early, restarts(x) - rs0], [[0, 0], 1], 'PL-SDK-WOBBLY-GRACE-MS — 기다림 안엔 점검 · 재시작 0 · 기다림을 넘기면(3s 꼴) 그 뒤 재시작 1')
+    const armed = armedMs(x.link, 'grace')
+    const t0 = performance.now()
+    x.pc.ice('disconnected')
+    await until(() => heartbeats(x) > hb0 || restarts(x) > rs0)
+    const took = performance.now() - t0
+    await until(() => restarts(x) > rs0)
+    await tick(100)
+    assert.deepEqual([armed, took >= g - 2, restarts(x) - rs0], [[g], true, 1], `PL-SDK-WOBBLY-GRACE-MS — 기다림 안엔 점검 · 재시작 0(첫 점검 ${took.toFixed(0)}ms) · 기다림을 넘기면(3s 꼴) 그 뒤 재시작 1`)
     await x.r.c.close()
   }
   {
     const x = await upLink({ wobblyGraceMs: 5000 })
     const dcs = x.pc.dcs.length
-    x.pc.dcs[0]!.drop(); await tick(OPTS.dcReopen.intervalMs + 30)
-    assert.equal(x.pc.dcs.length - dcs, 1, 'PL-SDK-WOBBLY-GRACE-MS — DC 만 닫히면 기다림(5s) 없이 다시 열기 시도(dcReopen 간격 뒤)')
+    const armed = armedMs(x.link, 'grace')
+    x.pc.dcs[0]!.drop(); await until(() => x.pc.dcs.length > dcs)
+    assert.deepEqual([x.pc.dcs.length - dcs, armed], [1, []], 'PL-SDK-WOBBLY-GRACE-MS — DC 만 닫히면 기다림(5s) 없이 다시 열기 시도(dcReopen 간격 뒤)')
     await x.r.c.close()
   }
 })
@@ -1483,10 +1495,10 @@ async function failGaps(x: X, n: number): Promise<number[]> {
   const out: number[] = []
   for (let i = 0; i < n; i++) {
     const k = restarts(x)
+    const s = performance.now()
     await answerRestart(x, { code: 5001, name: 'INTERNAL', permanent: false }, false)
-    const s = Date.now()
     for (let j = 0; j < 400 && restarts(x) === k; j++) await tick(5)
-    out.push(Date.now() - s)
+    out.push(Math.round(performance.now() - s))
   }
   return out
 }
@@ -1495,10 +1507,11 @@ test('PL-SDK-ICE-RESTART-BACKOFF-MS — 기본은 세션 사다리 칸값(10 칸
   assert.deepEqual(settle({ base: 'b', tokenProvider: async () => 't' }).iceRestartBackoffMs, SES.LADDER.waits, 'PL-SDK-ICE-RESTART-BACKOFF-MS — 기본 = 연:RULE-SES-BACKOFF-LADDER 칸값')
   assert.equal(SES.LADDER.waits.length, 10, 'PL-SDK-ICE-RESTART-BACKOFF-MS — 사다리 10 칸 · 11번째부터 끝 칸')
   const x = await upLink({ iceRestartBackoffMs: [0, 60, 120] })
+  const armed = armedMs(x.link, 'checkTimer')
   await toRestart(x)
   const gaps = await failGaps(x, 7)
-  const tail = gaps.slice(-4)
-  assert.ok(tail.every((ms) => ms >= 120 && ms < 120 + 90), `PL-SDK-ICE-RESTART-BACKOFF-MS — 칸을 다 쓴 뒤 간격은 끝 칸(120)을 되풀이: ${JSON.stringify(gaps)}`)
+  assert.deepEqual(armed.slice(-4), [120, 120, 120, 120], `PL-SDK-ICE-RESTART-BACKOFF-MS — 칸을 다 쓴 뒤 간격은 끝 칸(120)을 되풀이: ${JSON.stringify(armed)}`)
+  assert.ok(gaps.slice(-4).every((ms) => ms >= 120 - 2), `PL-SDK-ICE-RESTART-BACKOFF-MS — 건 만큼 실제로 기다린다: ${JSON.stringify(gaps)}`)
   assert.deepEqual([x.link.state, x.r.ws.requests(Op.ROOM_JOIN).length], ['restarting', 1], 'C-proc-RULE-LINK-RECOVERY-UNIT③ · PL-SDK-ICE-RESTART-BACKOFF-MS — 재시작 8 번 실패에도 재구축 승격 0(시한 · 횟수로 올라가지 않는다 · 다시 입장 0)')
   await x.r.c.close()
 })
@@ -1506,36 +1519,36 @@ test('PL-SDK-ICE-RESTART-BACKOFF-MS — 기본은 세션 사다리 칸값(10 칸
 test('PL-SDK-ICE-RESTART-BACKOFF-MS — 시도 번호 = 칸 번호: 첫 점검 칸[0] · n 번째 다시 하기 칸[n] · 0ms 재시도는 첫 점검 하나뿐', async () => {
   const L = [0, 60, 120, 180]
   const x = await upLink({ iceRestartBackoffMs: L })
-  const s0 = Date.now()
+  const armed = armedMs(x.link, 'checkTimer')
   await toRestart(x)
-  const first = Date.now() - s0
   const gaps = await failGaps(x, 4)
   const want = [L[1]!, L[2]!, L[3]!, L[3]!]
-  assert.ok(first < L[1]!, `PL-SDK-ICE-RESTART-BACKOFF-MS — 첫 점검은 칸[0](0ms): ${first}ms`)
-  assert.ok(gaps.every((ms, i) => ms >= want[i]! && ms < want[i]! + 90), `PL-SDK-ICE-RESTART-BACKOFF-MS — n 번째 다시 하기의 간격은 칸[n](60 · 120 · 180 · 끝 칸 되풀이 — 점검 수신 확인 50ms 더해짐): ${JSON.stringify(gaps)}`)
-  assert.equal(gaps.filter((ms) => ms < L[1]!).length, 0, 'PL-SDK-ICE-RESTART-BACKOFF-MS — 0ms 다시 하기 0(곧바로 다시 하는 것은 첫 점검뿐)')
+  assert.equal(armed[0], L[0], 'PL-SDK-ICE-RESTART-BACKOFF-MS — 첫 점검은 칸[0](0ms)')
+  assert.deepEqual(armed.slice(1), want, 'PL-SDK-ICE-RESTART-BACKOFF-MS — n 번째 다시 하기의 간격은 칸[n](60 · 120 · 180 · 끝 칸 되풀이) · 0ms 다시 하기 0(곧바로 다시 하는 것은 첫 점검뿐)')
+  assert.ok(gaps.every((ms, i) => ms >= want[i]! - 2), `PL-SDK-ICE-RESTART-BACKOFF-MS — 건 만큼 실제로 기다린다: ${JSON.stringify(gaps)}`)
   await x.r.c.close()
 })
 
 test('PL-SDK-RECOVERY-STABLE-MS — up 뒤 안정 유예 안에 다시 실패하면 시도 계수 유지(다음 칸 대기 — 0ms 재시도 0) · 유예가 지나면 계수 0(칸[0] = 곧바로 점검)', async () => {
   const L = [0, 300]
-  const x = await upLink({ iceRestartBackoffMs: L, recoveryStableMs: 300 })
+  const x = await upLink({ iceRestartBackoffMs: L, recoveryStableMs: 300, iceRestartTimeoutMs: 5000 })
+  const armed = armedMs(x.link, 'checkTimer')
   await toRestart(x)
   await answerRestart(x)
   x.pc.ice('connected'); await tick(); await tick()
   assert.equal(x.link.state, 'up', '전제 — 재시작으로 되살아남')
-  const k1 = restarts(x); const s1 = Date.now()
+  const k1 = restarts(x); const s1 = performance.now()
   x.pc.ice('failed')
   for (let j = 0; j < 400 && restarts(x) === k1; j++) await tick(5)
-  const kept = Date.now() - s1
+  const kept = Math.round(performance.now() - s1)
   await answerRestart(x)
   x.pc.ice('connected'); await tick(); await tick()
   await tick(300 + 60)
-  const k2 = restarts(x); const s2 = Date.now()
+  const k2 = restarts(x)
   x.pc.ice('failed')
   for (let j = 0; j < 400 && restarts(x) === k2; j++) await tick(5)
-  const reset = Date.now() - s2
-  assert.ok(kept >= L[1]! && reset < L[1]!, `PL-SDK-RECOVERY-STABLE-MS — 유예 안 재실패는 계수 유지(칸[1] ${L[1]}ms 대기 — ${kept}ms) · 유예 뒤 재실패는 계수 0(칸[0] 대기 0 — ${reset}ms)`)
+  assert.deepEqual(armed, [L[0], L[1], L[0]], 'PL-SDK-RECOVERY-STABLE-MS — 유예 안 재실패는 계수 유지(칸[1] 대기) · 유예 뒤 재실패는 계수 0(칸[0] = 곧바로 점검)')
+  assert.ok(kept >= L[1]! - 2, `PL-SDK-RECOVERY-STABLE-MS — 건 만큼 실제로 기다린다(${kept}ms)`)
   await x.r.c.close()
 })
 
@@ -1545,18 +1558,20 @@ test('PL-SDK-WS-PROBE-TIMEOUT-MS — 기본 2,000 · 점검 시한 안 무수신
     const x = await upLink({ wsProbeTimeoutMs: 200 })
     FakeWS.auto.delete(Op.HEARTBEAT)
     const rs0 = restarts(x)
-    x.pc.ice('failed'); await tick(100)
-    const mid = x.r.ws.readyState
-    await tick(200)
-    assert.deepEqual([mid, x.r.ws.readyState, x.r.c.session.state, restarts(x) - rs0], [1, 3, 'resuming', 0], 'PL-SDK-WS-PROBE-TIMEOUT-MS — 반쯤 열린 WS: 시한(200) 안엔 그대로 · 시한 넘겨 무수신이면 LEAVE 없이 닫고 세션 층(resuming) · ICE_RESTART 0')
+    const t0 = performance.now()
+    x.pc.ice('failed')
+    await until(() => x.r.ws.readyState === 3)
+    const took = performance.now() - t0
+    await tick(20)
+    assert.deepEqual([took >= 200 - 2, x.r.ws.readyState, x.r.c.session.state, restarts(x) - rs0], [true, 3, 'resuming', 0], 'PL-SDK-WS-PROBE-TIMEOUT-MS — 반쯤 열린 WS: 시한(200) 안엔 그대로 · 시한 넘겨 무수신이면 LEAVE 없이 닫고 세션 층(resuming) · ICE_RESTART 0')
     FakeWS.auto.set(Op.HEARTBEAT, {})
     await x.r.c.close()
   }
   {
-    const x = await upLink({ wsProbeTimeoutMs: 200 })
+    const x = await upLink({ wsProbeTimeoutMs: 5000 })
     const rs0 = restarts(x)
     x.pc.ice('failed')
-    for (let j = 0; j < 40 && restarts(x) === rs0; j++) await tick(5)
+    await until(() => restarts(x) > rs0)
     assert.deepEqual([restarts(x) - rs0, x.r.ws.readyState], [1, 1], 'PL-SDK-WS-PROBE-TIMEOUT-MS — 산 WS: 응답으로 곧바로 ICE_RESTART(시한까지 안 기다림 · 소켓 닫음 0)')
     await x.r.c.close()
   }
@@ -1674,17 +1689,18 @@ test('SD-EFFECT-LINK-APP-LINK-FAILED①②③ — 되살리기를 열 번 하고
 
 test('SD-ENTRY-LINK-STABLE①② — 선 뒤 recoveryStableMs 동안 안 끊기면 ENTRY.stable 하나 · 횟수 0 · 그 전에 끊기면 0 · 횟수가 이어진다', async () => {
   const spy = spyOn()
+  const S = 300
   const heal = async (x: X): Promise<void> => {
     await toRestart(x); await answerRestart(x)
     x.pc.ice('checking'); await tick(); x.pc.ice('connected'); await tick(); await tick()
     assert.equal(x.link.state, 'up', 'stand check')
   }
   try {
-    const x = await upLink({ recoveryStableMs: 60 })
+    const x = await upLink({ recoveryStableMs: S, iceRestartTimeoutMs: 5000 })
     spy.reset()
     await heal(x)
     assert.equal(x.link.st.tries, 1)
-    x.pc.ice('failed'); await tick(80)
+    x.pc.ice('failed'); await tick(S + 60)
     assert.equal(spy.n('stable'), 0, 'SD-ENTRY-LINK-STABLE② — 유예 전에 끊겼다')
     await until(() => x.link.st.tries === 2)
     await answerRestart(x)
@@ -1692,7 +1708,7 @@ test('SD-ENTRY-LINK-STABLE①② — 선 뒤 recoveryStableMs 동안 안 끊기�
     assert.deepEqual([x.link.state, x.link.st.tries], ['up', 2], 'SD-ENTRY-LINK-STABLE② — 횟수가 이어진다')
     await until(() => spy.n('stable') === 1)
     assert.equal(x.link.st.tries, 0, 'SD-ENTRY-LINK-STABLE①')
-    await tick(80)
+    await tick(S + 60)
     assert.equal(spy.n('stable'), 1)
     await x.r.c.close()
   } finally { spy.restore() }

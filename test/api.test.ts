@@ -3,7 +3,7 @@
 // 브라우저 없이 — 가짜 WebSocket(test/_ws) · 진짜 클라이언트 · 가짜 PeerLink(test/_rig — 받는 쪽 · test/_pub — 발행) · 가짜 navigator(test/_pub).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { FakeWS, tick } from './_ws.js'
+import { FakeWS, tick, when } from './_ws.js'
 import { SA, SB, up, linkOf, enter, joinBody, joinFrame, leaveFrame, note, vers, mem, httpMock, getRoom, fakeTrack, BIND_OK, type Rig, type JB, type FakeTrack } from './_rig.js'
 import { nav, dev, ft, pubUp, mic, halfMic, grant, settlePublish, answerLast, pubReqs, live, type FT } from './_pub.js'
 import { Op, type TrackEntry, type MlineEntry, type ServerConfig, type RoomSnapshot } from '../src/internal/wire/ws.js'
@@ -265,7 +265,8 @@ test('SD-EVENT-LOCAL-TRACK-SILENCE — 발행 직후 완전 무음이면 silence
   const t = await mic(x)
   let n = 0
   t.on('silence', () => { n += 1 })
-  await tick(80)
+  await when(() => n > 0)
+  await tick(40)
   assert.equal(n, 1, 'SD-EVENT-LOCAL-TRACK-SILENCE — silence 1')
 })
 

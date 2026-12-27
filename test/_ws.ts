@@ -38,3 +38,8 @@ export class FakeWS {
 ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = FakeWS
 
 export const tick = (ms = 0): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/** 그 일이 일어날 때까지 기다린다 — 몇 ms 안에 일어난다고 어림하지 않는다(시험 프로세스가 멈추면 어긋난다) · 끝내 안 일어나면 그냥 돌아가 뒤 단언이 진다 */
+export async function when(ok: () => boolean, ms = 1500): Promise<void> {
+  for (let t = 0; t < ms && !ok(); t += 5) await tick(5)
+}

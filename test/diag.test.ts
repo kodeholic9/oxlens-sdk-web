@@ -5,7 +5,7 @@ import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { SA, up, linkOf, enter, fakeTrack, type Rig } from './_rig.js'
 import { Op, type TrackEntry, type MlineEntry } from '../src/internal/wire/ws.js'
-import { tick } from './_ws.js'
+import { tick, when } from './_ws.js'
 import { DEFAULTS } from '../src/domain/gen/sdk_defaults.js'
 
 // ══ 가짜 navigator — 시험마다 있음 · 없음 · 던짐을 고른다 ═══════════════════════════════════════════
@@ -152,8 +152,10 @@ test('PL-SDK-STATS-INTERVAL-MS — 기본 5,000ms · 값만큼마다 stats · 0 
   const seen = { on: 0, off: 0 }
   on.c.diagnostics.on('stats', () => { seen.on += 1 })
   off.c.diagnostics.on('stats', () => { seen.off += 1 })
-  await tick(220)
-  assert.ok(seen.on >= 3 && seen.on <= 6, `PL-SDK-STATS-INTERVAL-MS — 40ms 주기면 220ms 에 3 ~ 6 번(${seen.on})`)
+  const t0 = performance.now()
+  await when(() => seen.on >= 3)
+  const took = performance.now() - t0
+  assert.ok(seen.on >= 3 && took >= 2 * 40 - 2, `PL-SDK-STATS-INTERVAL-MS — 40ms 주기로 되풀이 — 세 번이 두 주기보다 먼저 오지 않는다(${seen.on}번 · ${took.toFixed(0)}ms)`)
   assert.equal(seen.off, 0, 'PL-SDK-STATS-INTERVAL-MS — 0 이면 끔(stats 0)')
 })
 

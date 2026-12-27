@@ -4,7 +4,7 @@
 // 브라우저 없이 — 가짜 WebSocket(test/_ws) · 진짜 연결 상태기에 가짜 PeerLink(줄마다 가짜 수신 트랜시버 — test/_rig).
 import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
-import { FakeWS, tick } from './_ws.js'
+import { FakeWS, tick, when } from './_ws.js'
 import { SA, SB, up, linkOf, drain, enter, vers, note, httpMock, getRoom, leaveFrame, joinBody, fakeTrack, TCODECS, type Rig, type JB, type FakeTrack } from './_rig.js'
 import * as TRK from '../src/domain/gen/trk_client.js'
 import * as TB from '../src/domain/gen/trk_binding.js'
@@ -309,7 +309,7 @@ test('SD-ENTRY-TRK-LAYER · SD-ENTRY-TRK-LAYER-RES — setLayer() · attach() �
     assert.equal(spy.n('layerRes'), 1, 'SD-ENTRY-TRK-LAYER-RES — 응답 하나에 ENTRY.layerRes 하나')
     const el = { srcObject: null, autoplay: false, playsInline: false, muted: false, clientWidth: 960, play: async () => undefined } as unknown as HTMLVideoElement
     t.attach(el)
-    await tick(20)
+    await when(() => spy.n('layerRes') > 1)
     assert.equal(spy.n('layer'), 2, 'SD-ENTRY-TRK-LAYER — attach() 의 adaptiveStream 이 묶음 뒤 ENTRY.layer 하나')
     assert.deepEqual((r.ws.last(Op.SUBSCRIBE_LAYER).body as { targets: unknown[] }).targets, [{ track_id: 't2', paused: false, priority: 200, spatial: 1 }], 'SD-ENTRY-TRK-LAYER — 보이는 큰 타일: 정지 해제 · 우선순위 200 · 가장 높은 공간 단')
     assert.equal(spy.n('layerRes'), 2, 'SD-ENTRY-TRK-LAYER-RES — 응답 하나에 ENTRY.layerRes 하나')
@@ -517,16 +517,17 @@ test('SD-API-REMOTE-TRACK-ATTACH — audio 장착은 bug · video 만 장착(ada
     assert.equal(aEl.srcObject, null, 'SD-API-REMOTE-TRACK-ATTACH — audio 는 요소에 아무것도 얹지 않는다')
 
     v.attach(el)
-    await tick(20)
+    const layers = (): number => r.ws.requests(Op.SUBSCRIBE_LAYER).length
+    await when(() => layers() > 0)
     const first = (cur as { tracks: unknown[] }).tracks[0]
     assert.ok(first === v.mediaStreamTrack && log.length === 1, 'SD-API-REMOTE-TRACK-ATTACH — video 장착은 요소에 그 트랙을 한 번 얹는다')
     const last = (): { paused?: boolean; priority?: number; spatial?: number } => ((r.ws.last(Op.SUBSCRIBE_LAYER).body as { targets: { paused?: boolean; priority?: number; spatial?: number }[] }).targets[0]!)
     assert.deepEqual([last().paused, last().priority, last().spatial], [false, 200, 1], 'SD-API-REMOTE-TRACK-ATTACH — adaptiveStream: 보이는 큰 타일은 정지 해제 · priority 200 · 가장 높은 공간 단')
     o.visible(el, false)
-    await tick(20)
+    await when(() => last().paused === true)
     assert.deepEqual([last().paused, last().priority], [true, 1], 'SD-API-REMOTE-TRACK-ATTACH — adaptiveStream: 안 보이면 정지 · priority 1')
     o.visible(el, true)
-    await tick(20)
+    await when(() => last().paused === false)
 
     const n0 = log.length
     await note(r, Op.TRACK_EVENT, trackEvent('add', [tr('t2', { scalability: 'L2T1', active: false })], 2))
@@ -742,11 +743,11 @@ test('PL-SDK-ADAPTIVE-STREAM — 보이는 타일은 priority 200 · 안 보이�
     const t = h.tracks[0]!
     const el = videoEl()
     t.attach(el)
-    await tick(20)
+    await when(() => r.ws.requests(Op.SUBSCRIBE_LAYER).length > 0)
     const last = (): { paused?: boolean; priority?: number } => ((r.ws.last(Op.SUBSCRIBE_LAYER).body as { targets: { paused?: boolean; priority?: number }[] }).targets[0]!)
     assert.deepEqual([last().paused, last().priority], [false, 200], 'PL-SDK-ADAPTIVE-STREAM — 보이는 타일 priority 200')
     o.visible(el, false)
-    await tick(20)
+    await when(() => last().paused === true)
     assert.deepEqual([last().paused, last().priority], [true, 1], 'PL-SDK-ADAPTIVE-STREAM — 안 보이는 타일 정지 · priority 1')
     t.detach(el)
     await r.c.close()
@@ -757,21 +758,21 @@ test('PL-SDK-ADAPTIVE-STREAM-SETTLE-MS — 기본 500ms · 창 안의 여러 바
   assert.equal(DEFAULTS.adaptiveStreamSettleMs, 500, 'PL-SDK-ADAPTIVE-STREAM-SETTLE-MS — 기본 500ms')
   const o = observers()
   try {
-    const r = await up({ adaptiveStreamSettleMs: 60 })
+    const r = await up({ adaptiveStreamSettleMs: 300 })
     const h = await join(r, 'r1', { tracks: [tr('t2', { scalability: 'L3T1' })], mlines: [row('0', 't2')] })
     const t = h.tracks[0]!
     const el = videoEl(320)
     t.attach(el)
-    await tick(100)
+    await when(() => r.ws.requests(Op.SUBSCRIBE_LAYER).length > 0)
     const n0 = r.ws.requests(Op.SUBSCRIBE_LAYER).length
     o.size(el, 640, 360); await tick(10)
     o.visible(el, false); await tick(10)
     o.visible(el, true); await tick(10)
     o.size(el, 1280, 720)
     assert.equal(r.ws.requests(Op.SUBSCRIBE_LAYER).length, n0, '창 안에서는 아직 0')
-    await tick(120)
+    await tick(400)
     const sent = r.ws.requests(Op.SUBSCRIBE_LAYER).slice(n0)
-    assert.equal(sent.length, 1, 'PL-SDK-ADAPTIVE-STREAM-SETTLE-MS — 창(60ms) 안 바뀜 넷 → SUBSCRIBE_LAYER 1')
+    assert.equal(sent.length, 1, 'PL-SDK-ADAPTIVE-STREAM-SETTLE-MS — 창(300ms) 안 바뀜 넷 → SUBSCRIBE_LAYER 1')
     assert.deepEqual((sent[0]!.body as { targets: { paused: boolean }[] }).targets[0]!.paused, false, '묶인 뒤 마지막 상태(보임)로')
     t.detach(el)
     await r.c.close()
@@ -812,13 +813,13 @@ test('K-sym-RULE-TRK-RECV-PAUSE-1①②③ · K-sym-RULE-TRK-RECV-PAUSE-2 — �
     const el = { autoplay: false, playsInline: false, muted: false, clientWidth: 960, clientHeight: 540, play: async () => undefined } as unknown as HTMLVideoElement
     Object.defineProperty(el, 'srcObject', { get: () => cur, set: (x: unknown) => { cur = x } })
     v.attach(el)
-    await tick(20)
+    await when(() => r.ws.requests(Op.SUBSCRIBE_LAYER).length > 0)
     const first = v.mediaStreamTrack
     const paused = (): boolean | undefined => ((r.ws.last(Op.SUBSCRIBE_LAYER).body as { targets: { track_id: string; paused?: boolean }[] }).targets.find((x) => x.track_id === 't2')?.paused)
 
     // ① 숨김 → 멈춤 요청 → 서버가 줄을 놓는다(상한 안에서도 — 연:RULE-SUB-FILL) · 그 줄은 다른 트랙(t9)이 다시 쓴다
     o.visible(el, false)
-    await tick(20)
+    await when(() => paused() === true)
     assert.equal(paused(), true, '판정 불가 — 숨긴 보기는 멈춤 요청(paused:true)을 낸다')
     const reused = rx(r, '0')
     await table(r, 2, [row('0', 't9'), row('1', 't3')])
@@ -832,7 +833,7 @@ test('K-sym-RULE-TRK-RECV-PAUSE-1①②③ · K-sym-RULE-TRK-RECV-PAUSE-2 — �
 
     // ② 다시 보임 → 멈춤을 푼다 → 서버가 새 줄을 준다 → 같은 핸들에 새 트랙 · 보기에 다시 얹는다
     o.visible(el, true)
-    await tick(20)
+    await when(() => paused() === false)
     assert.equal(paused(), false, 'K-sym-RULE-TRK-RECV-PAUSE-1② — 관찰이 살아 있어 다시 보이면 멈춤을 푼다(paused:false)')
     const fresh = rx(r, '2')
     await table(r, 3, [row('0', 't9'), row('1', 't3'), row('2', 't2')])

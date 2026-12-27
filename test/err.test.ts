@@ -141,14 +141,15 @@ test('C-proc-RULE-ERR-CLIENT-FAIL-DEFAULT③ · C-proc-ROOM.C.JOINING① — 입
   const r = await rig()
   for (const [i, code, name] of [[1, 3001, 'ROOM_NOT_FOUND'], [2, 4001, 'ROOM_FULL'], [3, 4004, 'JOIN_LIMIT'], [4, 4005, 'MID_LIMIT']] as const) {
     const id = `r-${code}`
-    const t0 = Date.now()
-    const p = r.c.join(id).then(() => null, (e: unknown) => e)
+    let done = false
+    const p = r.c.join(id).then(() => null, (e: unknown) => e).finally(() => { done = true })
     await tick()
     r.ws.answer(joinFrame(r.ws, id), FAIL(code, name), false)
+    await tick(); await tick()
+    const now = done
     const e = await p
-    const took = Date.now() - t0
     assert.ok(e instanceof OxLensError && e.code === code, `C-proc-RULE-ERR-CLIENT-FAIL-DEFAULT③ · C-proc-ROOM.C.JOINING① — ${code} 는 앱에 reject${code === 4004 ? ' · CP-CODE-LISTEN-LIMIT② 앱에 즉시' : ''}`)
-    assert.ok(took < 200, `C-proc-RULE-ERR-CLIENT-FAIL-DEFAULT③ — ${code} 는 즉시(${took}ms · 백오프 없음)`)
+    assert.ok(now, `C-proc-RULE-ERR-CLIENT-FAIL-DEFAULT③ — ${code} 는 즉시(응답을 받은 그 차례에 · 백오프 없음)`)
     await tick(400)
     assert.equal(r.ws.requests(Op.ROOM_JOIN).filter((f) => (f.body as { room_id: string }).room_id === id).length, 1, `C-proc-ROOM.C.JOINING① — ${code} 재시도 0${code === 4004 ? ' · CP-CODE-LISTEN-LIMIT② 재시도 0' : code === 4005 ? ' · CP-CODE-MID-LIMIT② 재시도 0' : ''}`)
     assert.equal(r.ws.requests(Op.ROOM_JOIN).length, i, '양성 대조 — 방마다 입장 하나씩 나갔다')

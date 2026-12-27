@@ -6,7 +6,7 @@ import { test, mock, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { FakeWS, tick } from './_ws.js'
+import { FakeWS, tick, when } from './_ws.js'
 import { decodeFrame } from '../src/internal/ses/signaling.js'
 import { SA, SB, enter, drain, leaveFrame, note, vers, mem, BIND_OK, FAIL } from './_rig.js'
 import * as PUB from '../src/domain/gen/publish_client.js'
@@ -563,22 +563,22 @@ test('SD-API-MEDIA-PUBLISH — 외부 트랙은 전이중 · owner external · �
 })
 
 test('SD-API-LOCAL-TRACK-ON-SILENCE — 전이중 audio 는 첫 송신 뒤 · 반이중은 has_permission 첫 창 · enable 직후엔 0 · 완전 무음 = 창 동안 totalAudioEnergy 가 안 늘었다', async () => {
-  const x = await pubUp()
+  const x = await pubUp({ silenceWindowMs: 200 })
   const t = await mic(x)
   let full = 0
   t.on('silence', () => { full++ })
-  await tick(60)
+  await when(() => full > 0)
   assert.equal(full, 1, 'SD-API-LOCAL-TRACK-ON-SILENCE — 전이중: 첫 송신 뒤 창 동안 에너지 그대로 → silence 하나')
   const h = await halfMic(x)
   let half = 0
   h.events.on('silence', () => { half++ })
-  await tick(60)
+  await tick(260)
   assert.equal(half, 0, 'SD-API-LOCAL-TRACK-ON-SILENCE — 반이중: enable 직후엔 판정하지 않는다(0)')
   grant(x)
-  await tick(60)
+  await when(() => half > 0)
   assert.equal(half, 1, 'SD-API-LOCAL-TRACK-ON-SILENCE — 반이중: 허가 첫 창이 무음이면 silence 하나')
   void ungrant(x)
-  grant(x); await tick(60)
+  grant(x); await tick(260)
   assert.equal(half, 1, '첫 창만 — 두 번째 허가는 0')
 })
 
@@ -638,7 +638,7 @@ test('SD-OWNER-SDK — enable* 트랙은 SDK 가 장치 수명을 쥔다: 무발
   x.r.core.media.coldAfter = 10
   const h = await halfMic(x)
   const dev0 = nav.gum[0]!.track
-  await tick(40)
+  await when(() => h.cold)
   assert.deepEqual([h.cold, dev0.stops, h.state], [true, 1, 'registered'], 'SD-OWNER-SDK — 무발화 창 → cold 진입(Source 정지 · 발행은 registered 그대로)')
   const t = await mic(x)
   const n = nav.gum.length
@@ -699,7 +699,7 @@ test('SD-API-MEDIA-SWITCH-DEVICE — id 면 명시 고정(새 장치를 따라�
   assert.deepEqual([x.r.c.media.devices.preferred.audioinput, devOf(nav.gum.at(-1)!)], [undefined, undefined], 'SD-API-MEDIA-SWITCH-DEVICE — null 은 명시를 풀고 자동(OS 기본)')
   x.r.core.media.coldAfter = 10
   const h = await halfMic(x)
-  await tick(40)
+  await when(() => h.cold)
   assert.equal(h.cold, true)
   const m = nav.gum.length
   await x.r.c.media.switchDevice('audioinput', 'mic-3')
@@ -739,7 +739,7 @@ test('K-sym-RULE-SRC-DEVICE-WATCH-1①②③ — 자동 모드 마이크가 OS �
     // 캡처를 멈춘 동안(cold) — 저장만 · 다음 데우기가 자동으로 잡는다
     x.r.core.media.coldAfter = 10
     const h = await halfMic(x)
-    await tick(40)
+    await when(() => h.cold)
     assert.equal(h.cold, true, '판정 불가 — 반이중 마이크가 cold 로 갔다')
     nav.devices = [...nav.devices, dev('audioinput', 'bt', 'Bluetooth headset', 'g-bt')]; nav.fire(); await tick(5)
     const m = nav.gum.length
@@ -988,7 +988,7 @@ test('K-sym-RULE-SRC-MIC-REGRAB-1 · K-sym-RULE-SRC-MIC-REGRAB-2 · K-sym-RULE-S
   assert.equal(audioGums().length, n0, 'K-sym-RULE-SRC-MIC-REGRAB-1③ — 화면 공유는 때가 아니다(획득 0)')
   x.r.core.media.coldAfter = 10
   h.keepWarm(10)
-  await tick(40)
+  await when(() => h.cold)
   assert.equal(h.cold, true, '판정 불가 — 반이중 마이크가 cold 로 갔다')
   await x.r.c.media.devices.list({ kind: 'videoinput', requestPermissions: true }); await tick(5)
   assert.equal(audioGums().length, n0, 'K-sym-RULE-SRC-MIC-REGRAB-1③ — cold 마이크는 카메라 뒤에 다시 잡지 않는다(다음 데우기 몫)')
@@ -1086,35 +1086,35 @@ test('SD-KNOB-COLD — 무발화 창 뒤 Source.stop + sender 는 replaceTrack(n
   const h = await halfMic(x)
   const dev0 = nav.gum[0]!.track
   const s = x.peer.slots[0]!.transceiver.sender
-  await tick(40)
+  await when(() => h.cold)
   assert.deepEqual([dev0.stops, s.track, h.state, h.cold], [1, null, 'registered', true], 'SD-KNOB-COLD — Source.stop · sender 비움(replaceTrack(null)) · registered 유지')
   assert.equal(pubReqs(x).length, 1, 'wire 0(발행 그대로)')
 })
 
 test('SDK:RULE-FLR-MIC-POWER 줄 서기 — 누름 응답 · 줄 서기 동안은 무발화 창이 지나도 반납 0 · 허가에 재획득 0 · 거절로 no_permission 에 돌아오면 그때부터 창을 다시 세어 반납', async () => {
   const x = await pubUp()
-  x.r.core.media.coldAfter = 10
+  x.r.core.media.coldAfter = 200
   const h = await halfMic(x)
   const f = x.room.core.floor
   const gums = nav.gum.length
   injectFloor(f, { cs: 'PREQ' })
   f.receive({ t: 'QINFO', info: { position: 1, priority: 0 } } as never)
   assert.equal(f.st.cs, 'QUEUED')
-  await tick(40)
-  assert.deepEqual([h.cold, nav.gum[0]!.track.stops], [false, 0], '줄 서는 동안 창(10ms)의 네 배가 지나도 반납 0 — 곧 말한다')
+  await tick(260)
+  assert.deepEqual([h.cold, nav.gum[0]!.track.stops], [false, 0], '줄 서는 동안 창(200ms)이 지나도 반납 0 — 곧 말한다')
   f.receive({ t: 'GRANTED', priority: 0, duration: 30 } as never)
   f.enter('intent', 'hold', [])   // 줄 선 사람의 허가는 발언 의지를 거쳐 연다(연:FLR.C.QUEUED.intent · T132)
   await tick()
   assert.deepEqual([f.st.cs, nav.gum.length], ['PERM', gums], '허가 — 데우기(재획득) 없이 게이트만 연다')
   await ungrant(x)
   injectFloor(f, { cs: 'PREQ' })
-  await tick(40)
+  await tick(260)
   assert.equal(h.cold, false, '누름 응답 대기도 반납 0')
   f.receive({ t: 'DENY', cause: 3 } as never)
   assert.equal(f.st.cs, 'NOPERM')
   await tick(4)
   assert.equal(h.cold, false, '거절 직후 — 창을 그때부터 다시 센다')
-  await tick(40)
+  await when(() => h.cold)
   assert.equal(h.cold, true, '거절 뒤 창이 지나면 반납')
 })
 
@@ -1123,7 +1123,7 @@ test('SDK:RULE-FLR-MIC-POWER 남이 말해도 데운다 — 남의 TAKEN 에 col
   x.r.core.media.coldAfter = 10
   const h = await halfMic(x)
   const f = x.room.core.floor
-  await tick(40)
+  await when(() => h.cold)
   assert.equal(h.cold, true, '판정 불가 — 반이중 마이크가 cold 로 갔다')
   const gums = nav.gum.length
   f.receive({ t: 'TAKEN', ack: true, speaker: 'u9', seq: 1 } as never)
@@ -1134,7 +1134,7 @@ test('SDK:RULE-FLR-MIC-POWER 남이 말해도 데운다 — 남의 TAKEN 에 col
   f.receive({ t: 'IDLE', seq: 2 } as never)
   await tick(4)
   assert.equal(h.cold, false, 'IDLE 직후 — 창을 그때부터 다시 센다')
-  await tick(40)
+  await when(() => h.cold)
   assert.equal(h.cold, true, 'SDK:RULE-FLR-MIC-POWER — 남의 말이 끝난 뒤 창이 지나면 반납')
 })
 
@@ -1143,7 +1143,7 @@ test('SDK:RULE-FLR-MIC-POWER 멱등 — TAKEN 이 거듭 오고 그 사이 누�
   x.r.core.media.coldAfter = 40
   const h = await halfMic(x)
   const f = x.room.core.floor
-  await tick(80)
+  await when(() => h.cold)
   assert.equal(h.cold, true, '판정 불가 — 반이중 마이크가 cold 로 갔다')
   const gums = nav.gum.length
   f.receive({ t: 'TAKEN', ack: true, speaker: 'u9', seq: 1 } as never)
@@ -1198,32 +1198,32 @@ test('PL-SDK-MIC-COLD-AFTER-MS① — 안 주면 30,000: 29,999ms 에 cold 0 · 
   } finally { mock.timers.reset() }
 })
 
-test('PL-SDK-MIC-COLD-AFTER-MS② — createClient({ micColdAfterMs: 15 }): 무발화 그 값에 cold', async () => {
-  const x = await pubUp({ micColdAfterMs: 15 })
+test('PL-SDK-MIC-COLD-AFTER-MS② — createClient({ micColdAfterMs: 5000 }): 무발화 그 값에 cold', async () => {
+  const x = await pubUp({ micColdAfterMs: 5000 })
   const h = await halfMic(x)
   const dev0 = nav.gum[0]!.track
-  assert.equal(x.r.core.media.coldAfter, 15, 'PL-SDK-MIC-COLD-AFTER-MS② — 준 값이 발행 쪽 시계 값')
+  assert.equal(x.r.core.media.coldAfter, 5000, 'PL-SDK-MIC-COLD-AFTER-MS② — 준 값이 발행 쪽 시계 값')
   try {
     idleOnMock(h)
-    mock.timers.tick(14)
-    assert.equal(h.cold, false, 'PL-SDK-MIC-COLD-AFTER-MS② — 15 전 cold 0')
+    mock.timers.tick(4999)
+    assert.equal(h.cold, false, 'PL-SDK-MIC-COLD-AFTER-MS② — 5,000 전 cold 0')
     mock.timers.tick(1)
-    assert.deepEqual([h.cold, dev0.stops], [true, 1], 'PL-SDK-MIC-COLD-AFTER-MS② — 15 에 cold')
+    assert.deepEqual([h.cold, dev0.stops], [true, 1], 'PL-SDK-MIC-COLD-AFTER-MS② — 5,000 에 cold')
   } finally { mock.timers.reset() }
 })
 
 test('PL-SDK-MIC-COLD-AFTER-MS②-keepWarm — keepWarm(0) 은 클라이언트 값(createClient micColdAfterMs) · 정책 상수 30,000 이 아니다', async () => {
-  const x = await pubUp({ micColdAfterMs: 15 })
+  const x = await pubUp({ micColdAfterMs: 5000 })
   const h = await halfMic(x)
   const dev0 = nav.gum[0]!.track
   try {
     ;(h as unknown as { coldTimer: { stop(): void } }).coldTimer.stop()
     mock.timers.enable({ apis: ['setTimeout'] })
     x.room.ptt.keepWarm(0)
-    mock.timers.tick(14)
-    assert.equal(h.cold, false, 'PL-SDK-MIC-COLD-AFTER-MS②-keepWarm — 15 전 cold 0')
+    mock.timers.tick(4999)
+    assert.equal(h.cold, false, 'PL-SDK-MIC-COLD-AFTER-MS②-keepWarm — 5,000 전 cold 0')
     mock.timers.tick(1)
-    assert.deepEqual([h.cold, dev0.stops], [true, 1], 'PL-SDK-MIC-COLD-AFTER-MS②-keepWarm — keepWarm(0) = 15 에 cold')
+    assert.deepEqual([h.cold, dev0.stops], [true, 1], 'PL-SDK-MIC-COLD-AFTER-MS②-keepWarm — keepWarm(0) = 5,000 에 cold')
   } finally { mock.timers.reset() }
 })
 
@@ -1266,20 +1266,20 @@ test('PL-SDK-MIC-COLD-AFTER-MS④ — Infinity = 내리지 않는다: 시계를 
 
 test('PL-SDK-MIC-COLD-AFTER-MS⑤ — keepWarm(Infinity) · setTimeout 상한을 넘는 값은 시계를 거둔다(cold 0) · 대조군 keepWarm(5) 는 5 에 cold', async () => {
   const x = await pubUp()
-  x.r.core.media.coldAfter = 10
+  x.r.core.media.coldAfter = 200
   const h = await halfMic(x)
   const dev0 = nav.gum[0]!.track
   assert.equal(coldArmed(h), true, '판정 불가 — 발행 뒤 무발화 시계가 걸렸다')
   x.room.ptt.keepWarm(Infinity)
   assert.equal(coldArmed(h), false, 'PL-SDK-MIC-COLD-AFTER-MS⑤ — keepWarm(Infinity) 는 시계를 거둔다')
-  await tick(40)
-  assert.deepEqual([h.cold, dev0.stops], [false, 0], 'PL-SDK-MIC-COLD-AFTER-MS⑤ — 무발화 창(10)의 네 배가 지나도 cold 0')
+  await tick(260)
+  assert.deepEqual([h.cold, dev0.stops], [false, 0], 'PL-SDK-MIC-COLD-AFTER-MS⑤ — 무발화 창(200)이 지나도 cold 0')
   x.room.ptt.keepWarm(3e9)
   assert.equal(coldArmed(h), false, 'PL-SDK-MIC-COLD-AFTER-MS⑤ — 상한(2³¹−1ms)을 넘는 값도 걸지 않는다(곧바로 쏘지 않는다)')
   await tick(5)
   assert.equal(h.cold, false)
   x.room.ptt.keepWarm(5)
-  await tick(30)
+  await when(() => h.cold)
   assert.deepEqual([h.cold, dev0.stops], [true, 1], 'PL-SDK-MIC-COLD-AFTER-MS⑤ — 대조군: keepWarm(5) 는 5 에 cold')
 })
 
@@ -1299,7 +1299,7 @@ test('PL-SDK-MIC-COLD-AFTER-MS⑥ — keepWarm 값은 다시 부를 때까지 �
   await tick(40)
   assert.equal(h.cold, false, 'PL-SDK-MIC-COLD-AFTER-MS⑥ — 남의 말이 끝난 뒤에도 keepWarm(Infinity) 는 cold 로 내리지 않는다')
   x.room.ptt.keepWarm(0)
-  await tick(40)
+  await when(() => h.cold)
   assert.equal(h.cold, true, 'PL-SDK-MIC-COLD-AFTER-MS⑥ — keepWarm(0) 은 클라이언트 값(10)으로 돌아간다')
 })
 
@@ -1344,7 +1344,7 @@ test('SDK:RULE-FLR-MIC-POWER — 화자가 있던 서버를 떠나 화자 없는
   await drain(x.r, SB)
   answerAdd(x, 't-half-b'); await tick(); await tick()
   assert.deepEqual([h.server, h.state], ['sfu-b', 'registered'], '판정 불가 — 반이중 마이크가 새 서버에 섰다')
-  await tick(40)
+  await when(() => h.cold)
   assert.equal(h.cold, true, 'SDK:RULE-FLR-MIC-POWER — 새 서버에는 화자가 없다 · 옛 서버의 화자가 시계를 멈춘 채 두지 않는다')
 })
 

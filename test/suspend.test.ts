@@ -3,7 +3,7 @@
 // 브라우저 없이 — 가짜 WebSocket · 가짜 장치 · 진짜 연결 상태기에 가짜 PeerLink. 단위 번호는 시험 항목서(SD-API-*-SUSPEND · K-sym-RULE-API-SUSPEND-* · K-sym-RULE-SRC-SEIZED-*).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { FakeWS, tick } from './_ws.js'
+import { FakeWS, tick, when } from './_ws.js'
 import { SA, SB, up, enter, drain, note, vers, getRoom, BIND_OK, FAIL, fakeTrack, TCODECS, joinBody, joinFrame, leaveFrame, type JB, type Rig } from './_rig.js'
 import { nav, dev, ft, live, pubUp, wire, mic, halfMic, grant, answerAdd, answerAff, answerLast, pubReqs, settlePublish, type FT, type X } from './_pub.js'
 import { injectLink } from './_inject.js'
@@ -220,7 +220,7 @@ test('SD-API-ROOM-SUSPEND②③④ — 발언 방 그대로 · 누름은 그 자
   // arming 중 — 데우는 동안 멈춘다
   const y = await pubUp({ pttTailMs: 0 })
   y.r.core.media.coldAfter = 10
-  const h = await halfMic(y); const out = stand(y); await tick(40)
+  const h = await halfMic(y); const out = stand(y); await when(() => h.cold)
   assert.equal(h.cold, true, '판정 불가 — cold')
   let open!: () => void
   const md = (globalThis.navigator as unknown as { mediaDevices: { getUserMedia: (c: unknown) => Promise<unknown> } }).mediaDevices
@@ -473,7 +473,7 @@ test('K-sym-RULE-SRC-SEIZED-1② · K-sym-RULE-SRC-SEIZED-2③ — 반이중이 
 test('SDK:RULE-FLR-MIC-POWER — 멈춘 동안은 남이 말해도 데우지 않는다 · 대조군: 그 서버에 누름을 받을 방이 남아 있으면 데운다', async () => {
   const x = await pubUp()
   x.r.core.media.coldAfter = 10
-  const h = await halfMic(x); await tick(40)
+  const h = await halfMic(x); await when(() => h.cold)
   assert.equal(h.cold, true, '판정 불가 — cold')
   const n = nav.gum.length
   await x.r.c.suspend()

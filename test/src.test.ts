@@ -3,7 +3,7 @@
 // 브라우저 없이 — 가짜 WebSocket(test/_ws) · 가짜 navigator · 가짜 발행 PeerLink(test/_pub) · ★진짜 PeerLink(internal/link/transport) 위에 가짜 RTCPeerConnection(이 파일).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { tick, FakeWS } from './_ws.js'
+import { tick, when, FakeWS } from './_ws.js'
 import { DEFAULTS } from '../src/domain/gen/sdk_defaults.js'
 import { SA, up, linkOf, enter, drain, fakeTrack, BIND_OK, type Rig } from './_rig.js'
 import { createClient } from '../src/index.js'
@@ -402,23 +402,25 @@ test('PL-SDK-SILENCE-WINDOW-MS — 기본 창 1s · 창 동안 totalAudioEnergy 
     const t = await mic(x)
     let n = 0
     t.on('silence', () => { n++ })
-    await tick(60)
+    await when(() => n > 0)
+    await tick(40)
     assert.equal(n, 1, 'PL-SDK-SILENCE-WINDOW-MS — 창(시험 20ms) 동안 에너지 그대로 → silence 1')
   }
   {
     const x = await pubUp()
     const p = x.r.c.media.enableMicrophone()
     await tick()
-    const s = x.peer.slots.at(-1)!.transceiver.sender as unknown as { energy: number }
-    const loud = setInterval(() => { s.energy += 0.01 }, 2)
-    try {
+    // 읽을 때마다 는다 — 소리가 끊이지 않는 마이크
+    let e = 5
+    Object.defineProperty(x.peer.slots.at(-1)!.transceiver.sender, 'energy', { get: () => (e += 0.01) })
+    {
       await settlePublish(x, 't-mic')
       const t = await p
       let n = 0
       t.on('silence', () => { n++ })
       await tick(60)
       assert.equal(n, 0, 'PL-SDK-SILENCE-WINDOW-MS — 소리가 있으면(창 동안 에너지 증가) silence 0')
-    } finally { clearInterval(loud) }
+    }
   }
 })
 
