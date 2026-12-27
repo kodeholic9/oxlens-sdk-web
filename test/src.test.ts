@@ -398,16 +398,16 @@ test('SD-API-MEDIA-PERMISSIONS — 권한 state 는 표준 셋(granted · denied
 test('PL-SDK-SILENCE-WINDOW-MS — 기본 창 1s · 창 동안 totalAudioEnergy 증가 0 → silence 1 · 소리가 있으면(에너지가 는다) 0', async () => {
   assert.equal(DEFAULTS.silenceWindowMs, 1000, 'PL-SDK-SILENCE-WINDOW-MS — 기본 1s')
   {
-    const x = await pubUp()
+    const x = await pubUp({ silenceWindowMs: 200 })
     const t = await mic(x)
     let n = 0
     t.on('silence', () => { n++ })
     await when(() => n > 0)
-    await tick(40)
-    assert.equal(n, 1, 'PL-SDK-SILENCE-WINDOW-MS — 창(시험 20ms) 동안 에너지 그대로 → silence 1')
+    await tick(260)
+    assert.equal(n, 1, 'PL-SDK-SILENCE-WINDOW-MS — 창(시험 200ms) 동안 에너지 그대로 → silence 1')
   }
   {
-    const x = await pubUp()
+    const x = await pubUp({ silenceWindowMs: 200 })
     const p = x.r.c.media.enableMicrophone()
     await tick()
     // 읽을 때마다 는다 — 소리가 끊이지 않는 마이크
@@ -418,7 +418,7 @@ test('PL-SDK-SILENCE-WINDOW-MS — 기본 창 1s · 창 동안 totalAudioEnergy 
       const t = await p
       let n = 0
       t.on('silence', () => { n++ })
-      await tick(60)
+      await tick(260)
       assert.equal(n, 0, 'PL-SDK-SILENCE-WINDOW-MS — 소리가 있으면(창 동안 에너지 증가) silence 0')
     }
   }

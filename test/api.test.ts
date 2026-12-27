@@ -261,12 +261,12 @@ test('SD-EVENT-AUDIO-PLAYBACK — autoplay 가 막히면 audioPlayback(false) ·
 })
 
 test('SD-EVENT-LOCAL-TRACK-SILENCE — 발행 직후 완전 무음이면 silence 하나(창이 더 지나도 하나)', async () => {
-  const x = await pubUp()
+  const x = await pubUp({ silenceWindowMs: 200 })
   const t = await mic(x)
   let n = 0
   t.on('silence', () => { n += 1 })
   await when(() => n > 0)
-  await tick(40)
+  await tick(260)
   assert.equal(n, 1, 'SD-EVENT-LOCAL-TRACK-SILENCE — silence 1')
 })
 

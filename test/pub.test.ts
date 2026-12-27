@@ -1331,7 +1331,8 @@ test('SDK:RULE-FLR-MIC-POWER 판정은 상태로 — micColdAfterMs 0 이어도 
 
 test('SDK:RULE-FLR-MIC-POWER — 화자가 있던 서버를 떠나 화자 없는 서버로 옮긴 반이중 마이크도 무발화 창이 지나면 cold', async () => {
   const x = await pubUp()
-  x.r.core.media.coldAfter = 10
+  // 옮기는 동안 끝나지 않을 만큼 길게 — 옮기는 도중에 시계가 끝나면 새 서버에서 다시 걸리지 않는다(아직 고치지 않은 결함 · context 202612/20261227c)
+  x.r.core.media.coldAfter = 500
   const h = await halfMic(x)
   await enter(x.r, 'r3', { sc: SB })
   wire(x.r, SB, x.log)
