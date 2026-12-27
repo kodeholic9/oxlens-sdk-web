@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/pub/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 2c39050d96962cc8 · 영역 PUB 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 78a47ffdcb4bec7c · 영역 PUB 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
@@ -111,11 +111,17 @@ export function nego(s: St, ok: boolean): Step | null {
   if (ok) {
     return done(s, { ...s, nego: false, rid: s.rid + 1, req: s.rid + 1 }, 'PUB.C.STAGED.nego_ok', [{ ws: 'PUBLISH_TRACKS', part: 'req', action: 'add', duplex: s.half ? 'half' : 'full' }], [], [], [])
   }
-  return done(s, { ...s, ps: 'IDLE', nego: false }, 'PUB.C.STAGED.nego_fail', [], ['app.publish_failed'], [], [])
+  return done(s, { ...s, ps: 'IDLE', nego: false, want: false }, 'PUB.C.STAGED.nego_fail', [], ['app.publish_failed'], [], [])
 }
 
 /** PUBLISH_TRACKS 응답을 받았다(§[PUB.C.STAGED.pub_ok] · §[RULE-PUB-REMOVE-FORM]) (받음: PUBLISH_TRACKS) */
 export function pubRes(s: St, m: { readonly action: PubAction; readonly code: number; readonly part: Part; readonly pid: number }): Step {
+  if (s.ps === 'IDLE' && m.part === 'res' && m.action === 'add' && m.pid === s.req) {
+    return done(s, s, 'PUB.C.IDLE.pub_ok_late', [{ ws: 'PUBLISH_TRACKS', part: 'req', action: 'remove' }], [], [], [])
+  }
+  if (s.ps === 'STAGED' && s.nego && m.part === 'res' && m.action === 'add' && m.pid === s.req) {
+    return done(s, s, 'PUB.C.STAGED.pub_ok_late', [{ ws: 'PUBLISH_TRACKS', part: 'req', action: 'remove' }], [], [], [])
+  }
   if (s.ps !== 'STAGED' || s.nego || (m.part === 'res' && m.action === 'remove') || m.code === 3005 || m.pid !== s.req) {
     return done(s, s, 'PUB.C.any.pub_res_other', [], [], [], [])
   }
@@ -125,7 +131,7 @@ export function pubRes(s: St, m: { readonly action: PubAction; readonly code: nu
   if (m.part === 'res') {
     return done(s, { ...s, ps: 'REGISTERED' }, 'PUB.C.STAGED.pub_ok', [], [], [], [])
   }
-  return done(s, { ...s, ps: 'IDLE' }, 'PUB.C.STAGED.pub_fail', [], ['app.publish_failed'], [], [])
+  return done(s, { ...s, ps: 'IDLE', want: false }, 'PUB.C.STAGED.pub_fail', [], ['app.publish_failed'], [], [])
 }
 
 /** RTP 를 시작했다 — 실제 트랙을 트랜시버에 붙였다(§[PUB.C.REGISTERED]) (바깥: 실제 트랙을 트랜시버에 붙였다) — 받는 상태 밖이면 null(사건이 없던 것) */
@@ -137,7 +143,7 @@ export function attach(s: St, ok: boolean): Step | null {
   if (ok) {
     return done(s, { ...s, ps: 'SENDING' }, 'PUB.C.REGISTERED.attach_ok', [], ['track.attach', 'app.publishing'], [], [])
   }
-  return done(s, { ...s, ps: 'IDLE' }, 'PUB.C.REGISTERED.attach_fail', [{ ws: 'PUBLISH_TRACKS', part: 'req', action: 'remove' }], ['app.publish_failed'], [], [])
+  return done(s, { ...s, ps: 'IDLE', want: false }, 'PUB.C.REGISTERED.attach_fail', [{ ws: 'PUBLISH_TRACKS', part: 'req', action: 'remove' }], ['app.publish_failed'], [], [])
 }
 
 /** 앱이 껐다(§[RULE-PUB-OFF]) (앱: 앱이 껐다) */
@@ -157,10 +163,10 @@ export function off(s: St): Step {
 /** 내 track_id 의 TRACK_EVENT{remove} — 서버가 내 발행을 지웠다(§[RULE-PUB-REVOKED]) */
 export function revoked(s: St, m: {  }): Step {
   if (s.ps === 'SENDING') {
-    return done(s, { ...s, ps: 'IDLE' }, 'PUB.C.SENDING.revoked', [], ['track.detach', 'transceiver.inactive', 'app.revoked'], [], [])
+    return done(s, { ...s, ps: 'IDLE', want: false }, 'PUB.C.SENDING.revoked', [], ['track.detach', 'transceiver.inactive', 'app.revoked'], [], [])
   }
   if (s.ps === 'REGISTERED') {
-    return done(s, { ...s, ps: 'IDLE' }, 'PUB.C.REGISTERED.revoked', [], ['track.detach', 'transceiver.inactive', 'app.revoked'], [], [])
+    return done(s, { ...s, ps: 'IDLE', want: false }, 'PUB.C.REGISTERED.revoked', [], ['track.detach', 'transceiver.inactive', 'app.revoked'], [], [])
   }
   return done(s, s, 'PUB.C.any.revoked_other', [], [], [], [])
 }
@@ -218,10 +224,13 @@ export function resumeCheck(s: St, listed: boolean, shalf: boolean): Step {
   return done(s, s, 'PUB.C.any.resume_listed', [], [], [], [])
 }
 
-/** 그 서버 연결이 닫혔다 — 서버가 Peer 와 함께 발행 트랙을 풀었다(RULE-ROOM-LEAVE-RES 2) */
-export function dropServer(s: St): Step {
-  if (s.ps === 'STAGED') {
-    return done(s, { ...s, ps: 'IDLE', nego: false }, 'PUB.C.STAGED.drop_server', [], ['app.publish_failed'], [], [])
+/** 그 서버 연결이 닫혔다 — 서버가 Peer 와 함께 발행 트랙을 풀었다(RULE-ROOM-LEAVE-RES 2) · waiting = 이 발행의 결과를 기다리는 앱 호출이 있다(앱이 막 켰다) · 없으면 이미 켜져 있던 트랙을 SDK 가 다시 올리던 중이다 */
+export function dropServer(s: St, waiting: boolean): Step {
+  if (s.ps === 'STAGED' && waiting) {
+    return done(s, { ...s, ps: 'IDLE', nego: false, want: false }, 'PUB.C.STAGED.drop_server', [], ['app.publish_failed'], [], [])
+  }
+  if (s.lost && !s.half) {
+    return done(s, { ...s, ps: 'IDLE', nego: false, lost: false, want: false }, 'PUB.C.any.drop_server_lost', [], ['track.detach', 'app.stopped'], [], [])
   }
   return done(s, { ...s, ps: 'IDLE', nego: false }, 'PUB.C.any.drop_server', [], [], [], [])
 }
@@ -243,13 +252,13 @@ export function linkLost(s: St): Step {
   return done(s, { ...s, want: false }, 'PUB.C.IDLE.link_lost', [], [], [], [])
 }
 
-/** 발행한 방을 잃었다(퇴장 · 강퇴 · 방 닫힘 · 스냅샷에 없는 방) — 서버가 그 방의 전이중 발행을 정리했다(원칙 ③) · self = 클라가 떠나기 시작했다(pub.room_left — 서버는 먼저 보낸 요청을 처리한 뒤 떠남을 처리한다) · 아니면 서버가 먼저 정리했고 클라가 나중에 안다 · again = 옛 Peer 축출로 목록에서 빠진 방에 클라가 스스로 다시 들어간다(pub.room_down) — 갈 방이 있으니 켜 둘 의지를 거두지 않는다 */
+/** 발행한 방을 잃었다(퇴장 · 강퇴 · 방 닫힘 · 스냅샷에 없는 방) — 서버가 그 방의 전이중 발행을 정리했다(원칙 ③) · self = 클라가 떠나기 시작했다(pub.room_left — 서버는 먼저 보낸 요청을 처리한 뒤 떠남을 처리한다) · 아니면 서버가 먼저 정리했고 클라가 나중에 안다 · again = 옛 Peer 축출로 목록에서 빠진 방에 클라가 스스로 다시 들어간다(pub.room_down)  */
 export function roomGone(s: St, self: boolean, again: boolean): Step {
   if (again && !s.half && (s.ps === 'REGISTERED' || s.ps === 'SENDING')) {
     return done(s, { ...s, ps: 'IDLE', nego: false, lost: false }, 'PUB.C.any.room_down', [], ['track.detach'], [], [])
   }
   if (again && !s.half && s.ps === 'STAGED') {
-    return done(s, { ...s, ps: 'IDLE', nego: false }, 'PUB.C.STAGED.room_down', [], ['app.publish_failed'], [], [])
+    return done(s, { ...s, ps: 'IDLE', nego: false, want: false }, 'PUB.C.STAGED.room_down', [], ['app.publish_failed'], [], [])
   }
   if (self && s.dset && (s.ps === 'REGISTERED' || s.ps === 'SENDING')) {
     return done(s, { ...s, lost: true }, 'PUB.C.any.room_gone_pending', [], [], [], [])
@@ -281,7 +290,7 @@ export function moveOut(s: St, here: boolean): Step {
     return done(s, { ...s, ps: 'IDLE', mv: true }, 'PUB.C.REGISTERED.move_out', [{ ws: 'PUBLISH_TRACKS', part: 'req', action: 'remove' }], [], [], [])
   }
   if (s.ps === 'STAGED' && !s.nego) {
-    return done(s, { ...s, ps: 'IDLE', mv: true }, 'PUB.C.STAGED.move_out_sent', [{ ws: 'PUBLISH_TRACKS', part: 'req', action: 'remove' }], [], [], [])
+    return done(s, { ...s, ps: 'IDLE', mv: true }, 'PUB.C.STAGED.move_out_sent', [], [], [], [])
   }
   if (s.ps === 'STAGED') {
     return done(s, { ...s, ps: 'IDLE', nego: false, mv: true }, 'PUB.C.STAGED.move_out_nego', [], [], [], [])
@@ -330,7 +339,7 @@ export function noRoom(s: St): Step {
 export function reqExpired(s: St): Step | null {
   if (!((s.ps === 'STAGED' && !s.nego) || s.dset)) return null
   if (s.ps === 'STAGED' && !s.nego) {
-    return done(s, { ...s, ps: 'IDLE', req: 0 }, 'PUB.C.STAGED.expired', [], ['app.publish_failed'], [], [])
+    return done(s, { ...s, ps: 'IDLE', req: 0, want: false }, 'PUB.C.STAGED.expired', [], ['app.publish_failed'], [], [])
   }
   if (s.lost) {
     return done(s, { ...s, dset: false }, 'PUB.C.any.expired_lost', [], ['app.duplex_failed'], [], [])

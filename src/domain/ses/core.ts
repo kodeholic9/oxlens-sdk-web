@@ -199,6 +199,7 @@ export class Core {
   close(): Promise<void> {
     this.reason = null
     this.failure = null
+    this.media.closingByApp()
     // 이미 끊긴 뒤면 접속 없이 달린 것(획득한 장치 · 장치 목록 리스너)만 놓는다
     if (!this.enter('disconnect', 'app', [], true)) this.release()
     return Promise.resolve()

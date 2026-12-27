@@ -136,7 +136,7 @@ test('SD-ENTRY-PUB-PUB-RES — 받은 발행 응답 하나가 ENTRY.pubRes 하�
   try {
     const x = await pubUp()
     const t = await mic(x)
-    assert.deepEqual(spy.calls['pubRes'], [[{ action: 'add', code: 0, part: 'res', pid: 1 }]], 'SD-ENTRY-PUB-PUB-RES — add 응답이 ENTRY.pubRes 하나 · 그 시도의 번호')
+    assert.deepEqual(spy.calls['pubRes'], [[{ action: 'add', code: 0, part: 'res', pid: 1 }]], 'SD-ENTRY-PUB-PUB-RES① — add 응답이 ENTRY.pubRes 하나 · 그 시도의 번호')
     assert.equal(planOf(spy, 'pubRes').label, 'PUB.C.STAGED.pub_ok')
     const s = t.stop(); await tick()
     answerLast(x, Op.PUBLISH_TRACKS, {}); await s; await tick()
@@ -210,7 +210,7 @@ test('SD-ENTRY-PUB-REREGISTER · SD-ENTRY-PUB-DROP-SERVER — 세션 재구축�
     const ws = FakeWS.made.at(-1)!
     ws.open(); await tick()
     ws.reply(Op.BIND, { ...BIND_OK, session_id: 's-2' }); await tick(5)
-    assert.equal(spy.n('dropServer'), 1, 'SD-ENTRY-PUB-DROP-SERVER — 연결이 닫히면 그 서버 발행이 ENTRY.dropServer 하나')
+    assert.equal(spy.n('dropServer'), 1, 'SD-ENTRY-PUB-DROP-SERVER① — 연결이 닫히면 그 서버 발행이 ENTRY.dropServer 하나')
     assert.equal(planOf(spy, 'dropServer').label, 'PUB.C.any.drop_server')
     assert.equal(spy.n('reregister'), 1, 'SD-ENTRY-PUB-REREGISTER — 세션 재구축이 ENTRY.reregister 하나')
     assert.equal(planOf(spy, 'reregister').label, 'PUB.C.any.reregister')
@@ -318,7 +318,7 @@ test('SD-EFFECT-PUB-APP-PUBLISH-FAILED — 위 효과 app.publish_failed → pub
     assert.deepEqual(planOf(spy, 'nego').events, ['publishFailed'], 'SD-EFFECT-PUB-APP-PUBLISH-FAILED — 결합 plan() 이 publishFailed 를 낸다')
     assert.ok(e instanceof OxLensError && e.category === 'negotiation', 'SD-EFFECT-PUB-APP-PUBLISH-FAILED — 기다리던 publish reject(negotiation)')
     assert.equal(failed.length, 1, 'SD-EFFECT-PUB-APP-PUBLISH-FAILED — publishFailed 하나')
-    assert.deepEqual([a!.state, a!.owner, nav.gum[0]!.track.stops], ['acquired', 'app', 0], 'SD-EFFECT-PUB-APP-PUBLISH-FAILED — 그 단만 되돌린다: acquired · owner app · 정지 0')
+    assert.deepEqual([a!.state, a!.owner, nav.gum[0]!.track.stops], ['acquired', 'app', 0], 'SD-EFFECT-PUB-APP-PUBLISH-FAILED① — 그 단만 되돌린다: acquired · owner app · 정지 0')
   } finally { spy.restore() }
 })
 

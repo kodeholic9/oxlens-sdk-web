@@ -528,8 +528,8 @@ test('SD-EFFECT-PUB-APP-STOPPED③ · SD-ENTRY-PUB-NO-ROOM①② — 고르기�
   } finally { E['noRoom'] = saved }
 })
 
-test('SD-EFFECT-PUB-APP-STOPPED④ — 발행을 기다리던 enable* 는 갈 방이 없어지면 STATE_NO_SPEAKING_ROOM 으로 거절 · 그 서버의 마지막 방이면 연결이 닫혀 closed(SDK:IMPL-PUB-API app.publish_failed) · 연 장치는 놓는다', async () => {
-  for (const [others, want] of [[true, 'state:STATE_NO_SPEAKING_ROOM'], [false, 'closed:TRANSPORT']] as const) {
+test('SD-EFFECT-PUB-APP-STOPPED④ — 발행을 기다리던 enable* 는 갈 방이 없어지면 STATE_NO_SPEAKING_ROOM 으로 거절(그 서버의 마지막 방이어도 같다 · SDK:IMPL-PUB-API app.publish_failed) · 연 장치는 놓는다', async () => {
+  for (const [others, want] of [[true, 'state:STATE_NO_SPEAKING_ROOM'], [false, 'state:STATE_NO_SPEAKING_ROOM']] as const) {
     const x = await pubUp()
     if (others) { await enter(x.r, 'r2', { pub: 'r1' }); wire(x.r, SA, x.log) }
     const p = nameOf(x.r.c.media.enableMicrophone()); await tick(5)

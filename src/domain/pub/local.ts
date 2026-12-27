@@ -89,6 +89,12 @@ export type Entry = keyof typeof PBn.ENTRY
 type Args<K extends Entry> = (typeof PBn.ENTRY)[K] extends (s: PUB.St, ...a: infer A) => unknown ? A : never
 interface Waiter { resolve: () => void; reject: (f: Fault) => void }
 
+/** 서버에 선 발행 하나의 지목 — 그 발행의 서버 · 방 · 반이중 · joinId = 그때의 입장(없으면 지금 것 · 연:RULE-PUB-REMOVE-FORM) */
+export interface Standing { readonly trackId: string; readonly sfuId: string | null; readonly roomId: string; readonly joinId?: string; readonly half: boolean }
+
+/** 보내고 응답을 기다리는 add — 늦은 응답은 이것으로 지목해 지운다(그 사이 트랙의 송신 자리 · 방이 바뀌어도) */
+export interface SentAdd { readonly mid: string; readonly sfuId: string | null; readonly roomId: string; readonly joinId?: string; readonly half: boolean }
+
 const PRESET: Record<'telephone' | 'speech' | 'music', number> = { telephone: 12000, speech: 24000, music: 48000 }
 const H264_FMTP = 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f'
 /** setTimeout 지연 상한(2³¹−1 ms) — 넘으면 곧바로 쏜다 */
@@ -168,6 +174,8 @@ export class LocalCore {
   private silenceChecked = false
   /** 지금 넣는 사건이 실어 온 실패 — 위가 app.publish_failed 를 내면 이것으로 알린다 */
   private lastFault: Fault | null = null
+  /** 지금 발행이 아니라 이것을 지운다 — 늦게 온 add 응답(그 걸음 동안만) */
+  private toUndo: Standing | null = null
   private readonly coldTimer: Timer
   /** 쉬게 한 시계의 까닭 — 무발화 30초(idle) · keepWarm 이 늦춘 시계(keep_warm) — 진단 전이 기록의 까닭(SDK:IMPL-DIAG-PROBE) */
   private coldWhy: 'idle' | 'keep_warm' = 'idle'
@@ -444,7 +452,7 @@ export class LocalCore {
       case 'duplexFailed': {
         // 그 사이 발행이 끝났으면 closed · 아니면 실패 응답의 분류(SDK:IMPL-PUB-API 효과 표 app.duplex_failed)
         const live = this.st.ps === 'REGISTERED' || this.st.ps === 'SENDING'
-        const f = live ? this.lastFault ?? closedFault() : closedFault()
+        const f = live || this.lastFault?.category === 'closed' ? this.lastFault ?? closedFault() : closedFault()
         this.settleDuplex(f)
         return
       }
@@ -523,29 +531,19 @@ export class LocalCore {
       }
       const t: Record<string, unknown> = { ...info.track, duplex: tx.duplex ?? this.duplex, simulcast: this.simulcast }
       if (this.kind === 'video') t['source'] = this.source === 'screen' ? 'screen' : 'camera'
-      const body = { action: 'add', room_id: room, ...this.media.joinIdIn(room), tracks: [t as unknown as PublishTrack], ...info.ext }
-      link.request('PUBLISH_TRACKS', body).then((r) => this.reply(r.ok, r.body, 'add', pid), (e: unknown) => {
-        // 이 시도의 발행 요청이 기한을 넘겼다 — 발행 전으로 · 앱에 발행 실패(연:RULE-TRN-REQ-ABANDON)
+      const jid = this.media.joinIdIn(room)
+      const body = { action: 'add', room_id: room, ...jid, tracks: [t as unknown as PublishTrack], ...info.ext }
+      const sent: SentAdd = { mid: info.track.mid, sfuId: this.sfuId, roomId: room, ...(jid.join_id === undefined ? {} : { joinId: jid.join_id }), half: this.st.half }
+      this.media.adding.add(sent)
+      link.request('PUBLISH_TRACKS', body).then((r) => { this.media.adding.delete(sent); this.reply(r.ok, r.body, 'add', pid, sent) }, (e: unknown) => {
+        this.media.adding.delete(sent)
+        // 이 시도의 발행 요청이 기한을 넘겼다 — 발행 전으로 · 앱에 발행 실패(연:RULE-TRN-REQ-ABANDON · 서버에 남은 발행은 이어받기 대조가 지운다)
         if (expired(e) && pid === this.st.req) this.enter('reqExpired', 'PUBLISH_TRACKS.expired', [], closedFault(REQ_EXPIRED))
       })
     } else {
-      if (!this.trackId || !link) return
-      this.sendRemove(link, this.trackId)
+      const at = this.toUndo ?? (this.trackId && this.roomId ? { trackId: this.trackId, sfuId: this.sfuId, roomId: this.roomId, half: this.st.half } : null)
+      if (at) this.media.unpublish(at, (r) => this.reply(r.ok, r.body, 'remove', 0))
     }
-  }
-
-  /** remove — 기한을 넘기면 다시 보낸다(멱등 · 연:RULE-TRN-REQ-ABANDON) · 본문은 그때의 지목 방 · join_id 로 새로 짓는다(READY · SUBSCRIBE_LAYER 와 같은 꼴) */
-  private sendRemove(link: LinkCore, trackId: string): void {
-    const room = this.addressRoom()
-    link.request('PUBLISH_TRACKS', { action: 'remove', room_id: room, ...this.media.joinIdIn(room), track_ids: [trackId] })
-      .then((r) => this.reply(r.ok, r.body, 'remove', 0), (e: unknown) => { if (expired(e)) this.sendRemove(link, trackId) })
-  }
-
-  /** 지목할 방 — 트랙의 방에 들어가 있으면 그 방 · 방을 잃고 남은 반이중이면 그 서버에서 들어가 있는 방(연:RULE-PUB-REMOVE-FORM) */
-  private addressRoom(): string {
-    const own = this.roomId
-    if (own !== null && this.media.joinedIn(own)) return own
-    return this.media.joinedOn(this.sfuId) ?? own ?? ''
   }
 
   /** duplex 전환 요청 — 기준 방은 발언 방(TRACK_SET{duplex}) · 응답은 입구 setDuplexRes */
@@ -566,15 +564,18 @@ export class LocalCore {
   }
 
   /** 발행 응답 — 입구 pubRes · 2006 이면 막힌 비트로 방 권한을 맞춘다(재시도 없음 — SDK:RULE-PUB-DENIED) */
-  private reply(ok: boolean, body: unknown, action: 'add' | 'remove', pid: number): void {
-    if (ok && action === 'add') {
-      const b = body as { tracks?: { mid: string; track_id: string }[] }
-      const mine = b.tracks?.find((x) => x.mid === this.slot?.mid) ?? b.tracks?.[0]
-      if (mine) this.trackId = mine.track_id
-    }
+  private reply(ok: boolean, body: unknown, action: 'add' | 'remove', pid: number, sent?: SentAdd): void {
     if (ok) {
-      if (action === 'add' && pid === this.st.req) this.toldFresh()
+      if (sent) {
+        const b = body as { tracks?: { mid: string; track_id: string }[] }
+        const id = (b.tracks?.find((x) => x.mid === sent.mid) ?? b.tracks?.[0])?.track_id
+        // 내린 뒤 늦게 온 응답의 track_id 는 지우는 데만 쓴다 — 지금 발행의 것으로 적지 않는다
+        const mine = pid === this.st.req && this.st.ps === 'STAGED' && !this.st.nego && this.st.want
+        if (mine) { if (id !== undefined) this.trackId = id; this.toldFresh() }
+        else if (id !== undefined) this.toUndo = { trackId: id, sfuId: sent.sfuId, roomId: sent.roomId, ...(sent.joinId === undefined ? {} : { joinId: sent.joinId }), half: sent.half }
+      }
       this.enter('pubRes', `PUBLISH_TRACKS.${action}`, [{ action, code: 0, part: 'res', pid }])
+      this.toUndo = null
       if (action === 'add') this.syncOut('publish')
       return
     }
@@ -743,7 +744,7 @@ export class LocalCore {
     if (this.cold && this.capture === 'active' && this.media.pressableOn(this.sfuId) && this.media.coldAfter > 0) void this.warm('speaker').catch((e: unknown) => this.media.log.warn('남의 말에 마이크 데우기 실패 — cold 그대로', { err: String(e) }))
   }
   /** LINK pub.drop_server — 그 서버 연결이 닫혔다 · 협상 · 발행을 기다리던 발행은 closed 로 reject(SDK:IMPL-PUB-API 효과 표 app.publish_failed) */
-  dropServer(): void { this.enter('dropServer', 'link', [], closedFault('TRANSPORT')); this.slot = null; this.gate = false }
+  dropServer(): void { this.enter('dropServer', 'link', [this.waiter !== null], this.media.dropFault()); this.slot = null; this.gate = false }
   /** LINK pub.link_lost — 그 서버의 미디어를 포기했다(연:DEV-LINK-GIVE-UP) */
   linkLost(): void { this.enter('linkLost', 'link', [], closedFault('LINK_LOST')) }
   /** 읽는 값 gone — 그 서버의 미디어를 포기한 상태다(위 LINK.ls LOST) */
@@ -813,6 +814,10 @@ export class LocalCore {
       const room = this.media.pubRoom(roomId)
       if (!room) throw this.media.notJoined(roomId)
       if (!bitIn(room, this.kind, this.source)) throw stateFault('STATE_NO_PERMISSION', { denied: [bitOf(this.kind, this.source)] })
+      // 앞 발행을 거두는 중이면 켤 수 없다
+      if (this.st.ps === 'STAGED' && !this.st.want) throw stateFault('STATE_NOT_PUBLISHED')
+      // 다시 올리는 중이면 그 끝을 함께 기다린다
+      if (this.st.ps === 'STAGED') return settled(this)
       if (this.st.ps !== 'IDLE') return
       // 개체 신원 — 이 트랙이 붙은 서버 · 방 · 반이중(위 모형의 자리 · SDK:RULE-MOD-BINDING-VALUES)
       this.sfuId = room.sfuId
@@ -851,13 +856,22 @@ export class LocalCore {
     })
   }
 
+  /** 끝난 까닭 그대로의 오류(SDK:IMPL-ERR-TYPE) */
+  private endFault(reason: EndReason): Fault {
+    if (reason === 'no_speaking_room') return stateFault('STATE_NO_SPEAKING_ROOM')
+    if (reason === 'link_lost') return closedFault('LINK_LOST')
+    return closedFault()
+  }
+
   /** 멈출 소스 — all = 지금 소스와 보관한 장치 트랙 · own = SDK 가 연 장치만(앱이 넣은 external 은 두고 그동안 보관한 장치 트랙은 놓는다) · none = 두기 */
   private finish(reason: EndReason, stop: 'all' | 'own' | 'none'): void {
     if (this.ended) return
     this.ended = true
     // 끝난 트랙에 걸린 발행 · duplex 전환을 남기지 않는다(SDK:IMPL-ERR-TYPE 끝난 핸들 = closed)
-    this.settle(closedFault())
-    this.settleDuplex(closedFault())
+    const f = this.endFault(reason)
+    this.settle(f)
+    // 전환을 기다리던 호출은 끝난 핸들의 것이다 — 발행 실패의 이름(갈 방 없음)을 쓰지 않는다
+    this.settleDuplex(f.category === 'closed' ? f : closedFault())
     this.coldTimer.stop()
     if (stop === 'all' || (stop === 'own' && this.owner !== 'external')) this.track.stop()
     if (stop !== 'none') this.deviceTrack?.stop()
@@ -1145,4 +1159,15 @@ export class LocalCore {
     const s = this.sender
     return s ? s.getStats() : Promise.resolve(new Map() as unknown as RTCStatsReport)
   }
+}
+
+/** 발행 중(STAGED)인 트랙의 끝 — published 에 resolve · publishFailed 에 reject · 끝나 버리면 closed */
+export function settled(t: LocalCore): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const offs: Array<() => void> = []
+    const done = (f?: Fault): void => { for (const off of offs) off(); if (f) reject(f); else resolve() }
+    offs.push(t.events.once('published', () => done()))
+    offs.push(t.events.once('publishFailed', (f) => done(f)))
+    offs.push(t.events.once('ended', () => done(closedFault('CLOSED'))))
+  })
 }

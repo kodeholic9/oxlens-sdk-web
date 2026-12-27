@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/room/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 2c39050d96962cc8 · 영역 ROOM 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 78a47ffdcb4bec7c · 영역 ROOM 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
@@ -210,7 +210,7 @@ export function roomEvent(s: St, m: { readonly type: RoomEv }): Step {
     return done(s, s, 'ROOM.C.any.room_event_not_joined', [], [], [], [])
   }
   if (m.type === 'affiliation') {
-    return done(s, { ...s, rs: 'NONE', want: false, byApp: false, cseq: 0, cepoch: 0, rsync: false, ahead: 0, jid: 0, jsure: false }, 'ROOM.C.JOINED.kicked', [], ['http.abandon', 'app.room_gone'], [{ fx: 'store.drop', to: 'TRK', at: 'self' }, { fx: 'floor.leave', to: 'FLR', at: 'self' }, { fx: 'aff.leave', to: 'AFF', at: 'self' }, { fx: 'sub.drop', to: 'SUB', at: 'self' }, { fx: 'link.room_left', to: 'LINK', at: 'sameServer' }, { fx: 'pub.room_gone', to: 'PUB', at: 'sameRoom' }], [])
+    return done(s, { ...s, rs: 'NONE', want: false, byApp: false, cseq: 0, cepoch: 0, rsync: false, ahead: 0, jid: 0, jsure: false }, 'ROOM.C.JOINED.kicked', [], ['http.abandon', 'app.room_gone'], [{ fx: 'store.drop', to: 'TRK', at: 'self' }, { fx: 'floor.leave', to: 'FLR', at: 'self' }, { fx: 'aff.leave', to: 'AFF', at: 'self' }, { fx: 'sub.drop', to: 'SUB', at: 'self' }, { fx: 'pub.room_gone', to: 'PUB', at: 'sameRoom' }, { fx: 'link.room_left', to: 'LINK', at: 'sameServer' }], [])
   }
   if (s.rsync) {
     return done(s, s, 'ROOM.C.JOINED.sync_required_inflight', [], [], [], [])
@@ -287,7 +287,7 @@ export function resumeSnap(s: St, present: boolean, seq: number, epoch: number):
     return done(s, s, 'ROOM.C.NONE.resume_absent', [], [], [], [])
   }
   if (!present) {
-    return done(s, { ...s, rs: 'NONE', want: false, byApp: false, cseq: 0, cepoch: 0, rsync: false, ahead: 0, retry: false, jid: 0, jsure: false }, 'ROOM.C.JOINED.resume_gone', [], ['http.abandon', 'app.room_gone'], [{ fx: 'store.drop', to: 'TRK', at: 'self' }, { fx: 'floor.leave', to: 'FLR', at: 'self' }, { fx: 'aff.leave', to: 'AFF', at: 'self' }, { fx: 'sub.drop', to: 'SUB', at: 'self' }, { fx: 'link.room_left', to: 'LINK', at: 'sameServer' }, { fx: 'pub.room_gone', to: 'PUB', at: 'sameRoom' }], [])
+    return done(s, { ...s, rs: 'NONE', want: false, byApp: false, cseq: 0, cepoch: 0, rsync: false, ahead: 0, retry: false, jid: 0, jsure: false }, 'ROOM.C.JOINED.resume_gone', [], ['http.abandon', 'app.room_gone'], [{ fx: 'store.drop', to: 'TRK', at: 'self' }, { fx: 'floor.leave', to: 'FLR', at: 'self' }, { fx: 'aff.leave', to: 'AFF', at: 'self' }, { fx: 'sub.drop', to: 'SUB', at: 'self' }, { fx: 'pub.room_gone', to: 'PUB', at: 'sameRoom' }, { fx: 'link.room_left', to: 'LINK', at: 'sameServer' }], [])
   }
   if (epoch !== s.cepoch) {
     return done(s, s, 'ROOM.C.JOINED.resume_epoch', [], [], [{ fx: 'link.epoch_changed', to: 'LINK', at: 'sameServer' }], [])

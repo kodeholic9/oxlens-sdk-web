@@ -4,6 +4,7 @@
 import type { Publication } from '../../internal/wire/ws.js'
 import { Emitter } from '../../platform/emitter.js'
 import { closedFault, stateFault, Fault } from '../../platform/fault.js'
+import { expired } from '../../internal/ses/signaling.js'
 import { capture, enumerate, permission, deviceChanges, type PermState } from '../../platform/env.js'
 import type { LogBook, Logger } from '../../platform/log.js'
 import { opusFmtpLine, type Settings } from '../defaults.js'
@@ -12,7 +13,7 @@ import type { AffCore } from '../aff/core.js'
 import type { RoomTable } from '../room/table.js'
 import type { FloorCore } from '../flr/core.js'
 import type { Hold } from '../room/hold.js'
-import { LocalCore, type Owner, type Source, type Profile, type TrackOptions } from './local.js'
+import { LocalCore, settled, type Owner, type Source, type Profile, type TrackOptions, type SentAdd, type Standing } from './local.js'
 
 /** 발행이 읽는 createClient 설정(정책:sdk) */
 export type PubSettings = Pick<Settings, 'wakeDetectMs' | 'micColdAfterMs' | 'simulcastLayers' | 'screenShare' | 'cameraCapture' | 'deviceAcquireTimeoutMs' | 'silenceWindowMs' | 'opusFmtpDefault' | 'micFirst'>
@@ -146,6 +147,8 @@ export class MediaRegistry {
   private leading: Promise<void> | null = null
   /** 세션이 끝난 뒤 — 여는 중이던 앞 마이크는 열리는 대로 닫는다 */
   private shut = false
+  /** 앱이 close() 를 불렀다 — 다음 connect() 까지 */
+  private closing = false
 
   constructor(readonly cfg: PubSettings, readonly book: LogBook, readonly links: ReadonlyMap<string, LinkCore>, private readonly rooms: RoomTable) {
     this.log = book.scope('pub')
@@ -342,11 +345,36 @@ export class MediaRegistry {
     for (const t of [...this.tracks]) t.moveIn(room)
   }
 
-  /** 이어받기 응답 대조 — 읽는 값 listed = 응답의 발행 목록에 내 트랙이 있다 · shalf = 그 항목의 duplex 가 half(서버가 아는 반이중 여부) */
+  /** 보내고 응답을 기다리는 add · remove(지목한 track_id) — 끝난 트랙의 것도 든다 */
+  readonly adding = new Set<SentAdd>()
+  private readonly removing = new Set<string>()
+
+  /** 서버에 선 발행을 지운다 — 그 방에서 이미 나왔으면 서버가 함께 정리했다(남은 반이중이면 그 서버에서 들어가 있는 방으로 지목한다 · 연:RULE-PUB-REMOVE-FORM) ·
+   *  기한을 넘기면 다시 보낸다(멱등 · 연:RULE-TRN-REQ-ABANDON) · 본문은 보낼 때마다 그때의 지목 방 · join_id 로 새로 짓는다 */
+  unpublish(at: Standing, done: (r: { ok: boolean; body: unknown }) => void = () => undefined): void {
+    const own = this.joinIdIn(at.roomId).join_id
+    const here = this.joinedIn(at.roomId) && (at.joinId === undefined || own === at.joinId) ? at.roomId : at.half ? this.joinedOn(at.sfuId) : null
+    const link = at.sfuId === null ? undefined : this.links.get(at.sfuId)
+    if (here === null || !link) { this.log.info('remove 를 보내지 않는다 — 그 방에서 이미 나왔다', { track: at.trackId, room: at.roomId }); return }
+    this.removing.add(at.trackId)
+    link.request('PUBLISH_TRACKS', { action: 'remove', room_id: here, ...this.joinIdIn(here), track_ids: [at.trackId] })
+      .then((r) => { this.removing.delete(at.trackId); done(r) }, (e: unknown) => { this.removing.delete(at.trackId); if (expired(e)) this.unpublish(at, done) })
+  }
+
+  /** 연결 · 세션과 함께 사라진 호출의 실패 — 앱이 부른 close() 만 CLOSED 다(SDK:IMPL-ERR-TYPE closed) */
+  dropFault(): Fault { return closedFault(this.closing ? 'CLOSED' : 'TRANSPORT') }
+
+  /** 이어받기 응답 대조 — 읽는 값 listed = 응답의 발행 목록에 내 트랙이 있다 · shalf = 그 항목의 duplex 가 half(서버가 아는 반이중 여부) ·
+   *  가진 것도 응답을 기다리는 것도 아닌 발행은 지운다(연:RULE-TRN-REQ-ABANDON) */
   resumeCheck(pubs: readonly Publication[]): void {
     for (const t of [...this.tracks]) {
       const p = t.trackId === null ? undefined : pubs.find((x) => x.track_id === t.trackId)
       t.resumeCheck(p !== undefined, p?.duplex === 'half')
+    }
+    for (const p of pubs) {
+      const sfuId = this.rooms.get(p.room_id)?.sfuId ?? null
+      const mine = this.removing.has(p.track_id) || this.ownsTrack(p.track_id) || [...this.adding].some((a) => a.mid === p.mid && a.sfuId === sfuId)
+      if (!mine) this.unpublish({ trackId: p.track_id, sfuId, roomId: p.room_id, half: p.duplex === 'half' })
     }
   }
 
@@ -531,7 +559,10 @@ export class MediaRegistry {
   notJoined(roomId: string): Fault { return this.shut ? closedFault() : stateFault('STATE_NOT_JOINED', { room: roomId }) }
 
   /** connect() — 다시 접속한 클라이언트는 앞 마이크를 다시 열 수 있다 */
-  openForApp(): void { this.shut = false }
+  openForApp(): void { this.shut = false; this.closing = false }
+
+  /** 앱이 부른 close() 의 시작 — 이제 사라지는 호출은 앱이 닫은 것이다 */
+  closingByApp(): void { this.closing = true }
 
   /** 세션이 끝났다(client.close() · SDK 의 포기) — 통보는 LEAVE 하나(이미 나갔다) · 로컬만 내린다 · SDK 가 연 장치만 놓는다: 앱 소유 획득 트랙과 앱이 넣은 external 은 그대로(SDK:RULE-MOD-TEARDOWN) */
   closeForApp(): void {
@@ -540,15 +571,4 @@ export class MediaRegistry {
     this.closeLead('close')
     this.watchDevices(false)
   }
-}
-
-/** 발행 중(STAGED)인 트랙의 끝 — published 에 resolve · publishFailed 에 reject · 끝나 버리면 closed */
-function settled(t: LocalCore): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const offs: Array<() => void> = []
-    const done = (f?: Fault): void => { for (const off of offs) off(); if (f) reject(f); else resolve() }
-    offs.push(t.events.once('published', () => done()))
-    offs.push(t.events.once('publishFailed', (f) => done(f)))
-    offs.push(t.events.once('ended', () => done(closedFault('CLOSED'))))
-  })
 }
