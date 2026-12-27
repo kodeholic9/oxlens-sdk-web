@@ -394,7 +394,7 @@ test('연:RULE-ROOM-JOIN-START 2 — 말하던 채 같은 서버의 다른 방�
   const t = await mic(x)
   const ended: string[] = []
   t.on('ended', (e) => ended.push(e.reason))
-  const p = enter(x.r, 'r2', { mode: 'talk', pub: 'r1' }); await tick(5)
+  const p = enter(x.r, 'r2', { mode: 'talk', pub: 'r1' }); await untilReq(x, Op.AFFILIATION, 1)
   await answerAff(x, ['r1', 'r2'], 'r2'); await p; await tick(5)
   assert.deepEqual([ended, t.state, x.r.c.speakingRoom?.id], [[], 'sending', 'r2'])
 })
