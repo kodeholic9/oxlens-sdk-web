@@ -71,3 +71,28 @@ async function muteCycle(browser: Browser, simulcast: boolean, tag: string, dwel
 test('CAMMUTE-01 SDK 가 연 카메라(단일 층)를 음소거하면 캡처가 멈추고(정체 재동기 없이 머문다) 풀면 같은 SSRC 로 영상이 돌아온다', { annotation: { type: 'spec', description: 'K-sym-RULE-SRC-CAMERA-MUTE-1①② · K-sym-RULE-SRC-CAMERA-MUTE-2② · S-sym-IMPL-ROOM-STALL-5 · 연:PUB.op.TRACK_SET' } }, async ({ browser }) => { await muteCycle(browser, false, '01', 14_000) })
 
 test('CAMMUTE-02 SDK 가 연 카메라(시뮬캐스트)를 음소거하면 캡처가 멈추고 풀면 같은 SSRC 로 영상이 돌아온다', { annotation: { type: 'spec', description: 'K-sym-RULE-SRC-CAMERA-MUTE-1①② · K-sym-RULE-SRC-CAMERA-MUTE-2② · 연:PUB.op.TRACK_SET' } }, async ({ browser }) => { await muteCycle(browser, true, '02', 1_000) })
+
+test('CAMMUTE-03 끊긴 사이의 음소거 · 잇따른 음소거와 풀기 — 내 쪽은 곧바로 음소거고 상대가 보는 값이 결국 맞는다', { annotation: { type: 'spec', description: 'SD-API-LOCAL-TRACK-SET-MUTED⑤⑥ · SD-API-REMOTE-TRACK-ON-ENDED③' } }, async ({ browser }) => {
+  await ensureRoom(ROOM)
+  const pub = await S.open(await browser.newContext(), { userId: S.user('P3') })
+  await pub.call('join', ROOM, 'talk')
+  const sub = await S.open(await browser.newContext(), { userId: S.user('S3') })
+  await sub.call('join', ROOM, 'talk')
+  const mine = [await pub.call<{ id: string }>('enableMic'), await pub.call<{ id: string }>('enableCamera', {})]
+  const seen = async () => (await sub.call<{ kind: string; userId: string | null; muted: boolean | null }[]>('remoteTracks')).filter((t) => t.userId === pub.userId).map((t) => `${t.kind}:${t.muted === true}`).sort()
+  const both = (m: boolean) => [`audio:${m}`, `video:${m}`]
+  await expect.poll(seen, { timeout: 25_000, message: '판정 불가 — 상대가 두 트랙을 음소거 아님으로 본다' }).toEqual(both(false))
+
+  await pub.call('cutSocket')
+  const at = await Promise.all(mine.map((t) => pub.call<{ muted: boolean }>('setLocalMuted', t.id, true)))
+  expect(at.map((x) => x.muted), 'SD-API-LOCAL-TRACK-SET-MUTED⑤ — 끊겨 있어도 그 자리에서 음소거되고 오류가 없다').toEqual([true, true])
+  await expect.poll(seen, { timeout: 25_000, message: 'SD-API-LOCAL-TRACK-SET-MUTED⑥ — 다시 붙은 뒤 상대가 음소거로 안다' }).toEqual(both(true))
+
+  await Promise.all(mine.map((t) => pub.call('setLocalMuted', t.id, false)))
+  await expect.poll(seen, { timeout: 10_000, message: '풀면 상대도 풀림으로 안다' }).toEqual(both(false))
+
+  await Promise.all(mine.flatMap((t) => [true, false, true].map((m) => pub.call('setLocalMuted', t.id, m))))
+  await expect.poll(seen, { timeout: 10_000, message: '잇따라 눌러도 마지막 값(음소거)으로 맞는다' }).toEqual(both(true))
+  await wait(1_000)
+  expect(await seen(), '늦은 풀기 답이 뒤집지 않는다').toEqual(both(true))
+})

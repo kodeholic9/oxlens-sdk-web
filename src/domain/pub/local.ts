@@ -140,6 +140,10 @@ export class LocalCore {
   /** 서버가 아는 이 발행의 음소거 — 새로 선 발행 · duplex 전환 뒤는 false · 응답을 못 받았으면 모른다(null · 연:RULE-PUB-HELD) */
   private told: boolean | null = false
   private toldSeq = 0
+  /** 음소거를 누른 횟수 — 기다리던 풀기가 그 사이 추월당했나를 가른다 */
+  private mutes = 0
+  /** 풀기가 응답을 기다리는 동안 쥔 새 장치 트랙 — 음소거가 곧바로 놓는다 */
+  private unmuting: MediaStreamTrack | null = null
   /** 마지막으로 적은 막음 — 전이 기록용 */
   private noted: OutBlock = null
   /** 판정이 닫은 트랙 — 이것만 다시 연다(앱이 스스로 끈 외부 트랙은 건드리지 않는다) */
@@ -283,10 +287,11 @@ export class LocalCore {
   /** 막을 것만 막는다 — 발언 방을 옮기기 전(여는 것은 응답 뒤 · 연:RULE-PUB-HELD ①) */
   shutOut(cause: string): void { if (this.hold !== null) this.syncOut(cause) }
 
-  /** 서버 값이 바라는 값과 다르면 다시 알린다 — 바라는 값 = 내보내지 않는다(앱의 음소거 · 막음 · 놓은 카메라) · 못 알렸으면 다음 사건에 다시 */
+  /** 서버 값이 바라는 값과 다르면 다시 알린다 — 바라는 값 = 내보내지 않는다(앱의 음소거 · 막음 · 놓은 카메라) · 못 알렸으면 다음 사건에 다시 ·
+   *  duplex 전환 응답을 기다리는 동안은 알리지 않는다(반이중이 되면 mute 가 없다 — 응답 뒤 settleDuplex 가 다시 본다) */
   private tell(): void {
     const want = this.blocked !== null || this.released
-    if (this.st.half || !this.published || want === this.told) return
+    if (this.ended || this.duplexWaiter || this.st.half || !this.published || want === this.told) return
     this.tellMuted(want).catch((e: unknown) => this.media.log.info('음소거 알림을 못 보냈다 — 다음 사건에 다시', { track: this.key, muted: want, err: String(e) }))
   }
 
@@ -474,6 +479,7 @@ export class LocalCore {
     this.duplexWaiter = null
     this.duplexBase = null
     if (!w) return
+    this.tell()
     if (f) w.reject(f); else w.resolve()
   }
 
@@ -866,21 +872,44 @@ export class LocalCore {
 
   /**
    * mute — 손잡이는 track.enabled · 반이중은 mute 가 없다(wire 전에 거절) · 발행 전이면 로컬만.
-   * SDK 가 연 카메라는 음소거에 캡처를 멈추고(장치를 놓는다) 풀 때 같은 장치를 다시 잡아 같은 송신기에 얹는다(SDK:RULE-SRC-CAMERA-MUTE) —
-   * 다시 잡기가 실패하면 요청 없이 음소거로 남고 · 요청이 실패하면 잡은 트랙을 멈춘다 · 뺏긴 장치는 음소거 풀기가 다시 연다(SDK:RULE-SRC-SEIZED).
+   * 음소거는 단말에서 곧바로 끊고 그다음 알린다 — 변경 락도 응답도 기다리지 않는다(연:RULE-PUB-HELD). 누를 때 반이중이면 줄을 서서 그때의 duplex 로 판정한다.
+   * SDK 가 연 카메라는 음소거에 캡처를 멈추고(장치를 놓는다) 풀 때 같은 장치를 다시 잡아 같은 송신기에 얹는다(SDK:RULE-SRC-CAMERA-MUTE).
    */
   setMuted(m: boolean): Promise<void> {
+    if (m && !this.ended && this.duplex === 'full') { this.muteNow(); return Promise.resolve() }
     return this.locked(async () => {
       if (this.ended) throw closedFault()
       if (this.duplex === 'half') throw stateFault('STATE_HALF_DUPLEX_NO_MUTE')
-      // 이미 내보내지 않는 동안 — 앱의 뜻만 바꾼다(서버에는 이미 음소거다 · 되돌릴 때 다시 본다)
-      if (this.hold !== null || (m && this.capture !== 'active')) { this.muted = m; this.syncOut('app'); return }
-      const fresh = !m && this.needsDevice ? await this.openDevice() : null
-      try { await this.tellMuted(m) } catch (e) { fresh?.stop(); throw e }
-      this.muted = m
-      if (fresh) await this.adopt(fresh, 'mute')
-      this.syncOut('app')
+      if (m) this.muteNow(); else await this.unmute()
     })
+  }
+
+  private muteNow(): void {
+    this.mutes++
+    this.muted = true
+    this.unmuting?.stop()
+    this.syncOut('app')
+  }
+
+  /** 풀기 — 응답 뒤에 연다 · 다시 잡기가 실패하면 요청 없이 음소거로 남고 · 요청이 실패하면 잡은 트랙을 멈춘다 · 뺏긴 장치도 여기서 다시 연다(SDK:RULE-SRC-SEIZED) */
+  private async unmute(): Promise<void> {
+    const n = this.mutes
+    const wish = (): void => { this.muted = false; this.syncOut('app') }
+    // 이미 내보내지 않는 동안 — 앱의 뜻만 바꾼다(서버에는 이미 음소거다 · 되돌릴 때 다시 본다)
+    if (this.hold !== null) return wish()
+    let fresh: MediaStreamTrack | null = null
+    if (this.needsDevice) {
+      try { fresh = await this.openDevice() } catch (e) { if (n !== this.mutes) return; throw e }
+      // 여는 사이 다시 음소거했거나 멈췄다 — 늦게 열린 장치를 놓고 풀기를 보내지 않는다
+      if (n !== this.mutes || this.hold !== null) { fresh.stop(); if (n === this.mutes) wish(); return }
+    }
+    this.unmuting = fresh
+    try { await this.tellMuted(false) } catch (e) { fresh?.stop(); throw e } finally { this.unmuting = null }
+    // 기다리는 사이 다시 음소거했다 — 늦은 응답이 열지 않는다(다시 알리기는 그 음소거가 했다)
+    if (n !== this.mutes) { fresh?.stop(); return }
+    this.muted = false
+    if (fresh) await this.adopt(fresh, 'mute')
+    this.syncOut('app')
   }
 
   /** 음소거가 캡처를 멈추는 트랙 — SDK 가 연 카메라만(앱이 준 트랙 · 마이크 · 화면은 enabled 만 — SDK:RULE-SRC-CAMERA-MUTE 대상 밖) */
@@ -975,7 +1004,8 @@ export class LocalCore {
       if (this.power === 'released') this.resumeDevice = undefined
       if (!switchNow(this.power) || this.capture !== 'active') { this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.device_store', this.capture !== 'active' ? this.capture : this.power); return }
       const next = await this.acquireAgain(deviceId ?? undefined)
-      if (this.ended) { next.stop(); return }
+      // 여는 사이 끝났거나 음소거 · 멈춤이 카메라를 놓았다 — 늦게 열린 장치를 쥐지 않는다(고른 값은 다시 열 때 쓴다)
+      if (this.ended || this.power === 'released') { next.stop(); this.resumeDevice = undefined; return }
       const old = this.track
       this.track = next
       this.watchTrack(next)

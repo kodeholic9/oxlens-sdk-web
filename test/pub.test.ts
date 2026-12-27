@@ -848,7 +848,7 @@ test('K-sym-RULE-SRC-CAMERA-MUTE-1 · K-sym-RULE-SRC-CAMERA-MUTE-2 — SDK 가 �
   const sets = x.r.ws.requests(Op.TRACK_SET).length
 
   const m = cam.setMuted(true); await untilReq(x, Op.TRACK_SET, sets + 1)
-  assert.equal(first.stops, 0, '요청이 성공하기 전에는 장치를 멈추지 않는다')
+  assert.equal(first.stops, 1, 'K-sym-RULE-SRC-CAMERA-MUTE-1⑤ — 응답을 기다리지 않고 장치를 놓는다')
   answerLast(x, Op.TRACK_SET); await m
   assert.deepEqual([cam.muted, first.stops, first.readyState, cam.owner], [true, 1, 'ended', 'sdk'], 'K-sym-RULE-SRC-CAMERA-MUTE-1① — 음소거하면 SDK 가 연 카메라의 장치 트랙을 멈춘다 · 소유는 sdk 그대로')
   assert.equal(sender.replaced.length, rep0, 'K-sym-RULE-SRC-CAMERA-MUTE-1① — 게이트 축이 아니다(replaceTrack(null) 0)')
