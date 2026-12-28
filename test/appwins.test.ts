@@ -487,3 +487,51 @@ test('K-sym-RULE-API-APP-WINS-4④ · J1 — 이어받기가 전이중으로 맞
   t.core.resumeCheck(true, false); await tick(5)
   assert.deepEqual([t.duplex, t.muted, dv(t).enabled, seen, mutedSets(x)], ['full', true, false, [false], [true, true]], 'K-sym-RULE-API-APP-WINS-4④ J1 — 서버 값(false)을 앱의 음소거에 덮어쓰지 않는다')
 })
+
+test('K-sym-RULE-API-APP-WINS-4 · J1 — 대조군: 음소거하지 않은 마이크 · 카메라는 왕복해도 켜진 채다 · 서버에 음소거를 보내지 않는다', async () => {
+  for (const kind of ['audio', 'video'] as const) {
+    const x = await pubUp()
+    const t = kind === 'audio' ? await mic(x) : await camera(x)
+    await duplexTo(x, t, 'half')
+    const seen = mounts(x, kind)
+    await duplexTo(x, t, 'full')
+    assert.deepEqual([t.muted, dv(t).enabled, dv(t).readyState, seen, mutedSets(x)], [false, true, 'live', [true], []], `K-sym-RULE-API-APP-WINS-4 J1 ${kind} — 대조군`)
+  }
+})
+
+test('K-sym-RULE-API-APP-WINS-4② · J1 — 막고 · 얹고 · 그다음 알린다 · 그 알림이 실패해도 음소거로 남고 다시 알린다', async () => {
+  const x = await pubUp()
+  const t = await mic(x)
+  void t.setMuted(true); await tick(5); await ackSet(x)
+  await duplexTo(x, t, 'half')
+  const s = senderOf(x, 'audio'), put = s.replaceTrack, seen: unknown[] = []
+  s.replaceTrack = (d) => { if (d) seen.push([d.enabled, mutedSets(x).length]); return put(d) }
+  await duplexTo(x, t, 'full')
+  assert.deepEqual([seen, mutedSets(x).length], [[[false, 1]], 2], 'K-sym-RULE-API-APP-WINS-4② J1 — 얹을 때 이미 막혔고 알림은 그 뒤다')
+  answerLast(x, Op.TRACK_SET, { code: 5002, name: 'SFU_ERROR', permanent: false }, false); await tick(5)
+  assert.deepEqual([t.muted, dv(t).enabled], [true, false], 'K-sym-RULE-API-APP-WINS-4② J1 — 실패해도 음소거')
+  for (let i = 0; i < 400 && mutedSets(x).length < 3; i++) await tick(10)
+  assert.deepEqual([mutedSets(x), t.muted, dv(t).enabled], [[true, true, true], true, false], 'K-sym-RULE-API-APP-WINS-4② J1 — 다시 알린다')
+})
+
+test('K-sym-RULE-API-APP-WINS-4① · J1 — 무전 중 거절된 setMuted 는 앱의 음소거 값을 바꾸지 않는다', async () => {
+  for (const muted of [true, false]) {
+    const x = await pubUp()
+    const t = await mic(x)
+    if (muted) { void t.setMuted(true); await tick(5); await ackSet(x) }
+    await duplexTo(x, t, 'half')
+    const e = await t.setMuted(!muted).catch((r: unknown) => r)
+    assert.deepEqual([(e as { name?: string }).name, t.muted, dv(t).enabled], ['STATE_HALF_DUPLEX_NO_MUTE', muted, true], 'K-sym-RULE-API-APP-WINS-4① J1 — 거절은 값을 바꾸지 않는다')
+    await duplexTo(x, t, 'full')
+    assert.deepEqual([t.muted, dv(t).enabled], [muted, !muted], 'K-sym-RULE-API-APP-WINS-4① J1 — 돌아온 뒤')
+  }
+})
+
+test('K-sym-RULE-API-APP-WINS-4③ · J1 — 뺏긴 카메라의 음소거도 같은 판정이다: 무전으로 바꿔도 뺏긴 동안은 닫힌 채 · 음소거 값은 남는다', async () => {
+  const x = await pubUp()
+  const t = await camera(x)
+  await take(t)
+  void t.setMuted(true); await tick(5); answerLast(x, Op.TRACK_SET, {}); await tick(5)
+  await duplexTo(x, t, 'half')
+  assert.deepEqual([t.capture === 'active', t.muted, dv(t).enabled], [false, true, false], 'K-sym-RULE-API-APP-WINS-4③ J1 — 뺏긴 동안')
+})
