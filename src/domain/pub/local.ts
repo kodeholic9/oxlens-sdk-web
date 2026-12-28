@@ -12,6 +12,7 @@ import { capture } from '../../platform/env.js'
 import { Timer, sleep, wall } from '../../platform/clock.js'
 import type { Layer } from '../defaults.js'
 import { DEFAULTS } from '../gen/sdk_defaults.js'
+import { LADDER } from '../gen/session_client.js'
 import type { LinkCore } from '../link/core.js'
 import type { MediaRegistry, PubRoom } from './registry.js'
 import { outBlock, type Hold, type OutBlock } from '../room/hold.js'
@@ -95,6 +96,12 @@ export interface Standing { readonly trackId: string; readonly sfuId: string | n
 /** 보내고 응답을 기다리는 add — 늦은 응답은 이것으로 지목해 지운다(그 사이 트랙의 송신 자리 · 방이 바뀌어도) */
 export interface SentAdd { readonly mid: string; readonly sfuId: string | null; readonly roomId: string; readonly joinId?: string; readonly half: boolean }
 
+/** 진 요청을 다시 보내는 칸 — 재접속 사다리의 둘째 ~ 넷째(연:RULE-ERR-CLIENT-FAIL-DEFAULT 4) */
+const WAITS = LADDER.waits.slice(1, 4)
+/** i 번 다시 보낸 요청이 e 로 졌다 — 다시 보낼 때까지 ms · null = 다시 보내지 않는다 */
+function retryWait(e: unknown, i: number): number | null {
+  return e instanceof Fault && e.code >= 2000 && !e.permanent ? WAITS[i] ?? null : null
+}
 const PRESET: Record<'telephone' | 'speech' | 'music', number> = { telephone: 12000, speech: 24000, music: 48000 }
 const H264_FMTP = 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f'
 /** setTimeout 지연 상한(2³¹−1 ms) — 넘으면 곧바로 쏜다 */
@@ -146,6 +153,9 @@ export class LocalCore {
   /** 서버가 아는 이 발행의 음소거 — 새로 선 발행 · duplex 전환 뒤는 false · 응답을 못 받았으면 모른다(null · 연:RULE-PUB-HELD) */
   private told: boolean | null = false
   private toldSeq = 0
+  /** 진 알림을 다시 알릴 시각 · 지금까지 다시 알린 수 */
+  private readonly retell: Timer
+  private retells = 0
   /** 음소거를 누른 횟수 — 기다리던 풀기가 그 사이 추월당했나를 가른다 */
   private mutes = 0
   /** 풀기가 응답을 기다리는 동안 쥔 새 장치 트랙 — 음소거가 곧바로 놓는다 */
@@ -194,6 +204,7 @@ export class LocalCore {
     this.opts = opts
     this.simulcast = kind === 'video' && source === 'camera' && opts.simulcast === true
     this.coldTimer = new Timer(media.cfg.wakeDetectMs)
+    this.retell = new Timer(media.cfg.wakeDetectMs)
     this.watchTrack(track)
   }
 
@@ -289,6 +300,7 @@ export class LocalCore {
     this.applyEnabled()
     if (b !== null) { if (this.published && this.releasesOnMute && this.power === 'live') this.release(b === 'muted' ? 'mute' : b) }
     else if (this.released) void this.reopen(cause).catch((e: unknown) => this.media.log.warn('카메라 다시 잡기 실패 — 안 나가는 채로 남는다', { err: String(e) }))
+    this.retells = 0
     this.tell()
   }
 
@@ -296,11 +308,15 @@ export class LocalCore {
   shutOut(cause: string): void { if (this.hold !== null) this.syncOut(cause) }
 
   /** 서버 값이 바라는 값과 다르면 다시 알린다 — 바라는 값 = 내보내지 않는다(앱의 음소거 · 막음 · 놓은 카메라) · 못 알렸으면 다음 사건에 다시 ·
+   *  일시 오류면 사건을 기다리지 않고 사다리 칸마다 최대 3회(retell) ·
    *  duplex 전환 응답을 기다리는 동안은 알리지 않는다(반이중이 되면 mute 가 없다 — 응답 뒤 settleDuplex 가 다시 본다) */
   private tell(): void {
     const want = this.blocked !== null || this.released
     if (this.ended || this.duplexWaiter || this.st.half || !this.published || want === this.told) return
-    this.tellMuted(want).catch((e: unknown) => this.media.log.info('음소거 알림을 못 보냈다 — 다음 사건에 다시', { track: this.key, muted: want, err: String(e) }))
+    this.tellMuted(want).catch((e: unknown) => {
+      this.media.log.info('음소거 알림을 못 보냈다', { track: this.key, muted: want, err: String(e) })
+      this.tellAgain(e)
+    })
   }
 
   /** TRACK_SET{muted} — 발행 전이면 로컬만 */
@@ -309,17 +325,40 @@ export class LocalCore {
     if (!this.trackId || !this.roomId || !link) return
     const seq = ++this.toldSeq
     this.told = m
+    this.retell.stop()
     try {
       const r = await link.request('TRACK_SET', { room_id: this.roomId, ...this.media.joinIdIn(this.roomId), track_id: this.trackId, muted: m })
       if (!r.ok) throw fromFailure(r.body)
+      if (seq === this.toldSeq) this.retells = 0
     } catch (e) {
       if (seq === this.toldSeq) this.told = null
       throw e
     }
   }
 
+  /** 알림이 일시 오류로 졌다 — 서버가 처리했는지 모른다. 칸 뒤에 그때의 판정으로 다시 알린다 · 최대 3회 · 접속이 끊긴 것은 다시 붙을 때 알린다 */
+  private tellAgain(e: unknown): void {
+    const wait = retryWait(e, this.retells)
+    if (this.ended || this.told !== null || wait === null) return
+    this.retells++
+    this.retell.start(wait, () => this.tell())
+  }
+
+  /** 풀기를 알린다 — 일시 오류면 칸 뒤에 다시 · 최대 3회 · 그 사이 음소거했거나 멈췄으면 그만둔다 · 끝내 지면 서버 값을 음소거로 다시 맞추고 던진다 */
+  private async tellOpen(n: number): Promise<void> {
+    for (let i = 0; ; i++) {
+      try { return await this.tellMuted(false) } catch (e) {
+        const wait = retryWait(e, i)
+        if (wait === null) { if (n === this.mutes) { this.retells = 0; this.tellAgain(e) } throw e }
+        await sleep(wait)
+        if (this.ended) throw closedFault()
+        if (n !== this.mutes || this.hold !== null) return
+      }
+    }
+  }
+
   /** 서버가 이 발행의 음소거를 false 로 두고 시작했다 — 새 발행 · duplex 전환 */
-  private toldFresh(): void { this.toldSeq++; this.told = false }
+  private toldFresh(): void { this.toldSeq++; this.told = false; this.retell.stop() }
 
   // ── 뺏김(SDK:RULE-SRC-SEIZED) — 켠 뜻은 남고 다시 나가는 것은 앱이 정한다 ─────
 
@@ -873,6 +912,7 @@ export class LocalCore {
     // 전환을 기다리던 호출은 끝난 핸들의 것이다 — 발행 실패의 이름(갈 방 없음)을 쓰지 않는다
     this.settleDuplex(f.category === 'closed' ? f : closedFault())
     this.coldTimer.stop()
+    this.retell.stop()
     if (stop === 'all' || (stop === 'own' && this.owner !== 'external')) this.track.stop()
     if (stop !== 'none') this.deviceTrack?.stop()
     // 멈춤이 닫은 앱의 트랙은 열어서 돌려준다
@@ -918,7 +958,7 @@ export class LocalCore {
       if (n !== this.mutes || this.hold !== null) { fresh.stop(); if (n === this.mutes) wish(); return }
     }
     this.unmuting = fresh
-    try { await this.tellMuted(false) } catch (e) { fresh?.stop(); throw e } finally { this.unmuting = null }
+    try { await this.tellOpen(n) } catch (e) { fresh?.stop(); throw e } finally { this.unmuting = null }
     // 기다리는 사이 다시 음소거했다 — 늦은 응답이 열지 않는다(다시 알리기는 그 음소거가 했다)
     if (n !== this.mutes) { fresh?.stop(); return }
     this.muted = false
@@ -1152,7 +1192,7 @@ export class LocalCore {
     this.settle(closedFault())
     this.settleDuplex(closedFault())
     if (stopSource) this.finish('stopped', 'own')
-    else { this.st = PUB.initial(); this.coldTimer.stop(); this.media.unregister(this); this.applyEnabled() }
+    else { this.st = PUB.initial(); this.coldTimer.stop(); this.retell.stop(); this.media.unregister(this); this.applyEnabled() }
   }
 
   getStats(): Promise<RTCStatsReport> {

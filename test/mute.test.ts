@@ -156,6 +156,104 @@ test('M4 — 서버가 음소거 알림을 거절: 앱에 오류 없음 · 단�
   assert.deepEqual([w.out, m.muted, dv(m).enabled], ['ok', true, false], 'SD-API-LOCAL-TRACK-SET-MUTED⑥ — 거절')
 })
 
+/** 일시 오류로 n 번 답한다 — 답하지 않은 음소거 요청이 새로 오기를 기다렸다가 */
+async function refuse(x: X, seen: number, n: number): Promise<number> {
+  for (let i = 0; i < n; i++) {
+    await waitFor(() => muteds(x).length > seen, 3500)
+    assert.ok(muteds(x).length > seen, `판정 불가 — ${i + 1}번째 요청이 왔다`)
+    seen = muteds(x).length
+    await ack(x, FAIL(5002, 'SFU_ERROR'), false)
+  }
+  return seen
+}
+
+test('M4b — 서버가 음소거 알림에 일시 오류: 사건 없이 다시 알린다 · 받아들이면 멈춘다', async () => {
+  const x = await pubUp()
+  const m = await mic(x)
+  const w = watch(m.setMuted(true)); await tick(5)
+  await ack(x, FAIL(5002, 'SFU_ERROR'), false)
+  assert.deepEqual(muteds(x), [true], '연:RULE-ERR-CLIENT-FAIL-DEFAULT 4 — 곧바로 다시 보내지 않는다')
+  await waitFor(() => muteds(x).length > 1); await ack(x)
+  await tick(1500)
+  assert.deepEqual([w.out, m.muted, dv(m).enabled, muteds(x)], ['ok', true, false, [true, true]])
+})
+
+test('M4c — 일시 오류가 이어지면 최대 3회 다시 알리고 멈춘다 · 다음 사건에 다시 센다', async () => {
+  const x = await pubUp()
+  const m = await mic(x)
+  void m.setMuted(true); await tick(5)
+  await refuse(x, 0, 4)
+  await tick(3200)
+  assert.deepEqual(muteds(x), [true, true, true, true], '처음 하나와 다시 셋')
+  x.r.core.media.syncOut('session'); await tick(5)
+  assert.equal(muteds(x).length, 5, '사건이 오면 다시 알린다')
+  await ack(x, FAIL(5002, 'SFU_ERROR'), false)
+  await waitFor(() => muteds(x).length > 5)
+  assert.equal(muteds(x).length, 6, '그 뒤도 다시 센다')
+})
+
+test('M4d — 풀기가 일시 오류로 진다: 다시 보내 받아들이면 열린다 · 부른 쪽은 그 사이 오류를 보지 않는다', async () => {
+  const x = await pubUp()
+  const m = await mic(x)
+  void m.setMuted(true); await tick(5); await ack(x)
+  const u = watch(m.setMuted(false)); await tick(5)
+  await ack(x, FAIL(5002, 'SFU_ERROR'), false)
+  assert.deepEqual([u.out, m.muted, dv(m).enabled], [null, true, false], '받아들이기 전에는 열지 않는다')
+  await waitFor(() => muteds(x).length > 2); await ack(x)
+  assert.deepEqual([u.out, m.muted, dv(m).enabled, muteds(x)], ['ok', false, true, [true, false, false]])
+})
+
+test('M4f — 풀기의 일시 오류가 이어진다: 3회 뒤 오류 · 음소거로 남고 서버에 음소거를 다시 알린다', async () => {
+  const x = await pubUp()
+  const m = await mic(x)
+  void m.setMuted(true); await tick(5); await ack(x)
+  const u = watch(m.setMuted(false)); await tick(5)
+  await refuse(x, 1, 4)
+  assert.equal(u.out, 'server:SFU_ERROR')
+  await waitFor(() => muteds(x).length > 5); await ack(x)
+  assert.deepEqual([m.muted, dv(m).enabled, muteds(x)], [true, false, [true, false, false, false, false, true]])
+})
+
+test('M4g — 풀기를 다시 보내려고 기다리는 사이: 음소거하면 그만둔다', async () => {
+  const x = await pubUp()
+  const m = await mic(x)
+  void m.setMuted(true); await tick(5); await ack(x)
+  const u = watch(m.setMuted(false)); await tick(5)
+  await ack(x, FAIL(5002, 'SFU_ERROR'), false)
+  void m.setMuted(true); await tick(5); await ack(x)
+  await tick(500)
+  assert.deepEqual([u.out, m.muted, dv(m).enabled, muteds(x)], ['ok', true, false, [true, false, true]])
+})
+
+test('M4h — 풀기를 다시 보내려고 기다리는 사이 클라이언트를 닫는다: 그 호출이 끝나고 더 보내지 않는다', async () => {
+  const x = await pubUp()
+  const m = await mic(x)
+  void m.setMuted(true); await tick(5); await ack(x)
+  const u = watch(m.setMuted(false)); await tick(5)
+  await ack(x, FAIL(5002, 'SFU_ERROR'), false)
+  x.r.c.close(); await tick(500)
+  assert.match(String(u.out), /^closed:/)
+  assert.equal(muteds(x).length, 2)
+})
+
+test('M4e — 다시 알리기를 기다리는 사이: 영구 거절은 다시 보내지 않고 · 다시 누르면 그 뜻만 가고 · 끝난 트랙은 보내지 않는다', async () => {
+  const x = await pubUp()
+  const m = await mic(x)
+  void m.setMuted(true); await tick(5)
+  await ack(x, { code: 3006, name: 'TRACK_OP_UNSUPPORTED', permanent: true }, false)
+  await tick(500)
+  assert.deepEqual(muteds(x), [true], '영구 거절 — 다시 0')
+  void m.setMuted(true); await tick(5)
+  await ack(x, FAIL(5002, 'SFU_ERROR'), false)
+  const u = watch(m.setMuted(false)); await tick(5); await ack(x)
+  await tick(500)
+  assert.deepEqual([u.out, m.muted, dv(m).enabled, muteds(x)], ['ok', false, true, [true, true, false]], '기다리던 음소거가 풀기 뒤에 나가지 않는다')
+  void m.setMuted(true); await tick(5)
+  await ack(x, FAIL(5002, 'SFU_ERROR'), false)
+  const s = watch(m.stop()); await tick(500)
+  assert.deepEqual([s.out, muteds(x).length], ['ok', 4], '끝난 트랙')
+})
+
 test('M5 — setDuplex(half) 의 답을 기다리는 중에 음소거: 즉시 멎고 · 전환이 되면 막음이 남지 않는다', async () => {
   const x = await pubUp()
   const m = await mic(x)
