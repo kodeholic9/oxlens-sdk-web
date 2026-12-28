@@ -13,6 +13,7 @@ test.afterEach(async () => { await S.teardown() })
 interface Enc { rid: string | null; framesEncoded: number | null; frameWidth: number | null; scalabilityMode: string | null }
 interface In { id: string; kind: string; framesDecoded: number | null; keyFramesDecoded: number | null; freezeCount: number | null; frameWidth: number | null; pliCount: number | null }
 
+const FREEZE_AVG_FRAMES = 30
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const byRid = (es: Enc[]) => Object.fromEntries(es.map((e) => [e.rid ?? '-', e])) as Record<string, Enc>
 const video = async (p: Participant) => (await p.call<In[]>('trackStats')).find((s) => s.kind === 'video' && !s.id.startsWith('ptt-'))
@@ -64,6 +65,9 @@ test('SIM-LAYER-02 세 층 · 층마다 L1T3 — m 을 고르고 시간 층 상�
   const full = await window(sub, pub, 4_000)
   await sub.call('setLayer', tid, { temporal: 0 })
   await wait(1_000)
+  // 얼어붙음은 최근 30 프레임 평균 간격으로 세므로(libwebrtc VideoQualityObserver) 평균이 줄인 fps 로 다 찬 뒤에 잰다 — 그 전에는 정상 간격 200ms 도 얼어붙음으로 센다
+  const cut = (await video(sub))!
+  await expect.poll(async () => ((await video(sub))?.framesDecoded ?? 0) - (cut.framesDecoded ?? 0), { timeout: 10_000, intervals: [250], message: '상한 0 뒤 30 프레임이 10초 안에 디코딩되지 않는다 — 영상이 멈췄다' }).toBeGreaterThanOrEqual(FREEZE_AVG_FRAMES)
   const low = await window(sub, pub, 4_000)
   await sub.call('setLayer', tid, { temporal: 2 })
   await wait(1_500)
@@ -79,5 +83,6 @@ test('SIM-LAYER-02 세 층 · 층마다 L1T3 — m 을 고르고 시간 층 상�
     expect(d(x, 'freezeCount'), `${n} 창에서 얼어붙음 — 빼기가 디코딩을 깼다`).toBe(0)
     expect(d(x, 'pliCount'), `${n} 창에서 받는 쪽 PLI — 참조 없는 프레임을 받았다(전환점 아닌 곳에서 올렸다)`).toBe(0)
   }
+  expect((low.a.pliCount ?? 0) - (cut.pliCount ?? 0), '상한 0 으로 줄이고 재기 전까지 받는 쪽 PLI — 참조 없는 프레임을 받았다').toBe(0)
   expect(back.ratio, `상한을 2 로 되돌렸는데 받는 비 ${back.ratio.toFixed(2)} — 전환점에서 안 올랐다`).toBeGreaterThan(0.8)
 })
