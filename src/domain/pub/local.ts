@@ -143,7 +143,7 @@ export class LocalCore {
   roomId: string | null = null
   slot: SendSlot | null = null
   trackId: string | null = null
-  /** 앱의 음소거 — 멈춤 · 뺏김은 여기에 섞지 않는다(연:RULE-PUB-HELD) */
+  /** 앱의 음소거 — setMuted 만 적는다 · 멈춤 · 뺏김 · duplex 전환은 여기에 섞지 않는다(연:RULE-PUB-HELD · SDK:RULE-PUB-DUPLEX-SWITCH) */
   muted = false
   simulcast: boolean
   ended = false
@@ -284,7 +284,8 @@ export class LocalCore {
 
   /** 이 트랙이 흐르는 방들의 멈춤 — 발행하지 않는 트랙은 어디로도 흐르지 않는다(옮기느라 내린 것은 흐르는 중이다) */
   private get hold(): Hold { return this.st.ps === 'IDLE' && !this.st.mv ? null : this.media.holdNow() }
-  private get blocked(): OutBlock { return outBlock({ muted: this.muted, taken: this.capture !== 'active', hold: this.hold }) }
+  private get blocked(): OutBlock { return this.blockOf(this.capture !== 'active', this.hold) }
+  private blockOf(taken: boolean, hold: Hold): OutBlock { return outBlock({ muted: this.muted, half: this.st.half, taken, hold }) }
   /** 서버에 선 발행이 있다 */
   private get published(): boolean { return this.st.ps === 'REGISTERED' || this.st.ps === 'SENDING' }
   /** 내보내지 않아 놓은 카메라 */
@@ -391,7 +392,7 @@ export class LocalCore {
   }
 
   /** 되돌림이 다시 열 트랙인가 — 앱이 음소거해 둔 것 · 아직 멈춘 것은 쓸 데가 없다 */
-  get reopens(): boolean { return this.needsDevice && !this.muted && this.hold === null }
+  get reopens(): boolean { return this.needsDevice && this.blockOf(false, this.hold) === null }
 
   /** 장치를 다시 연다 — 못 열면 device 로 거절하고 뺏긴 채(또는 놓은 채)로 남는다 */
   reopen(cause: string): Promise<void> {
@@ -559,8 +560,7 @@ export class LocalCore {
 
   /** duplex 전환 응답이 적용됐다(효과 app.duplex → duplexApplied = 기다리던 setDuplex() resolve · 앱 이벤트는 없다 — 속성 state 만, SDK:IMPL-API-EVENT-MAP) — 게이트는 동작이 했다 · 나머지 손잡이(enabled · 프로필 · 전원 · 발언권 표면)는 SDK:RULE-PUB-DUPLEX-SWITCH 표대로 · halfAway = 이 걸음이 반이중을 전이중으로 바꿨다 */
   private duplexApplied(halfAway: boolean): void {
-    // 전환이 앱의 음소거를 풀었다(서버 값도 false) — 송출은 판정이 연다: 멈춘 동안이면 닫힌 채로 다시 알리고, 놓은 카메라는 다시 잡는다
-    this.muted = false
+    // 서버 값은 false 로 시작한다 · 앱의 음소거는 그대로다 — 판정이 여닫고 다르면 다시 알린다 · 놓은 카메라는 다시 잡고, 돌아와 음소거면 다시 놓는다
     this.toldFresh()
     const base = this.st.half || this.duplexBase === null ? null : this.media.pubRoom(this.duplexBase)
     if (base) this.route(base)
@@ -753,6 +753,8 @@ export class LocalCore {
   /** 게이트 열기(효과 track.attach) — 보관한 source 를 sender 에 한 번 · cold 면 데우기 먼저 · 반이중이면 발언권에 RTP 송출 사실(연:FLR.C.PERM.rtp_tx) */
   private openGate(): void {
     if (this.gate) return
+    // 얹기 전에 막는다 — 전이중으로 돌아온 트랙의 음소거가 여기서 걸린다
+    this.applyEnabled()
     this.gate = true
     const sender = this.sender
     if (!sender) return
@@ -943,7 +945,7 @@ export class LocalCore {
     if (stop === 'all' || (stop === 'own' && this.owner !== 'external')) this.track.stop()
     if (stop !== 'none') this.deviceTrack?.stop()
     // 멈춤이 닫은 앱의 트랙은 열어서 돌려준다
-    if (!this.muted && this.shut.delete(this.track)) this.track.enabled = true
+    if (this.blockOf(false, null) === null && this.shut.delete(this.track)) this.track.enabled = true
     this.media.unregister(this)
     this.events.emit('ended', { reason })
     for (const f of this.media.floorsOn(this.sfuId)) f.surface()

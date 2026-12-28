@@ -262,7 +262,7 @@ test('M5 — setDuplex(half) 의 답을 기다리는 중에 음소거: 즉시 �
   void m.setMuted(true).catch(() => undefined); await tick(5)
   assert.deepEqual([dv(m).enabled, m.muted], [false, true], '전환을 기다리지 않고 멎는다')
   x.r.ws.answer(x.r.ws.requests(Op.TRACK_SET).find((f) => 'duplex' in (f.body as Body))!, { duplex: 'half' }); await tick(5)
-  assert.deepEqual([d.out, m.duplex, m.muted, dv(m).enabled], ['ok', 'half', false, true], 'SD-API-LOCAL-TRACK-SET-MUTED⑨ — 전환이 음소거를 푼다')
+  assert.deepEqual([d.out, m.duplex, m.muted, dv(m).enabled], ['ok', 'half', true, true], 'SD-API-LOCAL-TRACK-SET-MUTED⑨ — 막음만 풀리고 앱의 음소거 값은 남는다')
   assert.deepEqual(muteds(x), [], '반이중이 된 트랙에 음소거를 보내지 않는다(서버는 3006 으로 거절한다)')
 })
 

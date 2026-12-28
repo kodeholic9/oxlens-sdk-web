@@ -421,3 +421,69 @@ test('K-sym-RULE-API-APP-WINS-2③ · D1 — 서버 복구 중에 뺀 발언 방
     assert.equal(r.ws.requests(Op.AFFILIATION).filter((f) => (f.body as { pub_select?: string }).pub_select === 'r1').length, drop ? 0 : 1, `K-sym-RULE-API-APP-WINS-2③ D1 — ${drop ? '뺐으면 되찾지 않는다' : '빼지 않았으면 되찾는다'}`)
   }
 })
+
+// ══ 음소거 ══════════════════════════════════════════════════════════════════
+
+const duplexTo = async (x: X, t: LocalTrack, d: 'full' | 'half'): Promise<void> => {
+  const p = t.setDuplex(d); await tick(5)
+  x.r.ws.answer(x.r.ws.requests(Op.TRACK_SET).filter((f) => 'duplex' in (f.body as object)).at(-1)!, { duplex: d }); await p; await tick(5)
+}
+const mutedSets = (x: X): unknown[] => x.r.ws.requests(Op.TRACK_SET).map((f) => f.body as { muted?: boolean }).filter((b) => 'muted' in b).map((b) => b.muted)
+const ackSet = async (x: X): Promise<void> => { answerLast(x, Op.TRACK_SET, {}); await tick(5) }
+const senderOf = (x: X, kind: 'audio' | 'video'): X['peer']['slots'][number]['transceiver']['sender'] => x.peer.slots.find((s) => s.kind === kind)!.transceiver.sender
+/** 송신기에 얹는 순간의 enabled — 열린 채 얹으면 그만큼 샌다 */
+function mounts(x: X, kind: 'audio' | 'video'): boolean[] {
+  const s = senderOf(x, kind), put = s.replaceTrack, seen: boolean[] = []
+  s.replaceTrack = (t) => { if (t) seen.push(t.enabled); return put(t) }
+  return seen
+}
+
+test('K-sym-RULE-API-APP-WINS-4① · J1 — 음소거한 마이크 · 카메라를 무전으로 바꾸면 허가 동안 나가고 · 회의로 돌아오면 다시 음소거다(열린 채 얹지 않는다)', async () => {
+  for (const kind of ['audio', 'video'] as const) {
+    const x = await pubUp()
+    const t = kind === 'audio' ? await mic(x) : await camera(x)
+    void t.setMuted(true); await tick(5); await ackSet(x)
+    const gum = nav.gum.length
+    await duplexTo(x, t, 'half')
+    assert.deepEqual([t.duplex, t.muted, dv(t).enabled, dv(t).readyState, nav.gum.length - gum], ['half', true, true, 'live', kind === 'audio' ? 0 : 1], `K-sym-RULE-API-APP-WINS-4① J1 ${kind} — 앱의 값은 남고 무전 동안은 적용하지 않는다`)
+    const seen = mounts(x, kind)
+    t.core.floorOpen(); await tick(5)
+    assert.deepEqual([seen, senderOf(x, kind).track === (dv(t) as unknown)], [[true], true], `K-sym-RULE-API-APP-WINS-4① J1 ${kind} — 허가 동안 정상으로 나간다`)
+    t.core.floorClose(); await tick(5)
+    seen.length = 0
+    await duplexTo(x, t, 'full')
+    assert.deepEqual([t.muted, dv(t).enabled, seen, mutedSets(x)], [true, false, [false], [true, true]], `K-sym-RULE-API-APP-WINS-4② J1 ${kind} — 막은 채 얹고 그다음 서버에 알린다`)
+    if (kind === 'video') assert.equal(dv(t).readyState, 'ended', 'K-sym-RULE-API-APP-WINS-4② J1 — 음소거한 카메라는 장치를 놓는다')
+    await ackSet(x)
+    const u = t.setMuted(false); await tick(5); await ackSet(x); await u
+    assert.deepEqual([t.muted, dv(t).enabled], [false, true], `J1 ${kind} — 풀면 다시 나간다`)
+  }
+})
+
+test('K-sym-RULE-API-APP-WINS-4③ · J1 — 멈춘 동안 바꿔도 음소거가 남는다 · 대조군: 음소거하지 않은 트랙은 되돌리면 나간다', async () => {
+  for (const muted of [true, false]) for (const first of ['suspend', 'half'] as const) {
+    const x = await pubUp()
+    const t = await mic(x)
+    if (muted) { void t.setMuted(true); await tick(5); await ackSet(x) }
+    if (first === 'half') await duplexTo(x, t, 'half')
+    await x.room.suspend(); await tick(5)
+    if (first === 'suspend') { if (!muted) await ackSet(x); await duplexTo(x, t, 'half') }
+    const seen = mounts(x, 'audio')
+    await duplexTo(x, t, 'full')
+    assert.deepEqual([t.muted, dv(t).enabled, seen, mutedSets(x).at(-1)], [muted, false, [false], true], `J1 ${first} — 멈춘 동안은 닫힌 채`)
+    await ackSet(x)
+    injectLink(x.r.core.links.get('sfu-a')!, { ls: 'UP', dcReady: true, est: true })
+    void x.room.restore().catch(() => undefined); await tick(5)
+    assert.deepEqual([t.muted, dv(t).enabled, mutedSets(x).at(-1)], [muted, !muted, muted], `K-sym-RULE-API-APP-WINS-4③ J1 ${first} · ${muted ? '음소거' : '대조군'} — 되돌린 뒤`)
+  }
+})
+
+test('K-sym-RULE-API-APP-WINS-4④ · J1 — 이어받기가 전이중으로 맞춰도 음소거가 남고 열린 채 얹지 않는다', async () => {
+  const x = await pubUp()
+  const t = await mic(x)
+  void t.setMuted(true); await tick(5); await ackSet(x)
+  await duplexTo(x, t, 'half')
+  const seen = mounts(x, 'audio')
+  t.core.resumeCheck(true, false); await tick(5)
+  assert.deepEqual([t.duplex, t.muted, dv(t).enabled, seen, mutedSets(x)], ['full', true, false, [false], [true, true]], 'K-sym-RULE-API-APP-WINS-4④ J1 — 서버 값(false)을 앱의 음소거에 덮어쓰지 않는다')
+})

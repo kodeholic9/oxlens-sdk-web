@@ -183,6 +183,7 @@ export class LocalTrack {
   get owner(): Owner { return this.core.owner }
   get server(): string | null { return this.core.server }
   get duplex(): 'full' | 'half' { return this.core.duplex }
+  /** 앱이 정한 음소거 — 반이중 동안에는 적용하지 않고, 전이중으로 돌아오면 다시 적용한다(SDK:RULE-PUB-DUPLEX-SWITCH) */
   get muted(): boolean { return this.core.muted }
   /** 장치를 전화 · 다른 앱이 가져갔나 — `taken` · `returned` 동안은 안 나간다 · 다시 나가는 길은 restore() · enable*() · setMuted(false)(SDK:RULE-SRC-SEIZED) */
   get capture(): CaptureState { return this.core.capture }

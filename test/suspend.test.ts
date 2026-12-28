@@ -77,8 +77,8 @@ const dv = (t: LocalTrack): FT => t.mediaStreamTrack as unknown as FT
 
 test('SDK:IMPL-SRC-BLOCKS enabled 판정 — 앱 음소거 · 뺏김 · 멈춤이 모두 아닐 때만 연다 · 전체와 방은 따로다', () => {
   assert.deepEqual([holdOf(false, false), holdOf(true, false), holdOf(false, true), holdOf(true, true)], [null, 'client', 'room', 'client'])
-  for (const muted of [false, true]) for (const taken of [false, true]) for (const hold of [null, 'client', 'room'] as const) {
-    assert.equal(outBlock({ muted, taken, hold }) === null, !muted && !taken && hold === null, `${muted}/${taken}/${hold}`)
+  for (const muted of [false, true]) for (const half of [false, true]) for (const taken of [false, true]) for (const hold of [null, 'client', 'room'] as const) {
+    assert.equal(outBlock({ muted, half, taken, hold }) === null, !(muted && !half) && !taken && hold === null, `${muted}/${half}/${taken}/${hold} — 음소거는 전이중에만`)
   }
 })
 

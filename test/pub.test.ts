@@ -472,7 +472,7 @@ test('SD-API-LOCAL-TRACK-STOP — stop() 은 remove 하나 · 트랜시버 유�
   assert.deepEqual(ended, [{ reason: 'stopped' }], 'C-proc-RULE-PUB-OFF③ — ended{stopped}')
 })
 
-test('SD-API-LOCAL-TRACK-SET-MUTED — setDuplex 뒤 enabled=true · 반이중 트랙 setMuted 는 wire 전에 STATE_HALF_DUPLEX_NO_MUTE · 3006 은 permanent · half 기준 방이 없으면 STATE_NO_SPEAKING_ROOM(wire 0)', async () => {
+test('SD-API-LOCAL-TRACK-SET-MUTED — setDuplex(half) 뒤 enabled=true · 앱의 음소거 값은 그대로 · 반이중 트랙 setMuted 는 wire 전에 STATE_HALF_DUPLEX_NO_MUTE · 3006 은 permanent · half 기준 방이 없으면 STATE_NO_SPEAKING_ROOM(wire 0)', async () => {
   const x = await pubUp()
   const t = await mic(x)
   const m = t.setMuted(true); await tick(); answerLast(x, Op.TRACK_SET); await m
@@ -480,7 +480,7 @@ test('SD-API-LOCAL-TRACK-SET-MUTED — setDuplex 뒤 enabled=true · 반이중 �
   const d = t.setDuplex('half'); await tick()
   assert.deepEqual(x.r.ws.last(Op.TRACK_SET).body, { room_id: 'r1', join_id: 'j-r1', track_id: 't-mic', duplex: 'half' }, '기준 방 = speakingRoom')
   answerLast(x, Op.TRACK_SET); await d
-  assert.deepEqual([t.duplex, t.muted, t.mediaStreamTrack.enabled], ['half', false, true], 'SD-API-LOCAL-TRACK-SET-MUTED④ — setDuplex 응답 뒤 enabled=true(서버도 muted=false 로 초기화)')
+  assert.deepEqual([t.duplex, t.muted, t.mediaStreamTrack.enabled], ['half', true, true], 'SD-API-LOCAL-TRACK-SET-MUTED④ — setDuplex(half) 응답 뒤 enabled=true · muted 는 앱이 정한 값 그대로')
   const sets = x.r.ws.requests(Op.TRACK_SET).length
   const e1 = await t.setMuted(true).catch((e: unknown) => e)
   assert.ok(e1 instanceof OxLensError && e1.category === 'state' && e1.name === 'STATE_HALF_DUPLEX_NO_MUTE' && e1.code === 0, 'SD-API-LOCAL-TRACK-SET-MUTED③ — 반이중 트랙 setMuted → STATE_HALF_DUPLEX_NO_MUTE(code 0)')
@@ -1572,11 +1572,14 @@ test('SD-EFFECT-PUB-APP-DUPLEX — 위 효과 app.duplex(응답 · noop 포함)�
     assert.deepEqual([done, dev.enabled, t.core.gateOpen], [false, false, true], 'SD-EFFECT-PUB-APP-DUPLEX② — 응답 전에는 enabled · 게이트 그대로')
     answerLast(x, Op.TRACK_SET, { ssrc: 1000, duplex: 'half' }); await d
     assert.deepEqual(planOf(spy, 'setDuplexRes').events, ['duplexApplied'], 'SD-EFFECT-PUB-APP-DUPLEX — 결합 plan() 이 낸다')
-    assert.deepEqual([done, dev.enabled, t.muted, t.core.gateOpen, t.core.profile], [true, true, false, false, 'ptt'], 'SD-EFFECT-PUB-APP-DUPLEX①② — resolve · enabled=true · 게이트 닫힘 · 프로필 ptt(응답 뒤)')
+    assert.deepEqual([done, dev.enabled, t.muted, t.core.gateOpen, t.core.profile], [true, true, true, false, 'ptt'], 'SD-EFFECT-PUB-APP-DUPLEX①② — resolve · 반이중이라 음소거를 적용하지 않는다(값은 그대로) · 게이트 닫힘 · 프로필 ptt(응답 뒤)')
     // noop — 서버가 이미 그 상태라고 해도 그 값이 클라와 다르면 그 값으로 맞춘다(다시 보낸 전환의 응답 — 연:RULE-TRN-IDEMPOTENT) · 어느 쪽이든 app.duplex 로 resolve
     const n = t.setDuplex('full'); await tick()
     answerLast(x, Op.TRACK_SET, { ssrc: 1000, duplex: 'full', noop: true }); await n
     assert.deepEqual([planOf(spy, 'setDuplexRes').label, planOf(spy, 'setDuplexRes').events], ['PUB.C.REGISTERED.set_full', ['duplexApplied']], 'SD-EFFECT-PUB-APP-DUPLEX① — 값이 다른 noop 도 app.duplex 로 resolve')
+    // 전이중으로 돌아왔다 — 남아 있던 음소거를 다시 적용하고 알린다(SDK:RULE-PUB-DUPLEX-SWITCH)
+    assert.deepEqual([t.muted, dev.enabled, (x.r.ws.last(Op.TRACK_SET).body as { muted?: boolean }).muted], [true, false, true], 'SD-EFFECT-PUB-APP-DUPLEX② — 전이중이면 enabled 판정이 음소거를 본다')
+    answerLast(x, Op.TRACK_SET, { ssrc: 1000, muted: true }); await tick()
     const same = t.setDuplex('half'); await tick()
     answerLast(x, Op.TRACK_SET, { ssrc: 1000, duplex: 'full', noop: true }); await same
     assert.deepEqual([planOf(spy, 'setDuplexRes').label, planOf(spy, 'setDuplexRes').events], ['PUB.C.any.set_noop', ['duplexApplied']], 'SD-EFFECT-PUB-APP-DUPLEX① — 값이 지금과 같은 noop(서버가 이미 full)은 set_noop 으로 resolve')

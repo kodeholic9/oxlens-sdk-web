@@ -164,3 +164,44 @@ test('DUPLEX-SWITCH-02 말하는 중에 반이중 트랙을 전이중으로 바�
   await expect.poll(() => phase(a), { message: '③ 반이중 마이크가 안 남았다', timeout: 3_000 }).toBe('off')
   await expect.poll(() => received(b, own), { message: '③ 전이중 마이크로 흐른다', timeout: 15_000 }).toBeGreaterThan(0)
 })
+
+// 앱의 음소거는 전환이 지우지 않는다(SDK:RULE-PUB-DUPLEX-SWITCH mute 행 · 202612/20261228a J1) — 무전 동안은 적용하지 않고 · 회의로 돌아오면 소리 없이 다시 음소거다.
+test('DUPLEX-SWITCH-03 음소거한 마이크를 무전으로 바꾸면 누를 때 들리고 · 전이중으로 돌아오면 다시 음소거라 들리지 않는다', { annotation: { type: 'spec', description: 'K-sym-RULE-API-APP-WINS-4①②' } }, async ({ browser }) => {
+  const ctx = await browser.newContext()
+  await ensureRoom(ROOM)
+  const a = await S.open(ctx, { userId: S.user('U01') })
+  await a.call('join', ROOM, 'talk')
+  const b = await S.open(ctx, { userId: S.user('U02') })
+  await b.call('join', ROOM, 'talk')
+  const mic = await a.call<{ id: string }>('enableMic')
+  /** 이 창 동안 B 에 실제로 난 소리의 에너지 */
+  const loud = async (pick: (t: TrackStat) => boolean, ms = 2_500): Promise<number> => {
+    const at = async (): Promise<number> => (await b.call<TrackStat[]>('trackStats')).find(pick)?.energy ?? 0
+    const from = await at()
+    await sleep(ms)
+    return (await at()) - from
+  }
+  const seenMuted = (): Promise<boolean | null | undefined> => b.call<{ id: string; muted: boolean | null }[]>('remoteTracks').then((s) => s.find((t) => t.id === mic.id)?.muted)
+
+  await expect.poll(() => loud(own), { message: '① 대조군 — 음소거 전에는 소리가 난다', timeout: 15_000 }).toBeGreaterThan(1e-4)
+  await a.call('setLocalMuted', mic.id, true)
+  await expect.poll(seenMuted, { message: '① B 가 음소거를 안다' }).toBe(true)
+
+  await a.call('setLocalDuplex', mic.id, 'half')
+  await a.call('press', ROOM)
+  await expect.poll(() => phase(a), { message: '② 허가가 난다' }).toBe('has_permission')
+  const talk = await loud(slot)
+  expect(talk, '② 무전 — 음소거해 두었어도 누르면 들린다').toBeGreaterThan(1e-4)
+  await a.call('release', ROOM)
+  await expect.poll(() => snap().then((s) => s.speaker), { message: '② 서버 — 발언권이 비었다' }).toBeNull()
+  await expect.poll(() => phase(a), { message: '② 발언권이 끝난다' }).toBe('no_permission')
+
+  await a.call('setLocalDuplex', mic.id, 'full')
+  const back = await loud(own)
+  expect((await a.call<{ id: string; muted: boolean }[]>('localCapture')).find((t) => t.id === mic.id)?.muted, '③ 돌아온 뒤 — 앱의 음소거가 남았다').toBe(true)
+  expect(back, `③ 돌아온 순간부터 소리가 나지 않는다(무전 ${talk.toExponential(1)})`).toBeLessThan(1e-6)
+  await expect.poll(seenMuted, { message: '③ B 도 음소거로 안다' }).toBe(true)
+
+  await a.call('setLocalMuted', mic.id, false)
+  await expect.poll(() => loud(own), { message: '④ 풀면 다시 들린다', timeout: 15_000 }).toBeGreaterThan(1e-4)
+})

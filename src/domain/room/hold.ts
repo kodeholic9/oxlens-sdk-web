@@ -13,9 +13,10 @@ export function holdOf(client: boolean, room: boolean): Hold {
 /** 내보내지 않는 까닭 — 열려 있으면 null */
 export type OutBlock = 'muted' | 'taken' | 'client' | 'room' | null
 
-/** 트랙의 enabled 를 켜도 되나 — 앱의 음소거 · 뺏김 · 멈춤이 모두 아닐 때만(순수 함수) · hold = 그 트랙이 흐르는 방들의 멈춤 */
-export function outBlock(o: { readonly muted: boolean; readonly taken: boolean; readonly hold: Hold }): OutBlock {
-  return o.hold ?? (o.taken ? 'taken' : o.muted ? 'muted' : null)
+/** 트랙의 enabled 를 켜도 되나 — 앱의 음소거 · 뺏김 · 멈춤이 모두 아닐 때만(순수 함수) · hold = 그 트랙이 흐르는 방들의 멈춤 ·
+ *  음소거는 전이중에만 적용한다 — 반이중(half)의 송출은 발언권 게이트가 정한다(SDK:RULE-PUB-DUPLEX-SWITCH) */
+export function outBlock(o: { readonly muted: boolean; readonly half: boolean; readonly taken: boolean; readonly hold: Hold }): OutBlock {
+  return o.hold ?? (o.taken ? 'taken' : o.muted && !o.half ? 'muted' : null)
 }
 
 /** 기다리는 되돌림들 — 다시 멈추거나 세션이 끝나면 그 사실로 끝난다 */
