@@ -23,6 +23,9 @@ export interface CameraDefaults {
   readonly width?: number
   readonly height?: number
   readonly frameRate?: number
+  /** 앱이 고른 장치도 쥐고 있던 장치도 없을 때 여는 카메라 · 방향(SDK:RULE-SRC-DEVICES 명시) */
+  readonly deviceId?: string
+  readonly facingMode?: 'user' | 'environment' | 'left' | 'right'
 }
 
 export interface OpusFmtp {

@@ -57,13 +57,14 @@ export class AffCore {
   async setSpeakingRoom(roomId: string | null): Promise<void> {
     await this.rooms.untilActive()
     await this.idle()
-    if (roomId === this.speakingRoom) return
     if (roomId !== null) {
+      if (roomId === this.speakingRoom) return
       const room = this.rooms.get(roomId)
       if (!room || room.st.rs !== 'JOINED') throw stateFault('STATE_NOT_JOINED', { room: roomId })
     }
     const p = new Promise<void>((resolve, reject) => { this.waiter = { resolve, reject } })
-    const took = roomId === null ? this.enter('deselect', 'app', []) : this.enter('select', 'app', [roomId, this.sameServer(this.st.pub, roomId)])
+    // 뺄 것이 있는지는 위가 안다 — 재구축이 내려 되찾는 중인 방도 뺀다(SDK:RULE-API-APP-WINS · 연:AFF.C.NOPUB.deselect_back)
+    const took = roomId === null ? this.enter('deselect', 'app', [], true) : this.enter('select', 'app', [roomId, this.sameServer(this.st.pub, roomId)])
     if (!took) this.settle()
     return p
   }

@@ -1149,10 +1149,11 @@ test('PL-SDK-MIC-COLD-AFTER-MS — 기본 30,000 · 반이중 마이크의 무�
   try {
     const t = new LocalCore(r.core.media, 'audio', 'microphone', fakeTrack('audio'), 'sdk', {})
     t.st = { ...t.st, half: true }
+    r.core.media.register(t)
     const starts: number[] = []
     ;(t as unknown as { coldTimer: unknown }).coldTimer = { armed: false, start: (ms: number) => { starts.push(ms) }, stop: () => undefined }
-    t.keepWarm(0)
-    t.keepWarm(500)
+    r.core.media.keepWarm(0)
+    r.core.media.keepWarm(500)
     assert.deepEqual([(r.core.media as unknown as { coldAfter: number }).coldAfter, starts], [30000, [30000, 500]], 'PL-SDK-MIC-COLD-AFTER-MS — 무발화 cold 시계 = 30,000 · keepWarm(0) = 그 값 · keepWarm(500) = 500')
   } finally { await r.c.close() }
 })

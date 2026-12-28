@@ -116,7 +116,7 @@ export class Media {
     if (!bit) throw toError(stateFault('STATE_NO_PERMISSION', { denied: [kind === 'audio' ? 'publish_audio' : source === 'screen' ? 'publish_screen' : 'publish_video'] }))
     // 뺏긴 같은 종류의 트랙이 있으면 새로 만들지 않고 그것을 다시 연다(SDK:RULE-SRC-SEIZED)
     const taken = this.core.media.takenOf(source, 'full')
-    if (taken) { await wrap(taken.reopen('enable')); return localOf(taken) }
+    if (taken) { await wrap(taken.reenable(o)); return localOf(taken) }
     const c = await wrap(this.core.media.acquireOne(kind, source, o, 'sdk'))
     try { await wrap(c.publish(room.id, 'full')) } catch (e) { await c.stop(); throw e }
     return localOf(c)
@@ -132,12 +132,8 @@ export class Media {
   }
 
   private async switchNow(kind: 'audioinput' | 'videoinput' | 'audiooutput', deviceId: string | null): Promise<void> {
-    const pref = this.core.media.preferred
-    if (deviceId) pref[kind] = deviceId
-    else delete pref[kind]
-    if (kind === 'audiooutput') { await wrap(this.core.rooms.playback.output(deviceId)); return }
-    const want = kind === 'audioinput' ? 'audio' : 'video'
-    for (const t of [...this.core.media.tracks]) if (t.kind === want && t.owner === 'sdk' && t.source !== 'screen') await wrap(t.switchTo(deviceId))
+    await wrap(this.core.media.switchDevice(kind, deviceId))
+    if (kind === 'audiooutput') await wrap(this.core.rooms.playback.output(deviceId))
   }
 
   audioOutput(deviceId: string | null): Promise<void> { return this.switchDevice('audiooutput', deviceId) }

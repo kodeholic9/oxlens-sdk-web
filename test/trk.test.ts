@@ -311,7 +311,7 @@ test('SD-ENTRY-TRK-LAYER · SD-ENTRY-TRK-LAYER-RES — setLayer() · attach() �
     t.attach(el)
     await when(() => spy.n('layerRes') > 1)
     assert.equal(spy.n('layer'), 2, 'SD-ENTRY-TRK-LAYER — attach() 의 adaptiveStream 이 묶음 뒤 ENTRY.layer 하나')
-    assert.deepEqual((r.ws.last(Op.SUBSCRIBE_LAYER).body as { targets: unknown[] }).targets, [{ track_id: 't2', paused: false, priority: 200, spatial: 1 }], 'SD-ENTRY-TRK-LAYER — 보이는 큰 타일: 정지 해제 · 우선순위 200 · 가장 높은 공간 단')
+    assert.deepEqual((r.ws.last(Op.SUBSCRIBE_LAYER).body as { targets: unknown[] }).targets, [{ track_id: 't2', paused: false, priority: 200, spatial: 0 }], 'SD-ENTRY-TRK-LAYER — 보이는 큰 타일: 정지 해제 · 우선순위 200 · 공간 단은 앱이 정한 0 을 넘지 않는다(SDK:RULE-API-APP-WINS)')
     assert.equal(spy.n('layerRes'), 2, 'SD-ENTRY-TRK-LAYER-RES — 응답 하나에 ENTRY.layerRes 하나')
     t.detach(el)
     await r.c.close()

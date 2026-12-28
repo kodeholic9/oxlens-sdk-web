@@ -1605,7 +1605,7 @@ test('PL-SDK-PLAYOUT-DELAY-MS — 기본은 설정하지 않음(null) · 수신 
     await orig.call(this, d)
     for (const t of this.trs) {
       if ('jitterBufferTarget' in t.receiver) continue
-      let v: unknown = 'untouched'
+      let v: unknown = null   // 표준의 처음 값 — 정하지 않음
       Object.defineProperty(t.receiver, 'jitterBufferTarget', { get: () => v, set: (y: unknown) => { sets.push(y); v = y }, enumerable: true, configurable: true })
     }
   }

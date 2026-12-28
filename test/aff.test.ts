@@ -99,7 +99,7 @@ test('SD-ENTRY-AFF-SELECT — setSpeakingRoom(id) · press() 의 발언 방 단�
   } finally { spy.restore() }
 })
 
-test('SD-ENTRY-AFF-DESELECT — setSpeakingRoom(null) 이 ENTRY.deselect 하나 · pub_deselect 만 · 발언 방이 없으면 입구 0', async () => {
+test('SD-ENTRY-AFF-DESELECT — setSpeakingRoom(null) 이 ENTRY.deselect 하나 · pub_deselect 만 · 뺄 것이 없으면 요청 0', async () => {
   const spy = spyOn(AB.ENTRY)
   try {
     assert.equal(AB.ENTRY_ALL.deselect, true)
@@ -114,7 +114,8 @@ test('SD-ENTRY-AFF-DESELECT — setSpeakingRoom(null) 이 ENTRY.deselect 하나 
     await d
     assert.equal(r.c.speakingRoom, null)
     await r.c.setSpeakingRoom(null)
-    assert.equal(spy.n('deselect'), 1, 'SD-ENTRY-AFF-DESELECT — 발언 방이 없으면 입구 0(요청 0)')
+    // 뺄 것이 있는지는 위가 안다 — 받지 않으면 아무 일도 없다(되찾는 중인 방은 발언 방이 비어 보여도 뺀다 · 연:AFF.C.NOPUB.deselect_back)
+    assert.equal(spy.n('deselect'), 2, 'SD-ENTRY-AFF-DESELECT — 발언 방이 없어도 위에 묻는다')
     assert.equal(affs(r), 1)
     await r.c.close()
   } finally { spy.restore() }

@@ -151,7 +151,7 @@ export class Ptt {
     const media = this.room.core.media
     let t: LocalCore
     const taken = o.track ? undefined : media.takenOf('camera', 'half')
-    if (taken) { await wrap(taken.reopen('enable')); return localOf(taken) }
+    if (taken) { await wrap(taken.reenable(o)); return localOf(taken) }
     if (o.track) {
       t = media.external('video', 'external', o.track, o)
     } else t = await wrap(media.acquireOne('video', 'camera', { ...o, simulcast: false }, 'sdk'))
@@ -160,7 +160,7 @@ export class Ptt {
   }
 
   /** cold 를 미룬다(정책:sdk.micColdAfterMs) — 다시 부를 때까지 이 값으로 센다 · 0 = createClient 의 micColdAfterMs 로 되돌린다 · Infinity = 내리지 않는다 */
-  keepWarm(ms = 0): void { loggedSync(this.room.core?.book, 'ptt.keepWarm', { room: this.room.id, ms }, () => this.room.core.media.halfMic(this.room.sfuId)?.keepWarm(ms)) }
+  keepWarm(ms = 0): void { loggedSync(this.room.core?.book, 'ptt.keepWarm', { room: this.room.id, ms }, () => this.room.core.media.keepWarm(ms)) }
 
   on(name: 'state' | 'granted' | 'denied' | 'revoked' | 'queued' | 'released', fn: Fn<[PttState]>): Off
   on(name: 'speaker', fn: Fn<[{ userId: string | null; trackIds: string[]; talkId?: string }]>): Off
@@ -229,7 +229,9 @@ export class RemoteTrack {
 
   attach(el: HTMLMediaElement): void { loggedSync(this.core.room?.core?.book, 'remote.attach', { track: this.core.id }, () => { try { this.core.attach(el) } catch (e) { throw toError(e) } }) }
   detach(el?: HTMLMediaElement): void { loggedSync(this.core.room?.core?.book, 'remote.detach', { track: this.core.id }, () => this.core.detach(el)) }
-  setLayer(v: { spatial?: number; temporal?: number; paused?: boolean; priority?: number }): Promise<void> { return logged(this.core.room?.core?.book, 'remote.setLayer', { track: this.core.id, ...v }, () => this.core.setLayer(v)) }
+  /** 받을 레이어의 상한 — 준 칸만 정한다 · 앱이 정한 칸은 adaptiveStream 이 덮지 않는다 · null = 그 칸을 지워 자동으로(SDK:RULE-API-APP-WINS) */
+  setLayer(v: { spatial?: number | null; temporal?: number | null; paused?: boolean | null; priority?: number | null }): Promise<void> { return logged(this.core.room?.core?.book, 'remote.setLayer', { track: this.core.id, ...v }, () => this.core.setLayer(v)) }
+  /** 수신 지연(ms) — 줄이 바뀌어도 SDK 가 다시 건다 · 줄이 없을 때 불러도 된다 · null = 지운다(SDK:RULE-API-APP-WINS) */
   setReceive(o: { playoutDelayMs: number | null }): void { this.core.setReceive(o) }
   getStats(): Promise<RTCStatsReport> { return this.core.getStats() }
 

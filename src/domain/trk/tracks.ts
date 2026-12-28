@@ -9,6 +9,7 @@ import type { MediaRegistry } from '../pub/registry.js'
 import type { RoomCore } from '../room/core.js'
 import { RemoteCore } from './remote.js'
 import { Subscription } from './sub.js'
+import { topOf } from './layer.js'
 import type { Playback } from './playback.js'
 
 /** 입구 표의 입구 — 위 결합(trk_binding)의 ENTRY 열쇠 그대로 */
@@ -16,7 +17,7 @@ export type Entry = keyof typeof TB.ENTRY
 type Args<K extends Entry> = (typeof TB.ENTRY)[K] extends (s: TRK.St, ...a: infer A) => unknown ? A : never
 
 /** 받는 쪽이 읽는 createClient 설정(정책:sdk) */
-export type TrkSettings = Pick<Settings, 'adaptiveStream' | 'adaptiveStreamSettleMs' | 'wakeDetectMs' | 'frameTap'>
+export type TrkSettings = Pick<Settings, 'adaptiveStream' | 'adaptiveStreamSettleMs' | 'wakeDetectMs' | 'frameTap' | 'playoutDelayMs'>
 
 /** 트랙 자리 — 생성 코드의 키 형은 모형 자리라 실제 track_id 로 넓혀 부른다(SDK:RULE-MOD-BINDING-VALUES) */
 const at = (id: string): TRK.TrackId => id as TRK.TrackId
@@ -34,11 +35,13 @@ export class RoomTracks {
   readonly entries = new Map<string, TrackEntry>()
   readonly remotes = new Map<string, RemoteCore>()
   readonly sub: Subscription
+  /** 앱이 정한 수신 지연 — 방에 있는 동안 트랙마다(SDK:RULE-API-APP-WINS) */
+  private readonly delays = new Map<string, number>()
   private audioMuted = false
   private audioVolume = 1
 
   constructor(readonly room: RoomCore, readonly media: MediaRegistry, readonly playback: Playback, readonly cfg: TrkSettings, readonly log: Logger) {
-    this.sub = new Subscription(room)
+    this.sub = new Subscription(room, (id) => { const t = this.entries.get(id); return { top: topOf(t?.scalability), video: t?.kind === 'video' } })
   }
 
   // ── 입구 표 — 위 결합 ENTRY 를 지나 한 걸음 ─────────────────────────────
@@ -98,7 +101,7 @@ export class RoomTracks {
   /** trk.snapshot — 방이 받아들인 보관본의 그 방 트랙 전부(입장 응답 · 이어받기 · 재동기) · list 가 없으면 지금 보관본 그대로 */
   snapshot(list: readonly TrackEntry[] | null, cause: string): void {
     if (list) {
-      this.sub.forgetHeld()
+      this.sub.forget()
       this.entries.clear()
       for (const t of list) this.entries.set(t.track_id, t)
     }
@@ -112,13 +115,14 @@ export class RoomTracks {
     }
     const plan = this.enter('snapshot', cause, [lay as TRK.St['lay'], muted as TRK.St['muted']])
     if (plan) this.run(plan)
+    // 목록이 그대로여도 구독은 새로 받은 것이다 — 낸 레이어를 한 번 다시 낸다(SDK:RULE-API-APP-WINS)
+    if (list) this.followLayers(cause)
   }
 
   /** store.drop — 그 방을 떠났다 · 내렸다: 보관본을 버린다 · 그 보관본으로 지은 핸들은 위 효과 app.tracks 가 끝낸다(연:TRK.C.any.store_drop) */
   storeDrop(cause: string): void {
     const plan = this.enter('storeDrop', cause, [])
     this.entries.clear()
-    this.sub.forgetHeld()
     if (plan) this.run(plan)
   }
 
@@ -130,7 +134,7 @@ export class RoomTracks {
     const me = this.room.selfId
     const link = this.room.link
     for (const [id, r] of [...this.remotes]) {
-      if (!this.entries.has(id)) { this.remotes.delete(id); r.end() }
+      if (!this.entries.has(id)) { this.remotes.delete(id); this.sub.gone(id); r.end() }
     }
     for (const t of this.entries.values()) {
       if (own(t, me)) continue
@@ -142,17 +146,20 @@ export class RoomTracks {
       else r.update(t)
       r.bind(row, row ? link?.peer?.receiverOf(row.mid) ?? null : null)
     }
-    this.followHold()
+    this.followLayers('tracks')
     this.room.tracksChanged()
   }
 
-  private followHold(): void { this.sub.followHold([...this.remotes.values()].filter((r) => r.kind === 'video' && !r.ended).map((r) => r.id)) }
+  private followLayers(cause: string): void { this.sub.follow([...this.remotes.values()].filter((r) => !r.ended).map((r) => r.id), cause) }
+
+  setDelay(id: string, ms: number | null): void { if (ms === null) this.delays.delete(id); else this.delays.set(id, ms) }
+  delayOf(id: string): number | null { return this.delays.get(id) ?? this.cfg.playoutDelayMs }
 
   /** 이 방의 멈춤이 바뀌었다 — 재생 · 보기 · 받기(SDK:RULE-API-SUSPEND) */
   holdChanged(): void {
     if (this.room.closed) return
     for (const r of this.remotes.values()) r.holdChanged()
-    this.followHold()
+    this.followLayers(this.room.hold !== null ? 'suspend' : 'restore')
   }
 
   /** 방이 닫혔다 — 핸들을 전부 끝낸다 */

@@ -44,9 +44,9 @@ if (typeof globalThis !== 'undefined') {
 /** 수신 지연 손잡이 — 표준 jitterBufferTarget, 없으면 playoutDelayHint, 둘 다 없으면 못 건다(SDK:RULE-PLAT-WEB) */
 export function setPlayoutDelay(receiver: RTCRtpReceiver, ms: number | null): boolean {
   const r = receiver as RTCRtpReceiver & { jitterBufferTarget?: number | null; playoutDelayHint?: number | null }
-  if ('jitterBufferTarget' in r) { r.jitterBufferTarget = ms; return true }
+  if ('jitterBufferTarget' in r) { if ((r.jitterBufferTarget ?? null) !== ms) r.jitterBufferTarget = ms; return true }
   const h = r as { playoutDelayHint?: number | null }
-  if ('playoutDelayHint' in h) { h.playoutDelayHint = ms === null ? null : ms / 1000; return true }
+  if ('playoutDelayHint' in h) { const s = ms === null ? null : ms / 1000; if ((h.playoutDelayHint ?? null) !== s) h.playoutDelayHint = s; return true }
   return false
 }
 

@@ -8,7 +8,7 @@ import { Timer, nextTick, wall } from '../../platform/clock.js'
 import { bugFault } from '../../platform/fault.js'
 import type { RoomCore } from '../room/core.js'
 import type { RoomTracks } from './tracks.js'
-import type { LayerTarget } from './sub.js'
+import { topOf, type LayerAsk } from './layer.js'
 import { DEFAULTS } from '../gen/sdk_defaults.js'
 import { renderSummary, type Paint } from '../../internal/probe.js'
 
@@ -44,8 +44,6 @@ export interface RemoteEvents extends Record<string, unknown[]> {
   receiving: []
 }
 
-export interface LayerAsk { spatial?: number; temporal?: number; paused?: boolean; priority?: number }
-
 /** 마지막 레이어 요청을 낸 주체 · 까닭 — 진단(SDK:IMPL-DIAG-PROBE sub_tracks ask) */
 export type AskWhy = 'shown' | 'hidden' | 'size' | 'document' | 'no_element'
 export interface LayerAskBy { readonly by: 'app' | 'adaptive'; readonly why?: AskWhy; readonly at: number }
@@ -75,19 +73,6 @@ export function tileLayer(phys: number, top: number): number {
 /** 견줄 엘리먼트 길이 — 가로 영상은 높이 · 세로 영상은 폭(층의 짧은 변과 같은 축 · 선례 LiveKit GetQualityForDimension) · 영상 크기를 아직 모르면 가로로 본다 */
 export function shortSide(box: { width: number; height: number }, el?: { videoWidth?: number; videoHeight?: number }): number {
   return (el?.videoHeight ?? 0) > (el?.videoWidth ?? 0) ? box.width : box.height
-}
-
-const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, Math.floor(v)))
-
-/** 받을 레이어 상한 — scalability(L{공간}T{시간}) 밖의 값은 보내지 않는다 · 없으면 레이어 칸은 싣지 않는다 · priority 1~255(연:RULE-SUB-LAYER-PROC) */
-export function layerTarget(trackId: string, scalability: string | undefined, v: LayerAsk): LayerTarget {
-  const m = /^L(\d+)T(\d+)/.exec(scalability ?? '')
-  const o: { track_id: string; spatial?: number; temporal?: number; paused?: boolean; priority?: number } = { track_id: trackId }
-  if (m && v.spatial !== undefined) o.spatial = clamp(v.spatial, 0, Number(m[1]) - 1)
-  if (m && v.temporal !== undefined) o.temporal = clamp(v.temporal, 0, Number(m[2]) - 1)
-  if (v.paused !== undefined) o.paused = v.paused
-  if (v.priority !== undefined) o.priority = clamp(v.priority, 1, 255)
-  return o
 }
 
 /** 줄이 빠진 까닭 — 쉬는 트랙(발행자) · 내가 받기를 멈춘 트랙 · 밀림(SDK:RULE-TRK-RECV-PAUSE · 연:RULE-SUB-NO-ASSIGN-NO-SDP 줄이 없는 원인) */
@@ -191,8 +176,11 @@ export class RemoteCore {
     if (this.kind === 'video' && this.codecHeld(row)) return
     const prev = this.mediaStreamTrack
     const lost = this.row !== null && !row
+    const held = this.receiver
     this.row = row
     this.receiver = row ? receiver : null
+    // 줄은 다른 트랙이 다시 쓴다 — 그 수신기의 지연을 내 것으로 바꾼다(SDK:RULE-TRK-RECV-PAUSE 수신기의 지연은 지금 주인의 것)
+    if (this.receiver !== held) this.applyDelay()
     if (!row) {
       const why = rowGone({ active: this.active, paused: this.announced && this.trk.sub.lastAsked(this.id)?.paused === true })
       const was = this.gone
@@ -323,14 +311,10 @@ export class RemoteCore {
 
   setVolume(v: number): void { this.volume = Math.max(0, Math.min(1, v)); this.applyPlayback() }
 
-  /** 받을 레이어 상한 — 범위는 scalability 로 자른다 · 입구 layer 는 구독이 넣는다 · 앱이 부르면 주체 app */
+  /** 받을 레이어 — 앱이 정한다(자동보다 먼저 · null 은 그 칸을 지운다 — SDK:RULE-API-APP-WINS) */
   setLayer(v: LayerAsk): Promise<void> {
-    return this.askLayer(v, { by: 'app', at: wall() })
-  }
-
-  private askLayer(v: LayerAsk, by: LayerAskBy): Promise<void> {
-    this.lastAsk = by
-    return this.trk.sub.setLayer(layerTarget(this.id, this.scalability, v))
+    this.lastAsk = { by: 'app', at: wall() }
+    return this.trk.sub.setLayer(this.id, v)
   }
 
   /** 진단 — 줄이 없는 까닭(줄이 있으면 null — SDK:RULE-TRK-RECV-PAUSE) */
@@ -376,11 +360,16 @@ export class RemoteCore {
     return o
   }
 
-  setReceive(o: { playoutDelayMs: number | null }): boolean {
-    if (!this.receiver) return false
-    const ok = setPlayoutDelay(this.receiver, o.playoutDelayMs)
-    if (!ok) this.trk.log.warn('수신 지연 손잡이가 없다 — 무시한다', { track: this.id })
-    return ok
+  /** 수신 지연 — 저장하고 지금 수신기에 건다 · 줄이 없으면 줄이 이어질 때 건다(SDK:RULE-API-APP-WINS) */
+  setReceive(o: { playoutDelayMs: number | null }): void {
+    this.trk.setDelay(this.id, o.playoutDelayMs)
+    this.applyDelay()
+  }
+
+  private applyDelay(): void {
+    if (!this.receiver) return
+    const ms = this.trk.delayOf(this.id)
+    if (!setPlayoutDelay(this.receiver, ms) && ms !== null) this.trk.log.warn('수신 지연 손잡이가 없다 — 무시한다', { track: this.id })
   }
 
   getStats(): Promise<RTCStatsReport> {
@@ -431,26 +420,29 @@ export class RemoteCore {
     this.adapt()
   }
 
-  /** 바뀜은 adaptiveStreamSettleMs 동안 묶어 setLayer 를 한 번 낸다 · 같은 값은 다시 내지 않는다 */
+  /** 바뀜은 adaptiveStreamSettleMs 동안 묶어 자동 칸을 한 번 적는다 · 같은 값은 다시 내지 않는다 */
   private adapt(): void {
     this.settle.start(this.trk.cfg.adaptiveStreamSettleMs, () => {
       if (this.ended) return
       const doc = documentTarget()
       const hiddenDoc = doc ? doc.visibilityState === 'hidden' : false
-      let any = false
-      let need = 0
-      for (const [el, v] of this.seenAt) if (v.visible) { any = true; need = Math.max(need, shortSide(v, el as HTMLVideoElement)) }
+      const seen = [...this.seenAt]
+      const inView = seen.filter(([, v]) => v.visible)
+      const any = inView.length > 0
       const shown = any && !hiddenDoc
-      const L = /^L(\d+)/.exec(this.scalability ?? '')
-      const v: LayerAsk = { paused: !shown, priority: shown ? PRIO_VISIBLE : PRIO_HIDDEN }
-      if (L) v.spatial = tileLayer(need * pixelRatio(), Number(L[1]) - 1)
+      const top = topOf(this.scalability)
+      // 크기는 보임과 따로 잰다 — 안 보여도 앱이 받겠다고 했으면 그 보기 크기의 단이다 · 붙인 보기가 없으면 화질을 정하지 않는다
+      const need = Math.max(...(any ? inView : seen).map(([el, v]) => shortSide(v, el as HTMLVideoElement)))
+      const spatial = top && seen.length ? tileLayer(need * pixelRatio(), top.spatial) : null
+      const v: LayerAsk = { paused: !shown, priority: shown ? PRIO_VISIBLE : PRIO_HIDDEN, spatial }
       const key = JSON.stringify(v)
       if (key === this.lastLayer) return
       const was = this.lastAsk?.by === 'adaptive' ? (this.lastAsk.why === 'shown' || this.lastAsk.why === 'size' ? 'shown' : 'hidden') : 'none'
-      const why = adaptWhy({ elements: this.seenAt.size, docHidden: hiddenDoc, anyVisible: any, ...(L && v.spatial !== undefined ? { spatial: v.spatial, top: Number(L[1]) - 1 } : {}) })
+      const why = adaptWhy({ elements: this.seenAt.size, docHidden: hiddenDoc, anyVisible: any, ...(top && spatial !== null ? { spatial, top: top.spatial } : {}) })
       this.lastLayer = key
       this.room.record('TRK', `${this.room.id}/${this.id}`, was, shown ? 'shown' : 'hidden', 'SDK.adaptive', why)
-      this.askLayer(v, { by: 'adaptive', why, at: wall() }).catch(() => undefined)
+      this.lastAsk = { by: 'adaptive', why, at: wall() }
+      this.trk.sub.adapt(this.id, v).catch(() => undefined)
     })
   }
 

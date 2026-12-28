@@ -14,6 +14,7 @@ import type { RoomTable } from '../room/table.js'
 import type { FloorCore } from '../flr/core.js'
 import type { Hold } from '../room/hold.js'
 import { LocalCore, settled, type Owner, type Source, type Profile, type TrackOptions, type SentAdd, type Standing } from './local.js'
+import { choiceIn, choose, openWith, type Choice } from './choice.js'
 
 /** 발행이 읽는 createClient 설정(정책:sdk) */
 export type PubSettings = Pick<Settings, 'wakeDetectMs' | 'micColdAfterMs' | 'simulcastLayers' | 'screenShare' | 'cameraCapture' | 'deviceAcquireTimeoutMs' | 'silenceWindowMs' | 'opusFmtpDefault' | 'micFirst'>
@@ -103,6 +104,8 @@ export function followPlan(o: { kind: 'audioinput' | 'videoinput'; on: string | 
   return { act: 'switch', to, why: gone ? 'gone' : back ? 'back' : added ? 'added' : alias === 'moved' ? 'default_moved' : 'default_shrunk' }
 }
 
+const inputOf = (kind: 'audio' | 'video'): 'audioinput' | 'videoinput' => (kind === 'audio' ? 'audioinput' : 'videoinput')
+
 /** 앞 마이크를 닫는 까닭 — 새 입력이 열림(획득 · 다시 잡기 · 외부 트랙 · 발행) · 들어가 있는 방 없음 · close() (SDK:RULE-PLAT-WEB-MIC-FIRST) */
 export type LeadClose = 'acquire' | 'regrab' | 'external' | 'publish' | 'no_room' | 'close'
 
@@ -124,7 +127,8 @@ export interface PubRoom {
  */
 export class MediaRegistry {
   readonly tracks = new Set<LocalCore>()
-  readonly preferred: Partial<Record<'audioinput' | 'audiooutput' | 'videoinput', string>> = {}
+  /** 앱의 명시 선택 — kind 마다 한 칸 · 앱 조작(switchDevice · 켜기 · acquire)만 적는다(SDK:RULE-API-APP-WINS) */
+  private readonly chosen: Record<'audioinput' | 'audiooutput' | 'videoinput', Choice> = { audioinput: {}, audiooutput: {}, videoinput: {} }
   readonly deviceEvents = new Emitter<{ change: [DeviceChange] }>()
   readonly log: Logger
   readonly ids = new Ids()
@@ -157,6 +161,43 @@ export class MediaRegistry {
     const md = deviceChanges()
     this.watchChain = md ? enumerate().then((l) => { this.lastDevices = l }, () => undefined) : Promise.resolve()
     this.watchDevices(true)
+  }
+
+  // ── 앱의 장치 고르기(SDK:RULE-SRC-DEVICES 명시) ──────────────────────────
+
+  /** 명시 선택 — devices.preferred */
+  get preferred(): Partial<Record<'audioinput' | 'audiooutput' | 'videoinput', string>> {
+    const o: Partial<Record<'audioinput' | 'audiooutput' | 'videoinput', string>> = {}
+    for (const k of ['audioinput', 'audiooutput', 'videoinput'] as const) { const id = this.chosen[k].deviceId; if (id !== undefined) o[k] = id }
+    return o
+  }
+
+  /** switchDevice — 그 kind 의 트랙 전부에 적는다 · 앱 소스를 내보내는 트랙도 적어 두고 돌아올 때 쓴다 · null = 지운다 */
+  async switchDevice(kind: 'audioinput' | 'videoinput' | 'audiooutput', deviceId: string | null): Promise<void> {
+    this.chosen[kind] = deviceId ? choose(this.chosen[kind], { deviceId }) : {}
+    if (kind === 'audiooutput') return
+    const mine = [...this.tracks].filter((t) => t.source !== 'screen' && inputOf(t.kind) === kind)
+    for (const t of mine) t.choice = deviceId ? choose(t.choice, { deviceId }) : {}
+    for (const t of mine) await t.reselect()
+  }
+
+  /** 켜는 옵션에 준 장치를 명시 선택에 적는다 — 그 kind 의 지금 선택을 돌려준다 */
+  choiceFor(kind: 'audio' | 'video', o: TrackOptions): Choice {
+    const k = inputOf(kind)
+    this.chosen[k] = choose(this.chosen[k], choiceIn(o))
+    return this.chosen[k]
+  }
+
+  /** 고른 것도 쥔 것도 없을 때 여는 장치 — createClient 의 captureDefaults(카메라) */
+  baseOf(kind: 'audio' | 'video'): Choice {
+    const { deviceId, facingMode } = this.cfg.cameraCapture
+    return kind === 'audio' ? {} : { ...(deviceId ? { deviceId } : {}), ...(facingMode ? { facingMode } : {}) }
+  }
+
+  /** 그 장치가 지금 있나 — 권한 전이라 id 를 모르면 있다고 본다 */
+  present(kind: 'audio' | 'video', deviceId: string): boolean {
+    const ids = this.lastDevices.filter((d) => d.kind === inputOf(kind) && d.deviceId !== '')
+    return ids.length === 0 || ids.some((d) => d.deviceId === deviceId)
   }
 
   watchDevices(on: boolean): void {
@@ -293,11 +334,17 @@ export class MediaRegistry {
   async enableHalf(roomId: string, o: TrackOptions & { track?: MediaStreamTrack } = {}): Promise<LocalCore> {
     const mine = [...this.tracks].find((t) => t.kind === 'audio' && t.duplex === 'half' && !t.ended && (t.st.ps !== 'IDLE' || t.st.mv))
     if (mine) {
+      if (mine.capture !== 'active') { await mine.reenable(o); return mine }
       if (Object.keys(o).length) this.log.info('내 반이중 마이크가 이미 있다 — 첫 enable 의 옵션이 이긴다(뒤 것은 무시)', { room: roomId })
-      if (mine.capture !== 'active') await mine.reopen('enable')
       return mine
     }
     return this.ensureHalfMic(this.aff.speakingRoom ?? roomId, o)
+  }
+
+  /** ptt.keepWarm — 마이크가 없어도 적어 둔다 · 다시 부를 때까지 이 값으로 센다 · 0 = 클라이언트 값(createClient micColdAfterMs)으로 되돌린다(SDK:RULE-API-APP-WINS) */
+  keepWarm(ms: number): void {
+    this.keepWarmMs = ms > 0 ? ms : null
+    for (const t of this.tracks) t.rearm()
   }
 
   warmHalf(sfuId: string | null): Promise<void> { return this.halfMic(sfuId)?.warm() ?? Promise.resolve() }
@@ -395,8 +442,7 @@ export class MediaRegistry {
     if (this.micLive()) return Promise.resolve()
     const run = (async () => {
       try {
-        const deviceId = this.preferred.audioinput
-        const t = await capture({ kind: 'audio', deviceId, constraints: this.constraintsFor('audio', 'microphone', 'ptt', {}), timeoutMs: this.cfg.deviceAcquireTimeoutMs })
+        const t = await capture({ kind: 'audio', deviceId: this.chosen.audioinput.deviceId, constraints: this.constraintsFor('audio', 'microphone', 'ptt', {}, {}), timeoutMs: this.cfg.deviceAcquireTimeoutMs })
         // 여는 동안 SDK 마이크가 섰으면 앞 마이크는 쓸 데가 없다
         if (this.shut || this.micLive()) { t.stop(); return }
         this.lead = t
@@ -424,7 +470,7 @@ export class MediaRegistry {
   // ── Source — 획득(SDK:RULE-SRC-PROFILE 프로필 = duplex 기본) ─────────────
 
   /** 획득 제약 — 프로필의 캡처 축 · 앱 값이 덮는다 · 영상은 정책서 cameraCapture · screenShare */
-  constraintsFor(kind: 'audio' | 'video', source: Source, profile: Profile, o: TrackOptions): MediaTrackConstraints {
+  constraintsFor(kind: 'audio' | 'video', source: Source, profile: Profile, o: TrackOptions, pick: Choice): MediaTrackConstraints {
     if (kind === 'audio') {
       const base: MediaTrackConstraints = profile === 'ptt'
         ? { autoGainControl: true, noiseSuppression: true, echoCancellation: true, channelCount: 1 }
@@ -444,16 +490,16 @@ export class MediaRegistry {
     if (h) c.height = { ideal: h }
     if (f) c.frameRate = { ideal: f }
     // 방향 — deviceId 가 있어도 함께 싣는다(고른 장치가 없어 ideal 로 다시 열 때 이 방향 · 선례 LiveKit constraintsForOptions)
-    const fm = o.facingMode ?? o.capture?.facingMode
-    if (fm) c.facingMode = { ideal: fm }
+    if (pick.facingMode) c.facingMode = { ideal: pick.facingMode }
     return c
   }
 
   /** 하나 획득 — getUserMedia 는 platform/env 안에서만(SDK:IMPL-SRC-BLOCKS Source) */
   async acquireOne(kind: 'audio' | 'video', source: Source, o: TrackOptions, owner: Owner): Promise<LocalCore> {
     const profile = o.profile ?? 'conference'
-    const deviceId = o.deviceId ?? o.capture?.deviceId ?? (kind === 'audio' ? this.preferred.audioinput : this.preferred.videoinput)
-    const open = (): Promise<MediaStreamTrack> => capture({ kind, screen: source === 'screen', deviceId, constraints: this.constraintsFor(kind, source, profile, o), timeoutMs: o.timeoutMs ?? this.cfg.deviceAcquireTimeoutMs })
+    const choice = source === 'screen' ? {} : this.choiceFor(kind, o)
+    const pick = source === 'screen' ? {} : openWith({ choice, held: undefined, base: this.baseOf(kind), present: (id) => this.present(kind, id) })
+    const open = (): Promise<MediaStreamTrack> => capture({ kind, screen: source === 'screen', deviceId: pick.deviceId, constraints: this.constraintsFor(kind, source, profile, o, pick), timeoutMs: o.timeoutMs ?? this.cfg.deviceAcquireTimeoutMs })
     const track = kind === 'video' && source === 'camera' ? await this.openCamera(open) : await open()
     // 권한이 막 풀렸을 수 있다 — 기준 목록을 다시 센다(SDK:RULE-SRC-DEVICE-WATCH)
     if (source !== 'screen') void this.observe('capture').catch(() => undefined)
@@ -462,13 +508,14 @@ export class MediaRegistry {
       const hint = o.encoding?.contentHint ?? this.cfg.screenShare.contentHint
       if (hint) track.contentHint = hint
     }
-    return new LocalCore(this, kind, source, track, owner, deviceId ? { ...o, deviceId } : o)
+    const { deviceId: _d, facingMode: _f, ...rest } = o
+    return new LocalCore(this, kind, source, track, owner, rest, choice)
   }
 
   /** 예외 경로 — SDK 가 소스를 못 잡는 트랙(캔버스 · 파일) · owner external(장치 수명 관리 대상 아님) */
   external(kind: 'audio' | 'video', source: Source, track: MediaStreamTrack, o: TrackOptions): LocalCore {
     if (kind === 'audio' && track.readyState === 'live') this.micOpened('external')
-    return new LocalCore(this, kind, source, track, 'external', o)
+    return new LocalCore(this, kind, source, track, 'external', o, {})
   }
 
   /** 전부 아니면 전무 — 하나가 실패하면 획득한 것은 정지하고 그 kind 로 reject · owner app */
@@ -498,12 +545,12 @@ export class MediaRegistry {
     await this.watchChain
     const list = await enumerate()
     if (t.ended || t.track !== gone) return
-    const kind = t.kind === 'audio' ? 'audioinput' : 'videoinput'
-    const plan = followPlan({ kind, on: gone.getSettings?.().deviceId, pref: this.preferred[kind], list, diff: diffDevices(this.lastDevices, list) })
+    const kind = inputOf(t.kind)
+    const plan = followPlan({ kind, on: gone.getSettings?.().deviceId, pref: t.choice.deviceId, list, diff: diffDevices(this.lastDevices, list) })
     if (list.some((d) => d.kind === kind)) {
       if (plan.act !== 'switch' || plan.why === 'added' || plan.why === 'back') { t.seized('ended'); return }
       if (t.allowedNow()) {
-        try { await t.switchTo(null); return } catch (e) { if (e instanceof Fault && e.name === 'DEVICE_IN_USE') { t.seized('ended'); return } }
+        try { await t.follow(null); return } catch (e) { if (e instanceof Fault && e.name === 'DEVICE_IN_USE') { t.seized('ended'); return } }
       }
     }
     await t.stop('device_lost')
@@ -527,12 +574,12 @@ export class MediaRegistry {
   private async devicesChanged(list: MediaDeviceInfo[], diff: DeviceDiff, cause: WatchCause): Promise<void> {
     for (const t of [...this.tracks]) {
       if (t.owner !== 'sdk' || t.source === 'screen' || t.ended || !t.allowedNow()) continue
-      const kind = t.kind === 'audio' ? 'audioinput' : 'videoinput'
-      const plan = followPlan({ kind, on: t.track.getSettings?.().deviceId, pref: this.preferred[kind], list, diff })
+      const kind = inputOf(t.kind)
+      const plan = followPlan({ kind, on: t.track.getSettings?.().deviceId, pref: t.choice.deviceId, list, diff })
       if (plan.act === 'stay') continue
       this.book.record('PUB', t.key, t.st.ps, t.st.ps, 'SDK.device_follow', plan.act === 'lost' ? 'lost' : `${plan.why}:${cause}`)
       if (plan.act === 'lost') { await t.stop('device_lost'); continue }
-      try { await t.switchTo(plan.to) } catch { /* 다음 사건에 다시 */ }
+      try { await t.follow(plan.to) } catch { /* 다음 사건에 다시 */ }
     }
     this.deviceEvents.emit('change', { added: diff.added, removed: diff.removed, list })
   }

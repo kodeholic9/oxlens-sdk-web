@@ -15,6 +15,7 @@ import { DEFAULTS } from '../gen/sdk_defaults.js'
 import { LADDER } from '../gen/session_client.js'
 import type { LinkCore } from '../link/core.js'
 import type { MediaRegistry, PubRoom } from './registry.js'
+import { choiceIn, choose, mergeOptions, openWith, type Choice } from './choice.js'
 import { outBlock, type Hold, type OutBlock } from '../room/hold.js'
 
 export type Owner = 'app' | 'sdk' | 'external'
@@ -167,6 +168,10 @@ export class LocalCore {
   /** 진행 중인 장치 다시 열기 — 겹치면 같이 기다린다 */
   private reopening: Promise<void> | null = null
   opts: TrackOptions
+  /** 앱이 고른 장치 — 켤 때의 명시 선택에서 시작한다 · 앱 조작만 적는다(SDK:RULE-SRC-DEVICES) */
+  choice: Choice
+  /** 지금 쥔(또는 마지막에 쥔) 장치 트랙을 열 때의 choice — 다르면 그 뒤에 앱이 다시 골랐다 */
+  private openedFor: Choice
   /** 외부 소스가 걸린 동안 보관하는 자기 장치 트랙(replaceSource — cold 미적용) */
   private deviceTrack: MediaStreamTrack | null = null
   /** 음소거로 캡처를 멈춘 카메라를 풀 때 먼저 잡을 장치(SDK:RULE-SRC-CAMERA-MUTE) */
@@ -196,12 +201,14 @@ export class LocalCore {
   /** 마지막 데우기 — 시각 · 걸린 ms · 그때 잡힌 장치(SDK:IMPL-DIAG-PROBE pub_tracks warm) */
   lastWarm: { readonly at: number; readonly ms: number; readonly label: string; readonly deviceId: string | null } | null = null
 
-  constructor(readonly media: MediaRegistry, kind: 'audio' | 'video', source: Source, track: MediaStreamTrack, owner: Owner, opts: TrackOptions) {
+  constructor(readonly media: MediaRegistry, kind: 'audio' | 'video', source: Source, track: MediaStreamTrack, owner: Owner, opts: TrackOptions, choice: Choice = {}) {
     this.kind = kind
     this.source = source
     this.track = track
     this.owner = owner
     this.opts = opts
+    this.choice = choice
+    this.openedFor = choice
     this.simulcast = kind === 'video' && source === 'camera' && opts.simulcast === true
     this.coldTimer = new Timer(media.cfg.wakeDetectMs)
     this.retell = new Timer(media.cfg.wakeDetectMs)
@@ -399,10 +406,30 @@ export class LocalCore {
     return run
   }
 
-  /** 장치 열기 — 명시 선택 · 놓은 카메라의 장치 · 쥐고 있던 장치 · 자동 순(cold 는 쥔 것이 없다) · 열렸어도 먹통이거나 남이 쥐고 있으면 뺏긴 것이다(device `DEVICE_IN_USE`) */
+  /** 켜기로 다시 연다 — 그 켜기에 준 것을 이 트랙의 것 위에 적고 그것으로 연다(SDK:RULE-SRC-SEIZED) */
+  async reenable(o: TrackOptions): Promise<void> {
+    const { opts, ignored } = mergeOptions(this.opts, o)
+    if (ignored.length) this.media.log.info('다시 켜기로 바꾸지 못하는 옵션은 무시한다', { track: this.key, ignored })
+    this.opts = opts
+    if (choiceIn(o)) { this.media.choiceFor(this.kind, o); this.choice = choose(this.choice, choiceIn(o)) }
+    await this.reopen('enable')
+    if (o.encoding) await this.locked(() => this.encodeNow())
+  }
+
+  /** 쥐고 있던 장치 — 그 뒤에 앱이 다시 골랐으면 없다 · cold 로 반납한 것은 없다 */
+  private get heldDevice(): string | undefined {
+    if (this.openedFor !== this.choice) return undefined
+    return this.resumeDevice ?? (this.power === 'live' ? this.track.getSettings?.().deviceId : undefined)
+  }
+
+  /** 다시 열 때 잡을 것 — 앱이 고른 것 · 쥐고 있던 장치 · 기본값 순 */
+  private get wanted(): Choice { return this.pickOf(this.choice, this.heldDevice) }
+  private pickOf(choice: Choice, held: string | undefined): Choice { return openWith({ choice, held, base: this.media.baseOf(this.kind), present: (id) => this.media.present(this.kind, id) }) }
+
+  /** 장치 열기 — wanted 로 · 열렸어도 먹통이거나 남이 쥐고 있으면 뺏긴 것이다(device `DEVICE_IN_USE`) */
   private async openDevice(): Promise<MediaStreamTrack> {
     try {
-      const t = await this.acquireAgain(this.opts.deviceId ?? this.resumeDevice ?? (this.power === 'live' ? this.track.getSettings?.().deviceId : undefined))
+      const t = await this.acquireAgain(this.wanted)
       if (!t.muted) return t
       t.stop()
       throw new Fault({ code: 0, name: 'DEVICE_IN_USE', category: 'device', permanent: false, details: { kind: this.kind } })
@@ -1015,9 +1042,13 @@ export class LocalCore {
       if (this.ended) throw closedFault()
       if (e.codec !== undefined) throw stateFault('STATE_CODEC_FIXED')
       this.opts = { ...this.opts, encoding: { ...(this.opts.encoding ?? {}), ...e } }
-      const sender = this.sender
-      if (sender) await this.applyEncoding(sender)
+      await this.encodeNow()
     })
+  }
+
+  private async encodeNow(): Promise<void> {
+    const sender = this.sender
+    if (sender) await this.applyEncoding(sender)
   }
 
   // ── Source — 장치 트랙 · 소유권 · 교체 ───────────────────────────────
@@ -1026,6 +1057,7 @@ export class LocalCore {
   replaceSource(t: MediaStreamTrack | null): Promise<void> {
     return this.locked(async () => {
       if (this.ended) throw closedFault()
+      let failed: { e: unknown } | null = null
       if (t) {
         if (this.owner === 'sdk' && !this.deviceTrack) this.deviceTrack = this.track
         this.track = t
@@ -1037,6 +1069,8 @@ export class LocalCore {
         this.track = this.deviceTrack
         this.deviceTrack = null
         this.owner = 'sdk'
+        // 맡겨 둔 사이 앱이 장치를 다시 골랐다 — 그것을 잡아 얹는다 · 못 잡으면 보관하던 장치로 돌아가고 그 까닭으로 거절한다
+        if (this.openedFor !== this.choice) await this.swap(() => this.wanted).catch((e: unknown) => { failed = { e } })
         // 맡겨 둔 사이 장치를 뺏겼다
         if (this.power === 'live' && (this.track.readyState === 'ended' || this.track.muted === true)) this.seized('source')
         // 놓은 카메라인데 그 사이 막음이 풀렸다 — 같은 장치를 다시 잡는다(SDK:RULE-SRC-CAMERA-MUTE)
@@ -1046,35 +1080,45 @@ export class LocalCore {
       this.syncOut('source')
       const sender = this.sender
       if (sender && this.gate) await sender.replaceTrack(this.track)
+      if (failed) throw (failed as { e: unknown }).e
     })
   }
 
-  /** 장치 전환 — sdk 소유만 · replaceTrack 이라 SSRC 보존 · null 이면 OS 기본(자동) · cold · 음소거로 캡처를 멈춘 카메라면 저장 제약만 바꾼다(다음 데우기 · 풀기가 잡는다) */
-  switchTo(deviceId: string | null): Promise<void> {
-    return this.locked(async () => {
-      if (this.owner !== 'sdk' || this.ended) return
-      const { deviceId: _was, ...rest } = this.opts
-      this.opts = deviceId ? { ...rest, deviceId } : rest
-      if (this.power === 'released') this.resumeDevice = undefined
-      if (!switchNow(this.power) || this.capture !== 'active') { this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.device_store', this.capture !== 'active' ? this.capture : this.power); return }
-      const next = await this.acquireAgain(deviceId ?? undefined)
-      // 여는 사이 끝났거나 음소거 · 멈춤이 카메라를 놓았다 — 늦게 열린 장치를 쥐지 않는다(고른 값은 다시 열 때 쓴다)
-      if (this.ended || this.power === 'released') { next.stop(); this.resumeDevice = undefined; return }
-      const old = this.track
-      this.track = next
-      this.watchTrack(next)
-      this.applyEnabled()
-      const sender = this.sender
-      if (sender && this.gate) await sender.replaceTrack(next)
-      old.stop()
-      this.syncOut('device')
-    })
+  /** 앱이 장치를 다시 골랐다(choice 는 부른 쪽이 적었다) — 그것으로 다시 연다 · 앱 소스를 내보내는 동안은 적어 둔 채 돌아올 때(replaceSource) 연다 */
+  reselect(): Promise<void> { return this.locked(() => this.swap(() => this.wanted)) }
+
+  /** 장치 바뀜을 따라간다(자동) — to = 그 장치 · null = 자동 · 앱이 고른 것(choice)은 건드리지 않는다 · 방향은 앱이 정한 것으로 */
+  follow(to: string | null): Promise<void> {
+    const { deviceId: _d, ...facing } = this.choice
+    return this.locked(() => this.swap(() => this.pickOf(facing, to ?? undefined)))
   }
 
-  private async acquireAgain(deviceId?: string): Promise<MediaStreamTrack> {
-    const open = (): Promise<MediaStreamTrack> => capture({ kind: this.kind, screen: this.source === 'screen', deviceId: deviceId ?? this.opts.deviceId, constraints: this.media.constraintsFor(this.kind, this.source, this.profile, this.opts), timeoutMs: this.opts.timeoutMs ?? this.media.cfg.deviceAcquireTimeoutMs })
+  /** 장치 전환 — sdk 소유만 · replaceTrack 이라 SSRC 보존 · 캡처를 멈춘 동안(cold · 놓은 카메라 · 뺏김)은 지금 열지 않는다(다음 데우기 · 풀기가 고른 것으로 잡는다) */
+  private async swap(pick: () => Choice): Promise<void> {
+    if (this.owner !== 'sdk' || this.ended) return
+    if (this.power === 'released') this.resumeDevice = undefined
+    if (!switchNow(this.power) || this.capture !== 'active') { this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.device_store', this.capture !== 'active' ? this.capture : this.power); return }
+    // 음소거 중에 앱 소스를 걷은 카메라 — 곧 놓는다
+    if (this.releasesOnMute && this.blocked !== null) return
+    const next = await this.acquireAgain(pick())
+    // 여는 사이 끝났거나 음소거 · 멈춤이 카메라를 놓았다 — 늦게 열린 장치를 쥐지 않는다(고른 값은 다시 열 때 쓴다)
+    if (this.ended || (this.power as Power) === 'released') { next.stop(); this.resumeDevice = undefined; return }
+    const old = this.track
+    this.track = next
+    this.watchTrack(next)
+    this.applyEnabled()
+    const sender = this.sender
+    if (sender && this.gate) await sender.replaceTrack(next)
+    old.stop()
+    this.syncOut('device')
+  }
+
+  private async acquireAgain(pick: Choice): Promise<MediaStreamTrack> {
+    const { choice } = this
+    const open = (): Promise<MediaStreamTrack> => capture({ kind: this.kind, screen: this.source === 'screen', deviceId: pick.deviceId, constraints: this.media.constraintsFor(this.kind, this.source, this.profile, this.opts, pick), timeoutMs: this.opts.timeoutMs ?? this.media.cfg.deviceAcquireTimeoutMs })
     const t = this.kind === 'video' && this.source === 'camera' ? await this.media.openCamera(open) : await open()
     if (this.kind === 'audio') this.media.micOpened('regrab')
+    this.openedFor = choice
     return t
   }
 
@@ -1096,7 +1140,7 @@ export class LocalCore {
     const run = this.locked(async () => {
       if (!this.holdsMic) return
       const old = this.track
-      const next = await this.acquireAgain(this.opts.deviceId ?? old.getSettings?.().deviceId)
+      const next = await this.acquireAgain(this.wanted)
       if (!this.holdsMic || this.track !== old) { next.stop(); return }
       this.track = next
       this.watchTrack(next)
@@ -1120,12 +1164,8 @@ export class LocalCore {
     this.startCold(keep ?? this.media.coldAfter)
   }
 
-  /** 다시 부를 때까지 이 값으로 센다 · 0 = 클라이언트 값(createClient micColdAfterMs)으로 되돌린다 */
-  keepWarm(ms: number): void {
-    if (this.duplex !== 'half') return
-    this.media.keepWarmMs = ms > 0 ? ms : null
-    this.armCold()
-  }
+  /** 시계 값이 바뀌었다(ptt.keepWarm) — 새 값으로 다시 건다 */
+  rearm(): void { this.armCold() }
 
   /** Infinity(setTimeout 상한을 넘는 값)는 시계를 걸지 않는다 — 걸면 setTimeout 이 곧바로 쏜다 */
   private startCold(ms: number): void {
