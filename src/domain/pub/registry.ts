@@ -273,7 +273,10 @@ export class MediaRegistry {
   }
 
   /** AFF pub.no_room — 갈 방이 없다(연:RULE-AFF-NO-ROOM) */
-  noRoom(): void { for (const t of [...this.tracks]) t.noRoom() }
+  noRoom(): void {
+    this.stranded.length = 0
+    for (const t of [...this.tracks]) t.noRoom()
+  }
 
   /** 그 서버에 누름을 받을 방이 있다 — 없으면 데울 데가 없다(SDK:RULE-FLR-MIC-POWER) */
   pressableOn(sfuId: string | null): boolean { return [...this.rooms.values()].some((r) => r.sfuId === sfuId && r.hold === null) }
@@ -427,11 +430,22 @@ export class MediaRegistry {
   moveIn(roomId: string | null): void {
     const room = roomId === null ? null : this.pubRoom(roomId)
     for (const t of [...this.tracks]) t.moveIn(room)
+    for (const at of this.stranded.splice(0)) if (room && room.sfuId === at.sfuId && !this.asked(at) && !this.byTrackId(at.trackId)?.published) this.unpublish({ trackId: at.trackId, mid: at.mid, sfuId: at.sfuId, roomId: room.id })
   }
 
   /** 보내고 응답을 기다리는 add · remove(지목한 track_id) — 끝난 트랙의 것도 든다 */
   readonly adding = new Set<SentAdd>()
   private readonly removing = new Set<string>()
+  /** 발언 방을 옮기는 답을 기다리다 방을 잃은 발행 — 서버가 이미 새 방으로 옮겼을 수 있어 그 답이 정한다: 옮겨졌으면(pub.move_in) 새 방에서 지우고 · 갈 방이 없으면(pub.no_room) 방과 함께 정리됐다(연:RULE-AFF-NO-ROOM) */
+  private readonly stranded: Standing[] = []
+
+  /** 방을 잃은 발행 — 옮기는 중일 때만 적어 둔다 */
+  strand(at: Standing): void { if (this.aff.moving) this.stranded.push(at) }
+
+  /** 그 발행의 응답을 기다린다 — remove 이거나 같은 송신 자리의 add(서버는 같은 자리의 add 에 이미 선 발행으로 답한다) */
+  private asked(at: Standing): boolean {
+    return this.removing.has(at.trackId) || [...this.adding].some((a) => a.mid === at.mid && a.sfuId === at.sfuId)
+  }
 
   /** 서버에 선 발행을 지운다 — 그 방에서 이미 나왔으면 서버가 함께 정리했다(남은 반이중이면 그 서버에서 들어가 있는 방으로 지목한다 · 연:RULE-PUB-REMOVE-FORM) ·
    *  기한을 넘기면 다시 보낸다(멱등 · 연:RULE-TRN-REQ-ABANDON) · 본문은 보낼 때마다 그때의 지목 방 · join_id 로 새로 짓는다 */
@@ -439,7 +453,7 @@ export class MediaRegistry {
     const own = this.joinIdIn(at.roomId).join_id
     const here = this.joinedIn(at.roomId) && (at.joinId === undefined || own === at.joinId) ? at.roomId : null
     const link = at.sfuId === null ? undefined : this.links.get(at.sfuId)
-    if (here === null || !link) { this.log.info('remove 를 보내지 않는다 — 그 방에서 이미 나왔다', { track: at.trackId, room: at.roomId }); return }
+    if (here === null || !link) { this.strand(at); this.log.info('remove 를 보내지 않는다 — 그 방에서 이미 나왔다', { track: at.trackId, room: at.roomId }); return }
     this.removing.add(at.trackId)
     link.request('PUBLISH_TRACKS', { action: 'remove', room_id: here, ...this.joinIdIn(here), track_ids: [at.trackId] })
       .then((r) => { this.removing.delete(at.trackId); done(r) }, (e: unknown) => { this.removing.delete(at.trackId); if (expired(e)) this.unpublish(at, done) })
@@ -457,8 +471,8 @@ export class MediaRegistry {
     }
     for (const p of pubs) {
       const sfuId = this.rooms.get(p.room_id)?.sfuId ?? null
-      const mine = this.removing.has(p.track_id) || this.ownsTrack(p.track_id) || [...this.adding].some((a) => a.mid === p.mid && a.sfuId === sfuId)
-      if (!mine) this.unpublish({ trackId: p.track_id, sfuId, roomId: p.room_id })
+      const at = { trackId: p.track_id, mid: p.mid, sfuId, roomId: p.room_id }
+      if (!this.ownsTrack(p.track_id) && !this.asked(at)) this.unpublish(at)
     }
   }
 
@@ -645,6 +659,7 @@ export class MediaRegistry {
   /** 세션이 끝났다(client.close() · SDK 의 포기) — 통보는 LEAVE 하나(이미 나갔다) · 로컬만 내린다 · SDK 가 연 장치만 놓는다: 앱 소유 획득 트랙과 앱이 넣은 external 은 그대로(SDK:RULE-MOD-TEARDOWN) */
   closeForApp(): void {
     for (const t of [...this.tracks]) t.dispose(t.owner !== 'app')
+    this.stranded.length = 0
     this.shut = true
     this.closeLead('close')
     this.watchDevices(false)

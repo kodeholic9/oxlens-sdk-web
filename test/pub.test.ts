@@ -13,7 +13,7 @@ import * as PUB from '../src/domain/gen/publish_client.js'
 import * as PBn from '../src/domain/gen/pub_binding.js'
 import * as PB from '../src/domain/gen/ptt_binding.js'
 import { Op, type TrackEntry } from '../src/internal/wire/ws.js'
-import { createClient, OxLensError, type LocalTrack } from '../src/index.js'
+import { createClient, OxLensError, type LocalTrack, type Room } from '../src/index.js'
 import type { LocalCore } from '../src/domain/pub/local.js'
 import { ft, nav, dev, pubUp, answerAdd, answerAff, answerLast, pubReqs, settlePublish, mic, halfMic, grant, ungrant, wire, type FT, type Gum, type FakeSender, type X, type PubPeer } from './_pub.js'
 import * as Mbcp from '../src/internal/flr/mbcp.js'
@@ -382,6 +382,114 @@ test('연:RULE-PUB-REVOKED 4 · 연:RULE-AFF-SWITCH-TRACKS — 같은 서버의 
   assert.deepEqual([pubReqs(x, 'add').length, pubReqs(x, 'remove').length], [adds, 0], '재발행 0')
   await note(x.r, Op.TRACK_EVENT, { action: 'remove', room_id: 'r1', tracks: [mine('t-mic')], version: vers((x.r.core.rooms.get('r1')!.st.cseq as number) + 1) }); await tick()
   assert.deepEqual([ended, t.state, dev.readyState], [['revoked'], 'idle', 'ended'], '반대쪽 — 진짜 회수는 끝난다')
+})
+
+// 같은 서버에서 옮기는 답을 기다리는 사이 옛 방을 나간다 — 서버는 옮기기를 먼저 처리해 내 발행을 새 방에 두었다
+async function strandUp(who: 'half' | 'full' | 'both'): Promise<X & { ends: string[]; r2: Room }> {
+  const x = await pubUp()
+  const ends: string[] = []
+  const hear = (name: string, t: LocalTrack | undefined): void => { t?.on('ended', (e) => ends.push(`${name}:${e.reason}`)) }
+  if (who !== 'full') { await halfMic(x); hear('half', x.r.c.media.tracks.find((t) => t.duplex === 'half')) }
+  if (who !== 'half') hear('full', await mic(x))
+  const r2 = await enter(x.r, 'r2', { pub: 'r1' })
+  return { ...x, ends, r2 }
+}
+const removed = (x: X): string[] => pubReqs(x, 'remove').map((b) => `${b.room_id}:${b.track_ids!.join()}`).sort()
+
+for (const [who, ids] of [['half', ['t-half']], ['full', ['t-mic']], ['both', ['t-half', 't-mic']]] as const) {
+  test(`연:RULE-AFF-NO-ROOM — 같은 서버에서 옮기는 답 전에 옛 방을 나가면 트랙은 끝나고, 옮겨졌다는 답이 오면 새 방에 남은 발행을 지운다(${who})`, async () => {
+    const x = await strandUp(who)
+    const sw = x.r.c.setSpeakingRoom('r2'); await tick()
+    const l = x.room.leave(); await tick()
+    assert.deepEqual([x.ends.sort(), removed(x)], [ids.map((i) => `${i === 't-half' ? 'half' : 'full'}:no_speaking_room`).sort(), []], '나가는 순간 끝난다 · 답 전에는 지우지 않는다')
+    x.r.ws.answer(x.r.ws.last(Op.AFFILIATION), { sub_rooms: ['r1', 'r2'], pub_room: 'r2', cause: 'user' }); await tick(5)
+    x.r.ws.answer(leaveFrame(x.r.ws, 'r1'), {}); await l; await sw; await tick(5)
+    for (let i = 0; i < 3; i++) { answerLast(x, Op.PUBLISH_TRACKS, { action: 'remove' }); await tick(5) }
+    assert.deepEqual([removed(x), x.r.c.speakingRoom?.id], [ids.map((i) => `r2:${i}`), 'r2'], '새 방에서 하나씩 지운다')
+  })
+}
+
+test('연:RULE-AFF-NO-ROOM — 올리는 답과 옮기는 답이 다 오기 전에 나가도 새 방에 남은 발행을 지운다', async () => {
+  const x = await pubUp()
+  await enter(x.r, 'r2', { pub: 'r1' })
+  const on = x.r.c.media.enableMicrophone().catch(() => undefined); await tick(); await drain(x.r)
+  const sw = x.r.c.setSpeakingRoom('r2'); await tick()
+  const l = x.room.leave(); await tick()
+  answerAdd(x, 't-late'); await tick(5)
+  x.r.ws.answer(x.r.ws.last(Op.AFFILIATION), { sub_rooms: ['r1', 'r2'], pub_room: 'r2', cause: 'user' }); await tick(5)
+  x.r.ws.answer(leaveFrame(x.r.ws, 'r1'), {}); await l; await sw; await on; await tick(5)
+  assert.deepEqual(removed(x), ['r2:t-late'])
+})
+
+test('연:RULE-AFF-NO-ROOM 이웃 — 답 뒤에 나가기 · 옮기기 거절 · 나갔다 다시 들어오기 · 서버를 건너는 옮기기 · 새 방에서 다시 켬', async () => {
+  const seen: Record<string, unknown> = {}
+  { // 답 뒤에 나가기 — 마이크는 새 방에서 산다
+    const x = await strandUp('full')
+    const sw = x.r.c.setSpeakingRoom('r2'); await tick()
+    await answerAff(x, ['r1', 'r2'], 'r2'); await sw
+    const l = x.room.leave(); await tick(); x.r.ws.answer(leaveFrame(x.r.ws, 'r1'), {}); await l; await tick(5)
+    seen['답 뒤'] = [x.ends, removed(x), x.r.c.media.tracks.map((t) => t.state)]
+  }
+  { // 옮기기 거절 — 서버가 나가기와 함께 정리했다
+    const x = await strandUp('full')
+    const sw = x.r.c.setSpeakingRoom('r2').catch((e: OxLensError) => e.code); await tick()
+    const l = x.room.leave(); await tick()
+    answerLast(x, Op.AFFILIATION, FAIL(2006, 'NOT_AUTHORIZED', { denied: ['publish_audio'] }), false); await tick(5)
+    x.r.ws.answer(leaveFrame(x.r.ws, 'r1'), {}); await l; await tick(5)
+    const again = x.r.c.setSpeakingRoom('r2'); await tick(); x.r.ws.answer(x.r.ws.last(Op.AFFILIATION), { sub_rooms: ['r2'], pub_room: 'r2', cause: 'user' }); await again; await tick(5)
+    seen['거절'] = [x.ends, removed(x), await sw]
+  }
+  { // 나갔다 다시 들어오기 — 새 방의 것만 지운다
+    const x = await strandUp('full')
+    const sw = x.r.c.setSpeakingRoom('r2'); await tick()
+    const l = x.room.leave(); await tick()
+    x.r.ws.answer(x.r.ws.last(Op.AFFILIATION), { sub_rooms: ['r1', 'r2'], pub_room: 'r2', cause: 'user' }); await tick(5)
+    x.r.ws.answer(leaveFrame(x.r.ws, 'r1'), {}); await l; await sw; await tick(5)
+    answerLast(x, Op.PUBLISH_TRACKS, { action: 'remove' }); await tick(5)
+    await enter(x.r, 'r1', { pub: 'r2', jid: 'j-again' }); await tick(5)
+    seen['다시 들어옴'] = [x.ends, removed(x), x.r.c.speakingRoom?.id]
+  }
+  { // 서버를 건너는 옮기기 — 옛 서버의 것은 옮기며 이미 지웠다
+    const x = await strandUp('full')
+    await enter(x.r, 'r3', { sc: SB, pub: null }); wire(x.r, SB, x.log)
+    const sw = x.r.c.setSpeakingRoom('r3').catch(() => undefined); await tick()
+    const l = x.room.leave(); await tick()
+    x.r.ws.answer(x.r.ws.last(Op.AFFILIATION), { sub_rooms: ['r1', 'r2'], pub_room: null, cause: 'user' }); await tick(5)
+    answerLast(x, Op.PUBLISH_TRACKS, { action: 'remove' }); await tick(5)
+    x.r.ws.answer(leaveFrame(x.r.ws, 'r1'), {}); await l; await tick(5)
+    if (x.r.c.speakingRoom === null) { x.r.ws.answer(x.r.ws.last(Op.AFFILIATION), { sub_rooms: ['r3'], pub_room: 'r3', cause: 'user' }); await tick(5) }
+    await sw
+    seen['서버 건넘'] = [x.ends, removed(x), x.r.c.speakingRoom?.id]
+  }
+  { // 앱이 쥔 트랙 — 핸들은 남고 서버의 것은 지운다
+    const x = await pubUp()
+    const [t] = await x.r.c.media.acquire({ microphone: true })
+    const on = x.r.c.media.publish(t!); await settlePublish(x, 't-app'); await on
+    await enter(x.r, 'r2', { pub: 'r1' })
+    const sw = x.r.c.setSpeakingRoom('r2'); await tick()
+    const l = x.room.leave(); await tick()
+    x.r.ws.answer(x.r.ws.last(Op.AFFILIATION), { sub_rooms: ['r1', 'r2'], pub_room: 'r2', cause: 'user' }); await tick(5)
+    x.r.ws.answer(leaveFrame(x.r.ws, 'r1'), {}); await l; await sw; await tick(5)
+    seen['앱이 쥔 것'] = [t!.state, removed(x)]
+  }
+  { // 새 방에서 다시 켠 것이 같은 송신 자리를 되썼다 — 서버가 앞의 발행으로 답하니 지우지 않는다
+    const x = await strandUp('half')
+    const sw = x.r.c.setSpeakingRoom('r2'); await tick()
+    const l = x.room.leave(); await tick()
+    const on = x.r2.ptt.enable(); await tick(); await drain(x.r)
+    x.r.ws.answer(x.r.ws.last(Op.AFFILIATION), { sub_rooms: ['r1', 'r2'], pub_room: 'r2', cause: 'user' }); await tick(5)
+    x.r.ws.answer(leaveFrame(x.r.ws, 'r1'), {}); await l; await sw; await tick(5)
+    answerAdd(x, 't-half'); await on; await tick(5)
+    seen['다시 켬'] = [x.ends, removed(x), x.r.c.media.tracks.map((t) => t.trackId)]
+  }
+  assert.deepEqual(seen, {
+    '답 뒤': [[], [], ['sending']],
+    '거절': [['full:no_speaking_room'], [], 2006],
+    '다시 들어옴': [['full:no_speaking_room'], ['r2:t-mic'], 'r2'],
+    '서버 건넘': [[], ['r1:t-mic'], 'r3'],
+    '앱이 쥔 것': ['idle', ['r2:t-app']],
+    '다시 켬': [['half:no_speaking_room'], [], ['t-half']],
+  })
 })
 
 test('연:RULE-ROOM-JOIN-START 2 — 말하던 채 같은 서버의 다른 방에 talk 로 들어가도(select:false 입장 뒤 전환) 켜 둔 전이중은 산다', async () => {

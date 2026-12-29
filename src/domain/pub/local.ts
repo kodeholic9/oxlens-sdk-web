@@ -85,7 +85,7 @@ type Args<K extends Entry> = (typeof PBn.ENTRY)[K] extends (s: PUB.St, ...a: inf
 interface Waiter { resolve: () => void; reject: (f: Fault) => void }
 
 /** 서버에 선 발행 하나의 지목 — 그 발행의 서버 · 방 · 반이중 · joinId = 그때의 입장(없으면 지금 것 · 연:RULE-PUB-REMOVE-FORM) */
-export interface Standing { readonly trackId: string; readonly sfuId: string | null; readonly roomId: string; readonly joinId?: string }
+export interface Standing { readonly trackId: string; readonly mid: string; readonly sfuId: string | null; readonly roomId: string; readonly joinId?: string }
 
 /** 보내고 응답을 기다리는 add — 늦은 응답은 이것으로 지목해 지운다(그 사이 트랙의 송신 자리 · 방이 바뀌어도) */
 export interface SentAdd { readonly mid: string; readonly sfuId: string | null; readonly roomId: string; readonly joinId?: string }
@@ -261,7 +261,7 @@ export class LocalCore {
   get outBlock(): OutBlock { return this.blockOf(this.capture !== 'active', this.hold) }
   private blockOf(taken: boolean, hold: Hold): OutBlock { return outBlock({ muted: this.muted, half: this.st.half, taken, hold }) }
   /** 서버에 선 발행이 있다 */
-  private get published(): boolean { return this.st.ps === 'REGISTERED' || this.st.ps === 'SENDING' }
+  get published(): boolean { return this.st.ps === 'REGISTERED' || this.st.ps === 'SENDING' }
 
   // ── 장치의 주인이 읽는 것(SDK:RULE-SRC-DEVICE-OWNER 판정표) ─────
 
@@ -564,7 +564,7 @@ export class LocalCore {
         if (expired(e) && pid === this.st.req) this.enter('reqExpired', 'PUBLISH_TRACKS.expired', [], closedFault(REQ_EXPIRED))
       })
     } else {
-      const at = this.toUndo ?? (this.trackId && this.roomId ? { trackId: this.trackId, sfuId: this.sfuId, roomId: this.roomId } : null)
+      const at = this.toUndo ?? this.standing
       if (at) this.media.unpublish(at, (r) => this.reply(r.ok, r.body, 'remove', 0))
     }
   }
@@ -595,7 +595,7 @@ export class LocalCore {
         // 내린 뒤 늦게 온 응답의 track_id 는 지우는 데만 쓴다 — 지금 발행의 것으로 적지 않는다
         const mine = pid === this.st.req && this.st.ps === 'STAGED' && !this.st.nego && this.st.want
         if (mine) { if (id !== undefined) this.trackId = id; this.toldFresh() }
-        else if (id !== undefined) this.toUndo = { trackId: id, sfuId: sent.sfuId, roomId: sent.roomId, ...(sent.joinId === undefined ? {} : { joinId: sent.joinId }) }
+        else if (id !== undefined) this.toUndo = { trackId: id, mid: sent.mid, sfuId: sent.sfuId, roomId: sent.roomId, ...(sent.joinId === undefined ? {} : { joinId: sent.joinId }) }
       }
       this.enter('pubRes', `PUBLISH_TRACKS.${action}`, [{ action, code: 0, part: 'res', pid }, this.media.aff.nowhere, this.waiter !== null])
       this.toUndo = null
@@ -767,8 +767,16 @@ export class LocalCore {
   /** ROOM pub.room_gone · pub.room_left · pub.room_down — 발행한 방을 잃었다(연:RULE-AFF-NO-ROOM) · again = SDK 가 그 방에 다시 들어가는 중이다 */
   roomGone(again: boolean, cause: string): void {
     const f = again ? closedFault('TRANSPORT') : stateFault('STATE_NO_SPEAKING_ROOM')
+    const stood = !again && this.published ? this.standing : null
     this.enter('roomGone', cause, [again], f)
+    if (stood) this.media.strand(stood)
   }
+
+  /** 서버에 선 내 발행의 지목 */
+  private get standing(): Standing | null {
+    return this.trackId && this.roomId ? { trackId: this.trackId, mid: this.slot?.mid ?? '', sfuId: this.sfuId, roomId: this.roomId } : null
+  }
+
   /** AFF pub.no_room — 갈 방이 없다(연:RULE-AFF-NO-ROOM) */
   noRoom(): void { if (!this.ended) this.enter('noRoom', 'aff.no_room', [], stateFault('STATE_NO_SPEAKING_ROOM')) }
   /** SES pub.resume_check — 이어받기 응답의 발행 목록 대조 */
