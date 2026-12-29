@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/aff/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 12bb639a06d3e445 · 영역 AFF 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 07c253302b568cd5 · 영역 AFF 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
@@ -46,6 +46,7 @@ export const REACTS = {
   left: ['ROOM:aff.leave'],
   down: ['ROOM:aff.down'],
   joinFailed: ['ROOM:aff.join_failed'],
+  resumeCheck: ['SES:aff.resume_check'],
 } as const
 /** 읽는 것 — 판단이 다른 영역 상태를 읽는 인자(부르는 쪽이 넣는다 · 무엇을 읽는지는 위가 정한다) */
 export const READS = {
@@ -89,8 +90,14 @@ export function deselect(s: St): Step | null {
   return done(s, { ...s, wait: 'DESELECT', want: 'NONE', back: 'NONE' }, 'AFF.C.PUB.deselect', [{ ws: 'AFFILIATION', part: 'req', pub_deselect: s.pub }], [], [], [])
 }
 
-/** AFFILIATION 응답 — ok = 성공 응답 · p = 응답한 서버가 아는 발행 방(그 서버의 방 하나 또는 없음 — 부분 목록) · onPub · onWant = 응답한 서버가 지금 발행 방 · 옮겨 갈 방의 서버다(§[RULE-AFF-CHANGE-PROC] 3 · 4) (받음: AFFILIATION) · 읽는 것: pIn = ROOM.rs */
-export function res(s: St, ok: boolean, p: string, onPub: boolean, onWant: boolean, pIn: boolean): Step {
+/** AFFILIATION 응답 — ok = 성공 응답 · p = 응답한 서버가 아는 발행 방(그 서버의 방 하나 또는 없음 — 부분 목록) · onPub · onWant = 응답한 서버가 지금 발행 방 · 옮겨 갈 방의 서버다(§[RULE-AFF-CHANGE-PROC] 3 · 4) · stray = 이어받기 대조가 낸 빼기의 응답이다(응답은 pid 로 제 요청과 짝지어진다) (받음: AFFILIATION) · 읽는 것: pIn = ROOM.rs */
+export function res(s: St, ok: boolean, p: string, onPub: boolean, onWant: boolean, pIn: boolean, stray: boolean): Step {
+  if (stray) {
+    return done(s, s, 'AFF.C.any.res_stray', [], [], [], [])
+  }
+  if (ok && s.wait === 'DESELECT' && p !== 'NONE' && p !== s.pub && pIn) {
+    return done(s, s, 'AFF.C.PUB.deselect_again', [{ ws: 'AFFILIATION', part: 'req', pub_deselect: p }], [], [], [])
+  }
   if (!ok && s.wait === 'SELECT' && s.from !== 'NONE') {
     return done(s, { ...s, want: s.from, from: 'NONE' }, 'AFF.C.PUB.switch_back', [{ ws: 'AFFILIATION', part: 'req', pub_select: s.from }], ['app.aff_failed'], [], [])
   }
@@ -165,8 +172,11 @@ export function implicit(s: St, r: string, sel: boolean, p: string, onPub: boole
   if (p !== 'NONE' && !pIn) {
     return done(s, s, 'AFF.C.any.implicit_gone', [], [], [], [])
   }
+  if (p !== 'NONE' && s.pub !== p && !onPub) {
+    return done(s, s, 'AFF.C.any.implicit_stray', [{ ws: 'AFFILIATION', part: 'req', pub_deselect: p }], [], [], [])
+  }
   if (p !== 'NONE' && s.pub !== p) {
-    return done(s, { ...s, pub: p }, 'AFF.C.any.implicit_pub', [], ['app.affiliation'], [{ fx: 'floor.pub_away', to: 'FLR', at: 'room' }, { fx: 'floor.pub_select', to: 'FLR', at: 'room' }], [])
+    return done(s, { ...s, wait: 'SELECT', want: s.pub }, 'AFF.C.PUB.implicit_again', [{ ws: 'AFFILIATION', part: 'req', pub_select: s.pub }], [], [], [])
   }
   if (p === 'NONE' && onPub && s.pub !== 'NONE') {
     return done(s, { ...s, pub: 'NONE' }, 'AFF.C.any.implicit_away', [], ['app.affiliation'], [{ fx: 'floor.pub_away', to: 'FLR', at: 'room' }], [])
@@ -217,4 +227,15 @@ export function joinFailed(s: St, r: string): Step {
     return done(s, { ...s, wait: 'NONE', want: 'NONE' }, 'AFF.C.any.join_failed', [], ['app.aff_failed'], [{ fx: 'pub.no_room', to: 'PUB', at: 'all' }], [])
   }
   return done(s, s, 'AFF.C.any.join_failed_other', [], [], [], [])
+}
+
+/** RESUME 성공 — 서버마다 한 번: p = 그 서버가 아는 내 발행 방(응답의 pub_rooms[] · 없으면 NONE) · onPub = 지금 발행 방이 그 서버의 방이다. ★다르면 클라 값을 서버에 다시 보낸다 — 앱은 그 전환이 실패했다고 들었다(응답을 잃었거나 기한을 넘겼다) · 서버 값을 따르면 실패라고 알린 일이 나중에 이루어진다 */
+export function resumeCheck(s: St, p: string, onPub: boolean): Step {
+  if (!onPub && p !== 'NONE' && (p !== s.want || s.wait === 'DESELECT') && p !== s.back) {
+    return done(s, s, 'AFF.C.any.resume_stray', [{ ws: 'AFFILIATION', part: 'req', pub_deselect: p }], [], [], [])
+  }
+  if (onPub && p !== s.pub && s.wait === 'NONE') {
+    return done(s, { ...s, wait: 'SELECT', want: s.pub }, 'AFF.C.PUB.resume_again', [{ ws: 'AFFILIATION', part: 'req', pub_select: s.pub }], [], [], [])
+  }
+  return done(s, s, 'AFF.C.any.resume_same', [], [], [], [])
 }

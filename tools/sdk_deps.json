@@ -128,12 +128,14 @@
   "SES": {
    "relation": [],
    "seam": [
+    "AFF",
     "FLR",
     "LINK",
     "PUB",
     "ROOM"
    ],
    "may_use": [
+    "AFF",
     "FLR",
     "LINK",
     "PUB",

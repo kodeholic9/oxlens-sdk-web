@@ -92,10 +92,10 @@ type Args<K extends Entry> = (typeof PBn.ENTRY)[K] extends (s: PUB.St, ...a: inf
 interface Waiter { resolve: () => void; reject: (f: Fault) => void }
 
 /** 서버에 선 발행 하나의 지목 — 그 발행의 서버 · 방 · 반이중 · joinId = 그때의 입장(없으면 지금 것 · 연:RULE-PUB-REMOVE-FORM) */
-export interface Standing { readonly trackId: string; readonly sfuId: string | null; readonly roomId: string; readonly joinId?: string; readonly half: boolean }
+export interface Standing { readonly trackId: string; readonly sfuId: string | null; readonly roomId: string; readonly joinId?: string }
 
 /** 보내고 응답을 기다리는 add — 늦은 응답은 이것으로 지목해 지운다(그 사이 트랙의 송신 자리 · 방이 바뀌어도) */
-export interface SentAdd { readonly mid: string; readonly sfuId: string | null; readonly roomId: string; readonly joinId?: string; readonly half: boolean }
+export interface SentAdd { readonly mid: string; readonly sfuId: string | null; readonly roomId: string; readonly joinId?: string }
 
 /** 진 요청을 다시 보내는 칸 — 재접속 사다리의 둘째 ~ 넷째(연:RULE-ERR-CLIENT-FAIL-DEFAULT 4) */
 const WAITS = LADDER.waits.slice(1, 4)
@@ -183,6 +183,8 @@ export class LocalCore {
   /** 기다리는 setDuplex() 하나 · 그 요청의 기준 방(발언 방 — SDK:IMPL-PUB-API setDuplex) */
   private duplexWaiter: Waiter | null = null
   private duplexBase: string | null = null
+  /** SDK 가 다시 보낸 전환(이어받기 대조)이 끝나기를 기다리는 setDuplex() 들 */
+  private duplexIdlers: (() => void)[] = []
   private retried3008 = false
   /** 다음 트랜시버 확보는 새 트랜시버로(3008 재시도 한 번) */
   private freshSlot = false
@@ -320,7 +322,7 @@ export class LocalCore {
    *  duplex 전환 응답을 기다리는 동안은 알리지 않는다(반이중이 되면 mute 가 없다 — 응답 뒤 settleDuplex 가 다시 본다) */
   private tell(): void {
     const want = this.blocked !== null || this.released
-    if (this.ended || this.duplexWaiter || this.st.half || !this.published || want === this.told) return
+    if (this.ended || this.st.dset || this.st.half || !this.published || want === this.told) return
     this.tellMuted(want).catch((e: unknown) => {
       this.media.log.info('음소거 알림을 못 보냈다', { track: this.key, muted: want, err: String(e) })
       this.tellAgain(e)
@@ -352,16 +354,11 @@ export class LocalCore {
     this.retell.start(wait, () => this.tell())
   }
 
-  /** 풀기를 알린다 — 일시 오류면 칸 뒤에 다시 · 최대 3회 · 그 사이 음소거했거나 멈췄으면 그만둔다 · 끝내 지면 서버 값을 음소거로 다시 맞추고 던진다 */
+  /** 풀기를 알린다 — 지면 다시 보내지 않고 던진다(SDK:RULE-API-SET-FAIL) · 음소거로 남으니 서버가 적용했을지 모르는 풀기를 음소거로 되돌려 알린다 */
   private async tellOpen(n: number): Promise<void> {
-    for (let i = 0; ; i++) {
-      try { return await this.tellMuted(false) } catch (e) {
-        const wait = retryWait(e, i)
-        if (wait === null) { if (n === this.mutes) { this.retells = 0; this.tellAgain(e) } throw e }
-        await sleep(wait)
-        if (this.ended) throw closedFault()
-        if (n !== this.mutes || this.hold !== null) return
-      }
+    try { await this.tellMuted(false) } catch (e) {
+      if (n === this.mutes) { this.retells = 0; this.tellAgain(e) }
+      throw e
     }
   }
 
@@ -553,9 +550,9 @@ export class LocalCore {
     const w = this.duplexWaiter
     this.duplexWaiter = null
     this.duplexBase = null
-    if (!w) return
     this.tell()
-    if (f) w.reject(f); else w.resolve()
+    if (w) { if (f) w.reject(f); else w.resolve() }
+    for (const r of this.duplexIdlers.splice(0)) r()
   }
 
   /** duplex 전환 응답이 적용됐다(효과 app.duplex → duplexApplied = 기다리던 setDuplex() resolve · 앱 이벤트는 없다 — 속성 state 만, SDK:IMPL-API-EVENT-MAP) — 게이트는 동작이 했다 · 나머지 손잡이(enabled · 프로필 · 전원 · 발언권 표면)는 SDK:RULE-PUB-DUPLEX-SWITCH 표대로 · halfAway = 이 걸음이 반이중을 전이중으로 바꿨다 */
@@ -599,7 +596,7 @@ export class LocalCore {
       if (this.kind === 'video') t['source'] = this.source === 'screen' ? 'screen' : 'camera'
       const jid = this.media.joinIdIn(room)
       const body = { action: 'add', room_id: room, ...jid, tracks: [t as unknown as PublishTrack], ...info.ext }
-      const sent: SentAdd = { mid: info.track.mid, sfuId: this.sfuId, roomId: room, ...(jid.join_id === undefined ? {} : { joinId: jid.join_id }), half: this.st.half }
+      const sent: SentAdd = { mid: info.track.mid, sfuId: this.sfuId, roomId: room, ...(jid.join_id === undefined ? {} : { joinId: jid.join_id }) }
       this.media.adding.add(sent)
       link.request('PUBLISH_TRACKS', body).then((r) => { this.media.adding.delete(sent); this.reply(r.ok, r.body, 'add', pid, sent) }, (e: unknown) => {
         this.media.adding.delete(sent)
@@ -607,23 +604,23 @@ export class LocalCore {
         if (expired(e) && pid === this.st.req) this.enter('reqExpired', 'PUBLISH_TRACKS.expired', [], closedFault(REQ_EXPIRED))
       })
     } else {
-      const at = this.toUndo ?? (this.trackId && this.roomId ? { trackId: this.trackId, sfuId: this.sfuId, roomId: this.roomId, half: this.st.half } : null)
+      const at = this.toUndo ?? (this.trackId && this.roomId ? { trackId: this.trackId, sfuId: this.sfuId, roomId: this.roomId } : null)
       if (at) this.media.unpublish(at, (r) => this.reply(r.ok, r.body, 'remove', 0))
     }
   }
 
-  /** duplex 전환 요청 — 기준 방은 발언 방(TRACK_SET{duplex}) · 응답은 입구 setDuplexRes */
+  /** duplex 전환 요청 — 기준 방은 발언 방(TRACK_SET{duplex}) · 이어받기 대조가 다시 보내는 것은 앱의 호출이 없으니 지금 발언 방 · 응답은 입구 setDuplexRes */
   private sendDuplex(d: PUB.Duplex): void {
     const link = this.link
-    const base = this.duplexBase
-    const fail = (cause: string, f: Fault): void => { this.enter('setDuplexRes', cause, [{ duplex: d, noop: false, part: 'fail', code: typeof f.code === 'number' ? f.code : 0 }], f) }
+    const base = this.duplexBase ?? this.media.aff.speakingRoom ?? this.roomId
+    const fail = (cause: string, f: Fault): void => { this.enter('setDuplexRes', cause, [{ duplex: d, noop: false, part: 'fail' }], f) }
     if (!link || !this.trackId || base === null) { fail('TRACK_SET.local', stateFault('STATE_NOT_PUBLISHED')); return }
     link.request('TRACK_SET', { room_id: base, ...this.media.joinIdIn(base), track_id: this.trackId, duplex: d }).then((r) => {
       if (!r.ok) { const f = fromFailure(r.body); fail(`TRACK_SET.${f.code}`, f); return }
       const b = r.body as TrackSetRes
-      this.enter('setDuplexRes', 'TRACK_SET.res', [{ duplex: b.duplex ?? d, noop: b.noop === true, part: 'res', code: 0 }])
+      this.enter('setDuplexRes', 'TRACK_SET.res', [{ duplex: b.duplex ?? d, noop: b.noop === true, part: 'res' }])
     }, (e: unknown) => {
-      // 기한을 넘겼다 — 확정된 값 그대로 · 서버 값은 이어지는 RESUME 의 publications[] 가 준다(연:RULE-TRN-REQ-ABANDON)
+      // 기한을 넘겼다 — 확정된 값 그대로 · 서버 값은 다음 이어받기가 이 값으로 맞춘다(입구 resumeCheck · 연:RULE-TRN-REQ-ABANDON)
       if (expired(e)) this.enter('reqExpired', 'TRACK_SET.expired', [], closedFault(REQ_EXPIRED))
       else fail('TRACK_SET.closed', closedFault('TRANSPORT'))
     })
@@ -638,7 +635,7 @@ export class LocalCore {
         // 내린 뒤 늦게 온 응답의 track_id 는 지우는 데만 쓴다 — 지금 발행의 것으로 적지 않는다
         const mine = pid === this.st.req && this.st.ps === 'STAGED' && !this.st.nego && this.st.want
         if (mine) { if (id !== undefined) this.trackId = id; this.toldFresh() }
-        else if (id !== undefined) this.toUndo = { trackId: id, sfuId: sent.sfuId, roomId: sent.roomId, ...(sent.joinId === undefined ? {} : { joinId: sent.joinId }), half: sent.half }
+        else if (id !== undefined) this.toUndo = { trackId: id, sfuId: sent.sfuId, roomId: sent.roomId, ...(sent.joinId === undefined ? {} : { joinId: sent.joinId }) }
       }
       this.enter('pubRes', `PUBLISH_TRACKS.${action}`, [{ action, code: 0, part: 'res', pid }])
       this.toUndo = null
@@ -817,10 +814,10 @@ export class LocalCore {
   linkLost(): void { this.enter('linkLost', 'link', [], closedFault('LINK_LOST')) }
   /** 읽는 값 gone — 그 서버의 미디어를 포기한 상태다(위 LINK.ls LOST) */
   private get linkGone(): boolean { return this.link?.state === 'lost' }
-  /** ROOM pub.room_gone · pub.room_left — 발행한 방을 잃었다 · self = 앱이 떠나기 시작했다(전환 응답을 기다리면 그 응답이 정한다 — 연:RULE-PUB-SET-PROC) */
-  roomGone(self: boolean, again: boolean): void {
+  /** ROOM pub.room_gone · pub.room_left · pub.room_down — 발행한 방을 잃었다(연:RULE-AFF-NO-ROOM) · again = SDK 가 그 방에 다시 들어가는 중이다 */
+  roomGone(again: boolean, cause: string): void {
     const f = again ? closedFault('TRANSPORT') : stateFault('STATE_NO_SPEAKING_ROOM')
-    this.enter('roomGone', again ? 'room.down' : self ? 'room.left' : 'room', [self, again], f)
+    this.enter('roomGone', cause, [again], f)
   }
   /** AFF pub.no_room — 갈 방이 없다(연:RULE-AFF-NO-ROOM) */
   noRoom(): void { if (!this.ended) this.enter('noRoom', 'aff.no_room', [], stateFault('STATE_NO_SPEAKING_ROOM')) }
@@ -867,9 +864,9 @@ export class LocalCore {
     this.st = { ...this.st, sfu: this.media.ids.id(`sfu:${room.sfuId ?? ''}`), room: this.media.ids.id(`room:${room.id}`) }
   }
 
-  /** 발언 방이 섰다 — 같은 서버 안에서 옮긴 전이중은 서버가 새 방의 것으로 옮겼다(연:RULE-AFF-SWITCH-TRACKS) · 지목할 방을 그 방으로 맞춘다(연:RULE-PUB-REMOVE-FORM) */
+  /** 발언 방이 섰다 — 같은 서버 안에서 옮기면 서버가 내 발행을 모두 새 방의 것으로 옮겼다(연:RULE-AFF-SWITCH-TRACKS) · 지목할 방을 그 방으로 맞춘다(연:RULE-PUB-REMOVE-FORM) */
   route(room: PubRoom): void {
-    if (this.ended || this.st.half || this.st.mv || room.sfuId !== this.sfuId || this.roomId === room.id) return
+    if (this.ended || this.st.mv || room.sfuId !== this.sfuId || this.roomId === room.id) return
     this.rebind(room)
   }
 
@@ -1027,6 +1024,7 @@ export class LocalCore {
   /** duplex 전환 — 입구 setDuplex(TRACK_SET{duplex}) · 응답 뒤에만 바꾼다 · 재발행 · 재협상 없음(SDK:RULE-PUB-DUPLEX-SWITCH · 위 PUB.C.any.set_duplex) */
   setDuplex(d: 'full' | 'half'): Promise<void> {
     return this.locked(async () => {
+      while (this.st.dset && !this.ended) await new Promise<void>((r) => this.duplexIdlers.push(r))
       if (this.ended) throw closedFault()
       if (d === this.duplex) return
       const base = this.media.aff.speakingRoom

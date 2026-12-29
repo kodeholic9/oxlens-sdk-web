@@ -868,6 +868,7 @@ export interface ResumeRes {
   readonly snapshot: Record<string, RoomSnapshot>
   readonly publications: Publication[]
   readonly mline_tables: MlineTable[]
+  readonly pub_rooms?: string[]
 }
 
 /** SES.op.HEARTBEAT.req — 0x0103 하트비트 */

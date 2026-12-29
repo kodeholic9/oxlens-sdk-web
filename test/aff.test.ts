@@ -131,27 +131,27 @@ test('SD-ENTRY-AFF-RES — 소속 응답마다 ENTRY.res 하나 · ok · p · on
     await affReply(r, res(['r1', 'r2'], 'r1'))
     await p1
     assert.equal(spy.n('res'), 1, 'SD-ENTRY-AFF-RES — 응답 하나에 ENTRY.res 하나')
-    assert.deepEqual(spy.calls['res']![0], [true, 'r1', false, true, true], 'SD-ENTRY-AFF-RES — 성공 · p = 응답의 pub_room · 발언 방 없음(onPub 거짓) · 옮겨 갈 방의 서버(onWant 참) · 읽는 값 pIn = p 에 들어가 있다')
+    assert.deepEqual(spy.calls['res']![0], [true, 'r1', false, true, true, false], 'SD-ENTRY-AFF-RES — 성공 · p = 응답의 pub_room · 발언 방 없음(onPub 거짓) · 옮겨 갈 방의 서버(onWant 참) · 읽는 값 pIn = p 에 들어가 있다')
     // 서버를 건너는 전환 — 옛 서버 해제 응답 · 새 서버 선택 응답
     const p3 = r.c.setSpeakingRoom('r3')
     await affReply(r, res(['r1', 'r2'], null))
-    assert.deepEqual(spy.calls['res']![1], [true, 'NONE', true, false, false], 'SD-ENTRY-AFF-RES — 옛 서버 응답: p 없음 · onPub 참 · onWant 거짓 · pIn 거짓(p 없음)')
+    assert.deepEqual(spy.calls['res']![1], [true, 'NONE', true, false, false, false], 'SD-ENTRY-AFF-RES — 옛 서버 응답: p 없음 · onPub 참 · onWant 거짓 · pIn 거짓(p 없음)')
     await affReply(r, res(['r3'], 'r3'))
     await p3
-    assert.deepEqual(spy.calls['res']![2], [true, 'r3', false, true, true], 'SD-ENTRY-AFF-RES — 새 서버 응답: p = r3 · onWant 참 · pIn 참')
+    assert.deepEqual(spy.calls['res']![2], [true, 'r3', false, true, true, false], 'SD-ENTRY-AFF-RES — 새 서버 응답: p = r3 · onWant 참 · pIn 참')
     // 실패 응답 · pub_room ⊄ sub_rooms 응답 — 둘 다 ok 거짓
     const p4 = r.c.setSpeakingRoom('r1').catch(() => undefined)
     await affReply(r, res(['r3'], null))
     await affReply(r, { code: 2006, name: 'NOT_AUTHORIZED', permanent: false }, false)
     await p4
-    assert.deepEqual(spy.calls['res']![4], [false, 'NONE', false, false, false], 'SD-ENTRY-AFF-RES — 실패 응답은 ok 거짓')
+    assert.deepEqual(spy.calls['res']![4], [false, 'NONE', false, false, false, false], 'SD-ENTRY-AFF-RES — 실패 응답은 ok 거짓')
     // 새 서버 선택 실패 — 위가 옛 방으로 되돌린다(연:AFF.C.PUB.switch_back) · 그 응답도 입구 res 하나
     await affReply(r, res(['r3'], 'r3'))
-    assert.deepEqual([spy.calls['res']![5], r.c.speakingRoom?.id], [[true, 'r3', false, true, true], 'r3'], 'SD-ENTRY-AFF-RES — 되돌림 응답: p = 옛 방 · onWant 참 · pIn 참')
+    assert.deepEqual([spy.calls['res']![5], r.c.speakingRoom?.id], [[true, 'r3', false, true, true, false], 'r3'], 'SD-ENTRY-AFF-RES — 되돌림 응답: p = 옛 방 · onWant 참 · pIn 참')
     const p5 = r.c.setSpeakingRoom('r2').catch((x: unknown) => x)
     await affReply(r, res(['r1'], 'r2'))
     const e = await p5
-    assert.deepEqual(spy.calls['res']![6], [false, 'NONE', false, false, false], 'SD-ENTRY-AFF-RES — pub_room ⊄ sub_rooms 응답은 반영하지 않는다(ok 거짓)')
+    assert.deepEqual(spy.calls['res']![6], [false, 'NONE', false, false, false, false], 'SD-ENTRY-AFF-RES — pub_room ⊄ sub_rooms 응답은 반영하지 않는다(ok 거짓)')
     assert.ok(e instanceof OxLensError && e.category === 'server', 'SD-ENTRY-AFF-RES — 그 응답은 server 로 던진다(negotiation 아님)')
     assert.equal(spy.n('res'), affs(r), 'SD-ENTRY-AFF-RES — 요청 하나에 응답 입구 하나')
     await r.c.close()
@@ -232,11 +232,12 @@ test('SD-ENTRY-AFF-IMPLICIT①② — 입장 응답(위 이음매 aff.implicit)�
     await enter(r, 'r4', { pub: 'r9' })
     assert.deepEqual(spy.calls['implicit']![3], ['r4', false, 'NONE', true, false], 'SD-ENTRY-AFF-IMPLICIT① — pub_room 이 sub_rooms 에 없으면 p 없음')
     assert.equal(r.c.speakingRoom, null, 'SD-ENTRY-AFF-IMPLICIT② — 같은 서버가 발언 방이 없다고 하면 응답만큼 바뀐다')
-    // 같은 서버 응답이 다른 방을 발언 방으로 말한다
+    // 듣기만 하는 입장의 응답이 앱이 고르지 않은 방을 발언 방으로 말한다 — 따르지 않고 서버 것을 지운다(연:RULE-SES-RESUME-APP-VALUE)
     await enter(r, 'r5', { pub: 'r2' })
-    assert.equal(speakingId(r), 'r2', 'SD-ENTRY-AFF-IMPLICIT② — 응답이 말한 발언 방으로')
-    assert.deepEqual(seen, ['r1', null, 'r2'], 'SD-ENTRY-AFF-IMPLICIT② — 바뀐 만큼만 speakingRoom')
-    assert.equal(affs(r), 0, 'SD-ENTRY-AFF-IMPLICIT② — 소속 요청 0(입장이 곁들여 바꾼다)')
+    assert.equal(speakingId(r), null, 'SD-ENTRY-AFF-IMPLICIT② — 앱이 고르지 않은 방은 발언 방이 되지 않는다')
+    assert.deepEqual(r.ws.requests(Op.AFFILIATION).map((f) => f.body), [{ pub_deselect: 'r2', pub_deselect_join_id: 'j-r2' }], 'SD-ENTRY-AFF-IMPLICIT② — 서버에 남은 것을 뺀다(하나)')
+    await affReply(r, res(['r1', 'r2', 'r4', 'r5'], null))
+    assert.deepEqual([seen, r.core.rooms.aff.st.wait], [['r1', null], 'NONE'], 'SD-ENTRY-AFF-IMPLICIT② — 바뀐 만큼만 speakingRoom · 그 응답은 아무것도 바꾸지 않는다')
     await r.c.close()
   } finally { spy.restore() }
 })
@@ -392,7 +393,7 @@ test('SD-ENTRY-AFF-DOWN ④ — 되찾는 선택을 서버가 거절하면 발�
 
 test('SD-EFFECT-AFF-APP-AFFILIATION — 위 효과 app.affiliation 은 speakingRoom 이벤트 · client.speakingRoom 갱신 · 기다리던 setSpeakingRoom() resolve(전환이 끝났을 때)', async () => {
   assert.equal(AB.effect('app.affiliation').event, 'speakingRoom', 'SD-EFFECT-AFF-APP-AFFILIATION — 효과 표: app.affiliation → speakingRoom')
-  assert.deepEqual(AB.plan(AFF.res({ ...AFF.initial(), wait: 'SELECT', want: 'r1' }, true, 'r1', false, true, true)).events, ['speakingRoom'], 'SD-EFFECT-AFF-APP-AFFILIATION — 결합 코드 plan() 이 낸다')
+  assert.deepEqual(AB.plan(AFF.res({ ...AFF.initial(), wait: 'SELECT', want: 'r1' }, true, 'r1', false, true, true, false)).events, ['speakingRoom'], 'SD-EFFECT-AFF-APP-AFFILIATION — 결합 코드 plan() 이 낸다')
   const r = await up()
   await enter(r, 'r1')
   await enter(r, 'r3', { sc: SB })
@@ -416,7 +417,7 @@ test('SD-EFFECT-AFF-APP-AFFILIATION — 위 효과 app.affiliation 은 speakingR
 
 test('SD-EFFECT-AFF-APP-AFF-FAILED — 위 효과 app.aff_failed 는 speakingRoomFailed · 기다리던 setSpeakingRoom() reject · speakingRoom 은 응답이 바꾼 만큼만 · 입장이 건 기다림이면 이벤트만', async () => {
   assert.equal(AB.effect('app.aff_failed').event, 'speakingRoomFailed', 'SD-EFFECT-AFF-APP-AFF-FAILED — 효과 표: app.aff_failed → speakingRoomFailed')
-  assert.deepEqual(AB.plan(AFF.res({ ...AFF.initial(), wait: 'SELECT', want: 'r1' }, false, 'NONE', false, false, false)).events, ['speakingRoomFailed'], 'SD-EFFECT-AFF-APP-AFF-FAILED — 결합 코드 plan() 이 낸다')
+  assert.deepEqual(AB.plan(AFF.res({ ...AFF.initial(), wait: 'SELECT', want: 'r1' }, false, 'NONE', false, false, false, false)).events, ['speakingRoomFailed'], 'SD-EFFECT-AFF-APP-AFF-FAILED — 결합 코드 plan() 이 낸다')
   const r = await up()
   await enter(r, 'r1', { mode: 'talk', pub: 'r1' })
   await enter(r, 'r2', { pub: 'r1' })

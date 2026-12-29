@@ -476,6 +476,7 @@ export class Core {
       case 'rooms.rejoin': this.rejoinAll([...this.rooms.values()]); break
       case 'pub.reregister_all': this.media.reregisterAll(null); break
       case 'rooms.snapshot': this.resumeSnapshots(); break
+      case 'aff.resume_check': this.rooms.aff.resumeCheck(this.resumeBody?.pub_rooms); break
       case 'pub.resume_check': this.media.resumeCheck(this.resumeBody?.publications ?? []); break
     }
   }

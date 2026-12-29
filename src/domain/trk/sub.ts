@@ -5,7 +5,7 @@ import * as UB from '../gen/sub_binding.js'
 import { Fault, fromFailure, closedFault } from '../../platform/fault.js'
 import { expired } from '../../internal/ses/signaling.js'
 import type { RoomCore } from '../room/core.js'
-import { layerDue, layerOf, writeCell, type LayerAsk, type LayerCell, type LayerTarget, type LayerTop } from './layer.js'
+import { layerDue, layerOf, undoCell, writeCell, type LayerAsk, type LayerCell, type LayerTarget, type LayerTop } from './layer.js'
 
 /** 입구 표의 입구 — 위 결합(sub_binding)의 ENTRY 열쇠 그대로 */
 export type SubEntry = keyof typeof UB.ENTRY
@@ -15,6 +15,8 @@ type Args<K extends SubEntry> = (typeof UB.ENTRY)[K] extends (s: SUB.St, ...a: i
 export interface LayerFacts { readonly top: LayerTop | null; readonly video: boolean }
 
 interface Waiter { resolve: () => void; reject: (f: Fault) => void }
+/** 앱이 부른 것 하나 — 실패하면 준 칸을 부르기 전 값으로 되돌린다(SDK:RULE-API-SET-FAIL) */
+interface AppAsk { readonly id: string; was: LayerCell; readonly wrote: LayerCell; readonly given: LayerAsk }
 
 /**
  * 방 하나의 구독 — 위가 지은 구독 상태기 하나(방마다 · READY 는 방 단위).
@@ -25,6 +27,9 @@ export class Subscription {
   private readyFault: Fault | null = null
   private queue = new Map<string, LayerTarget>()
   private waiters: Waiter[] = []
+  private asks: AppAsk[] = []
+  /** 답을 기다리는 앱의 호출 — 앞의 것이 실패하면 뒤의 것이 돌아갈 값도 고친다 */
+  private readonly open = new Set<AppAsk>()
   /** 받을 레이어의 칸 — 쓰는 이마다 하나(SDK:RULE-API-APP-WINS) · 앱 조작만 · adaptiveStream 만 · 서버에 낸 값 */
   private readonly app = new Map<string, LayerCell>()
   private readonly auto = new Map<string, LayerCell>()
@@ -61,9 +66,14 @@ export class Subscription {
 
   /** 앱이 받을 레이어를 정했다 — 앱 칸에 적고 준 칸은 늘 낸다 · 내 요청이라 실패는 reject · 멈춘 동안은 적기만(되돌릴 때 낸다 · SDK:RULE-TRK-RECV-PAUSE) */
   setLayer(id: string, v: LayerAsk): Promise<void> {
-    this.app.set(id, writeCell(this.app.get(id), v))
+    const was = this.app.get(id) ?? {}
+    const wrote = writeCell(was, v)
+    this.app.set(id, wrote)
     if (this.room.hold !== null) return Promise.resolve()
     this.put(id, this.due(id, v))
+    const a: AppAsk = { id, was, wrote, given: v }
+    this.asks.push(a)
+    this.open.add(a)
     return this.ask('app')
   }
 
@@ -126,22 +136,27 @@ export class Subscription {
     const targets = [...this.queue.values()]
     this.queue.clear()
     const waiters = this.waiters.splice(0)
-    if (!targets.length) { for (const w of waiters) w.resolve(); return }
+    const asks = this.asks.splice(0)
+    if (!targets.length) { for (const a of asks) this.open.delete(a); for (const w of waiters) w.resolve(); return }
+    const fail = (f: Fault): void => {
+      this.failed(targets, asks)
+      for (const w of waiters) w.reject(f)
+    }
     this.room.request('SUBSCRIBE_LAYER', { room_id: this.room.id, targets }).then((r) => {
       if (!this.room.closed) this.enter('layerRes', r.ok ? 'SUBSCRIBE_LAYER.res' : 'SUBSCRIBE_LAYER.fail', [])
-      const f = r.ok ? null : fromFailure(r.body)
-      for (const w of waiters) { if (f) w.reject(f); else w.resolve() }
-    }, (e: unknown) => {
-      // 기한을 넘겼다 — 마지막 값으로 다시 보낸다(멱등 · 연:RULE-TRN-REQ-ABANDON) · 기다리던 setLayer 는 그 응답이 정한다
-      if (expired(e) && !this.room.closed) {
-        for (const t of targets) if (!this.queue.has(t.track_id)) this.queue.set(t.track_id, t)
-        this.waiters.unshift(...waiters)
-        this.flushLayers()
-        return
-      }
-      for (const t of targets) this.doubt(t.track_id)
-      const f = e instanceof Fault ? e : closedFault('TRANSPORT')
-      for (const w of waiters) w.reject(f)
-    })
+      if (!r.ok) { fail(fromFailure(r.body)); return }
+      for (const a of asks) this.open.delete(a)
+      for (const w of waiters) w.resolve()
+    }, (e: unknown) => fail(e instanceof Fault ? e : closedFault('TRANSPORT')))
+  }
+
+  /** 낸 요청이 실패했다 — 서버가 적용했는지 모른다(다음 변화나 이어받기가 다시 낸다) · 앱이 부른 것은 그 뒤에 또 적지 않은 칸만 이전 값으로(SDK:RULE-API-SET-FAIL) */
+  private failed(targets: readonly LayerTarget[], asks: readonly AppAsk[]): void {
+    for (const t of targets) this.doubt(t.track_id)
+    for (const a of asks) {
+      this.open.delete(a)
+      this.app.set(a.id, undoCell(this.app.get(a.id) ?? {}, a))
+      for (const b of this.open) if (b.id === a.id) b.was = undoCell(b.was, a)
+    }
   }
 }

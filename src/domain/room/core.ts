@@ -292,7 +292,7 @@ export class RoomCore {
     if (this.closed || (this.st.rs === 'NONE' && !this.st.want)) { this.finishClose(); return Promise.resolve() }
     const p = new Promise<void>((resolve) => { const prev = this.leaveWaiter; this.leaveWaiter = () => { prev?.(); resolve() } })
     this.joinPending = false
-    // 읽는 값 off — 끊긴 중이면 응답을 기다리지 않고 그 자리에서 끝난다(연:DEV-ROOM-LEAVE-OFFLINE)
+    // 응답을 기다리지 않고 그 자리에서 끝난다(연:DEV-ROOM-LEAVE-AT-ONCE) · 읽는 값 off — 끊긴 중이면 입장 응답도 기다리지 않는다(연:DEV-ROOM-LEAVE-OFFLINE)
     this.enter('leave', 'app', [this.core.ses.cs !== 'ACTIVE'])
     return p
   }
@@ -353,7 +353,7 @@ export class RoomCore {
         if (ep !== this.reqEpoch) { this.core.record('ROOM', this.id, this.st.rs, this.st.rs, 'SDK.stale', 'ROOM_LEAVE'); return }
         this.leaveReply(r)
       }, (e: unknown) => {
-        if (ep !== this.reqEpoch) return
+        if (ep !== this.reqEpoch || this.closed) return
         if (expired(e)) this.enter('reqExpired', 'ROOM_LEAVE.expired', [])
         else this.enter('leaveRes', 'ROOM_LEAVE.closed', [{ part: 'fail' }])
       })
@@ -442,12 +442,9 @@ export class RoomCore {
     if (this.link?.state === 'lost') this.finishJoin()
   }
 
+  /** 퇴장 응답 — 실패도 앱에 주지 않는다(연:RULE-ROOM-ON-LEAVE-FAIL) · 이미 끝난 방이면 볼 것이 없다(서버에 남았으면 다음 이어받기가 지운다 — 연:ROOM.C.NONE.resume_orphan) */
   private leaveReply(r: Reply): void {
     if (this.closed) return
-    if (!r.ok) {
-      const f = fromFailure(r.body)
-      if (f.code !== 3001 && f.code !== 3002) this.events.emit('error', f)
-    }
     this.enter('leaveRes', r.ok ? 'ROOM_LEAVE.res' : 'ROOM_LEAVE.fail', [{ part: r.ok ? 'res' : 'fail' }])
   }
 
@@ -578,9 +575,9 @@ export class RoomCore {
       case 'aff.join_failed': core.rooms.aff.joinFailed(this.id, this.lastFault, label); break
       case 'floor.join': this.floor.join(); break
       case 'floor.leave': this.floor.leave(); break
-      case 'pub.room_gone': for (const l of core.media.inRoom(this.id)) l.roomGone(false, false); break
-      case 'pub.room_left': for (const l of core.media.inRoom(this.id)) l.roomGone(true, false); break
-      case 'pub.room_down': for (const l of core.media.inRoom(this.id)) l.roomGone(false, true); break
+      case 'pub.room_gone': for (const l of core.media.inRoom(this.id)) l.roomGone(false, 'room'); break
+      case 'pub.room_left': for (const l of core.media.inRoom(this.id)) l.roomGone(false, 'room.left'); break
+      case 'pub.room_down': for (const l of core.media.inRoom(this.id)) l.roomGone(true, 'room.down'); break
     }
   }
 

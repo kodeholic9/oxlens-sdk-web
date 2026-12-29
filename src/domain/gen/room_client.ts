@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/room/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 12bb639a06d3e445 · 영역 ROOM 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 07c253302b568cd5 · 영역 ROOM 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
@@ -146,17 +146,11 @@ export function retryDue(s: St): Step | null {
 /** 앱이 나가려 한다(§[ROOM.C.JOINED.leave]) · JOINING 이면 4009 대기를 멈춘다 · 끊긴 중이면 그 자리에서 끝난다(DEV-ROOM-LEAVE-OFFLINE) (앱: 앱이 방을 나가려 한다) — 받는 상태 밖이면 null(사건이 없던 것) · 읽는 것: off = SES.cs */
 export function leave(s: St, off: boolean): Step | null {
   if (!(s.rs === 'JOINED' || (s.rs === 'JOINING' && !s.quit) || (s.rs === 'NONE' && s.want))) return null
-  if (off && s.rs === 'NONE') {
-    return done(s, { ...s, want: false, byApp: false, jid: 0, jsure: false }, 'ROOM.C.NONE.app_leave_off', [{ ws: 'ROOM_LEAVE', part: 'req', join_id: s.jsure ? s.jid : 0 }], ['app.left'], [{ fx: 'aff.leave', to: 'AFF', at: 'self' }, { fx: 'link.room_left', to: 'LINK', at: 'sameServer' }], [])
-  }
   if (off && s.rs === 'JOINING' && !s.retry) {
     return done(s, { ...s, rs: 'NONE', want: false, byApp: false, jid: 0, jsure: false }, 'ROOM.C.JOINING.app_leave_off', [{ ws: 'ROOM_LEAVE', part: 'req', join_id: 0 }], ['ws.abandon', 'app.left'], [{ fx: 'aff.join_failed', to: 'AFF', at: 'self' }, { fx: 'link.room_left', to: 'LINK', at: 'sameServer' }], [])
   }
-  if (off && s.rs === 'JOINED') {
-    return done(s, { ...s, rs: 'NONE', want: false, byApp: false, cseq: 0, cepoch: 0, rsync: false, ahead: 0, jid: 0, jsure: false }, 'ROOM.C.JOINED.leave_off', [{ ws: 'ROOM_LEAVE', part: 'req', join_id: s.jid }], ['http.abandon', 'app.left'], [{ fx: 'floor.leave', to: 'FLR', at: 'self' }, { fx: 'aff.leave', to: 'AFF', at: 'self' }, { fx: 'sub.drop', to: 'SUB', at: 'self' }, { fx: 'pub.room_left', to: 'PUB', at: 'sameRoom' }, { fx: 'store.drop', to: 'TRK', at: 'self' }, { fx: 'link.room_left', to: 'LINK', at: 'sameServer' }], [])
-  }
   if (s.rs === 'NONE') {
-    return done(s, { ...s, rs: 'LEAVING', want: false, byApp: false }, 'ROOM.C.NONE.app_leave', [{ ws: 'ROOM_LEAVE', part: 'req', join_id: s.jsure ? s.jid : 0 }], [], [{ fx: 'aff.leave', to: 'AFF', at: 'self' }], [])
+    return done(s, { ...s, want: false, byApp: false, jid: 0, jsure: false }, 'ROOM.C.NONE.app_leave', [{ ws: 'ROOM_LEAVE', part: 'req', join_id: s.jsure ? s.jid : 0 }], ['app.left'], [{ fx: 'aff.leave', to: 'AFF', at: 'self' }, { fx: 'link.room_left', to: 'LINK', at: 'sameServer' }], [])
   }
   if (s.rs === 'JOINING' && s.retry) {
     return done(s, { ...s, rs: 'NONE', want: false, byApp: false, retry: false }, 'ROOM.C.JOINING.app_leave', [], ['app.left'], [{ fx: 'aff.join_failed', to: 'AFF', at: 'self' }, { fx: 'link.room_left', to: 'LINK', at: 'sameServer' }], [])
@@ -164,7 +158,7 @@ export function leave(s: St, off: boolean): Step | null {
   if (s.rs === 'JOINING') {
     return done(s, { ...s, want: false, byApp: false, quit: true }, 'ROOM.C.JOINING.app_leave_wait', [], [], [], [])
   }
-  return done(s, { ...s, rs: 'LEAVING', want: false, byApp: false, rsync: false, ahead: 0 }, 'ROOM.C.JOINED.leave', [{ ws: 'ROOM_LEAVE', part: 'req', join_id: s.jid }], ['http.abandon'], [{ fx: 'floor.leave', to: 'FLR', at: 'self' }, { fx: 'aff.leave', to: 'AFF', at: 'self' }, { fx: 'sub.drop', to: 'SUB', at: 'self' }, { fx: 'pub.room_left', to: 'PUB', at: 'sameRoom' }], [])
+  return done(s, { ...s, rs: 'NONE', want: false, byApp: false, cseq: 0, cepoch: 0, rsync: false, ahead: 0, jid: 0, jsure: false }, 'ROOM.C.JOINED.leave', [{ ws: 'ROOM_LEAVE', part: 'req', join_id: s.jid }], ['http.abandon', 'app.left'], [{ fx: 'floor.leave', to: 'FLR', at: 'self' }, { fx: 'aff.leave', to: 'AFF', at: 'self' }, { fx: 'sub.drop', to: 'SUB', at: 'self' }, { fx: 'pub.room_left', to: 'PUB', at: 'sameRoom' }, { fx: 'store.drop', to: 'TRK', at: 'self' }, { fx: 'link.room_left', to: 'LINK', at: 'sameServer' }], [])
 }
 
 /** ROOM_LEAVE 응답을 받았다(§[RULE-ROOM-LEAVE-RES]) (받음: ROOM_LEAVE) */

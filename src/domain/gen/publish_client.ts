@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/pub/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 12bb639a06d3e445 · 영역 PUB 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 07c253302b568cd5 · 영역 PUB 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
@@ -30,14 +30,12 @@ export interface St {
   readonly mv: boolean
   /** TRACK_SET{duplex} 응답을 기다린다 — 응답 전엔 게이트 · 반이중 여부를 바꾸지 않는다(RULE-PUB-SET-PROC · 202611/20261102e) */
   readonly dset: boolean
-  /** ★TRACK_SET{duplex} 응답을 기다리는 사이 발행한 방을 잃었다 — 남길지(반이중) 내릴지(전이중)를 그 응답이 정한다(PUB.C.any.room_gone_pending · 202611/20261104a G) */
-  readonly lost: boolean
   /** 기다리는 PUBLISH_TRACKS{add} 요청의 pid(0 = 없다) — 그 요청의 응답만 적용한다(LINK req 와 같은 꼴 · 202611/20261104a) */
   readonly req: number
   /** 마지막으로 매긴 add 요청 pid */
   readonly rid: number
 }
-export const initial = (): St => ({ sfu: 0, room: 0, ps: 'IDLE', want: false, half: false, nego: false, mv: false, dset: false, lost: false, req: 0, rid: 0 })
+export const initial = (): St => ({ sfu: 0, room: 0, ps: 'IDLE', want: false, half: false, nego: false, mv: false, dset: false, req: 0, rid: 0 })
 
 /** 이 상태기가 내는 것 */
 export type Tx =
@@ -200,20 +198,14 @@ export function floorClose(s: St): Step {
 
 /** RESUME 성공 — 응답의 publications[] 에 내 발행이 있나(listed) · 있으면 서버가 아는 반이중 여부(shalf — 그 항목의 duplex)를 본다(RULE-SES-RES-RESUME-OK 2 ③ · 4 · RULE-TRN-REQ-ABANDON 의 TRACK_SET 행) · 끊긴 동안 사라진 요청 · 응답도 이것으로 잡는다 */
 export function resumeCheck(s: St, listed: boolean, shalf: boolean): Step {
-  if (s.lost && (s.ps === 'REGISTERED' || s.ps === 'SENDING') && !listed) {
-    return done(s, { ...s, lost: false, ps: 'IDLE', nego: false, want: false }, 'PUB.C.any.resume_lost_drop', [], ['track.detach', 'app.stopped'], [], [])
-  }
-  if (s.lost && !s.dset && (s.ps === 'REGISTERED' || s.ps === 'SENDING')) {
-    return done(s, { ...s, lost: false, half: shalf, ps: shalf ? 'REGISTERED' : s.ps }, 'PUB.C.any.resume_lost_keep', [], ['track.detach', 'app.duplex'], [], [])
-  }
   if ((s.ps === 'REGISTERED' || s.ps === 'SENDING') && !listed) {
     return done(s, s, 'PUB.C.any.resume_unlisted', [], [], [{ fx: 'link.pub_lost', to: 'LINK', at: 'sameServer' }], [])
   }
-  if ((s.ps === 'REGISTERED' || s.ps === 'SENDING') && shalf && !s.half) {
-    return done(s, { ...s, half: true, ps: 'REGISTERED' }, 'PUB.C.any.resume_half', [], ['track.detach', 'app.duplex'], [], [])
+  if (!s.dset && (s.ps === 'REGISTERED' || s.ps === 'SENDING') && shalf !== s.half) {
+    return done(s, { ...s, dset: true }, 'PUB.C.any.resume_set_again', [{ ws: 'TRACK_SET', part: 'req', duplex: s.half ? 'half' : 'full' }], [], [], [])
   }
-  if ((s.ps === 'REGISTERED' || s.ps === 'SENDING') && !shalf && s.half) {
-    return done(s, { ...s, half: false, ps: 'SENDING' }, 'PUB.C.any.resume_full', [], ['track.attach', 'app.duplex'], [], [])
+  if (s.dset && (s.ps === 'REGISTERED' || s.ps === 'SENDING') && shalf !== s.half) {
+    return done(s, s, 'PUB.C.any.resume_set_wait', [], [], [], [])
   }
   if (s.ps === 'STAGED' && !s.nego) {
     return done(s, s, 'PUB.C.STAGED.resume_pending', [], [], [], [])
@@ -229,9 +221,6 @@ export function dropServer(s: St, waiting: boolean): Step {
   if (s.ps === 'STAGED' && waiting) {
     return done(s, { ...s, ps: 'IDLE', nego: false, want: false }, 'PUB.C.STAGED.drop_server', [], ['app.publish_failed'], [], [])
   }
-  if (s.lost && !s.half) {
-    return done(s, { ...s, ps: 'IDLE', nego: false, lost: false, want: false }, 'PUB.C.any.drop_server_lost', [], ['track.detach', 'app.stopped'], [], [])
-  }
   return done(s, { ...s, ps: 'IDLE', nego: false }, 'PUB.C.any.drop_server', [], [], [], [])
 }
 
@@ -241,7 +230,7 @@ export function linkLost(s: St): Step {
     return done(s, s, 'PUB.C.any.link_lost_moving', [], [], [], [])
   }
   if (s.ps === 'REGISTERED' || s.ps === 'SENDING') {
-    return done(s, { ...s, ps: 'IDLE', want: false, lost: false }, 'PUB.C.any.link_lost', [{ ws: 'PUBLISH_TRACKS', part: 'req', action: 'remove' }], ['track.detach', 'app.publish_failed'], [], [])
+    return done(s, { ...s, ps: 'IDLE', want: false }, 'PUB.C.any.link_lost', [{ ws: 'PUBLISH_TRACKS', part: 'req', action: 'remove' }], ['track.detach', 'app.publish_failed'], [], [])
   }
   if (s.ps === 'STAGED' && !s.nego) {
     return done(s, { ...s, want: false }, 'PUB.C.STAGED.link_lost_sent', [], ['app.publish_failed'], [], [])
@@ -252,30 +241,24 @@ export function linkLost(s: St): Step {
   return done(s, { ...s, want: false }, 'PUB.C.IDLE.link_lost', [], [], [], [])
 }
 
-/** 발행한 방을 잃었다(퇴장 · 강퇴 · 방 닫힘 · 스냅샷에 없는 방) — 서버가 그 방의 전이중 발행을 정리했다(원칙 ③) · self = 클라가 떠나기 시작했다(pub.room_left — 서버는 먼저 보낸 요청을 처리한 뒤 떠남을 처리한다) · 아니면 서버가 먼저 정리했고 클라가 나중에 안다 · again = 옛 Peer 축출로 목록에서 빠진 방에 클라가 스스로 다시 들어간다(pub.room_down)  */
-export function roomGone(s: St, self: boolean, again: boolean): Step {
+/** 발행한 방을 잃었다(퇴장 · 강퇴 · 방 닫힘 · 스냅샷에 없는 방) — 서버가 그 방의 발행을 정리했다(원칙 ③) · again = 옛 Peer 축출로 목록에서 빠진 방에 클라가 스스로 다시 들어간다(pub.room_down)  */
+export function roomGone(s: St, again: boolean): Step {
   if (again && !s.half && (s.ps === 'REGISTERED' || s.ps === 'SENDING')) {
-    return done(s, { ...s, ps: 'IDLE', nego: false, lost: false }, 'PUB.C.any.room_down', [], ['track.detach'], [], [])
+    return done(s, { ...s, ps: 'IDLE', nego: false }, 'PUB.C.any.room_down', [], ['track.detach'], [], [])
   }
   if (again && !s.half && s.ps === 'STAGED') {
     return done(s, { ...s, ps: 'IDLE', nego: false, want: false }, 'PUB.C.STAGED.room_down', [], ['app.publish_failed'], [], [])
   }
-  if (self && s.dset && (s.ps === 'REGISTERED' || s.ps === 'SENDING')) {
-    return done(s, { ...s, lost: true }, 'PUB.C.any.room_gone_pending', [], [], [], [])
+  if (!again && (s.ps === 'REGISTERED' || s.ps === 'SENDING')) {
+    return done(s, { ...s, ps: 'IDLE', nego: false, want: false }, 'PUB.C.any.room_gone', [], ['track.detach', 'app.stopped'], [], [])
   }
-  if (!self && s.dset && (s.ps === 'REGISTERED' || s.ps === 'SENDING')) {
-    return done(s, { ...s, lost: true }, 'PUB.C.any.room_gone_kicked_pending', [], [], [], [])
-  }
-  if (!s.half && (s.ps === 'REGISTERED' || s.ps === 'SENDING')) {
-    return done(s, { ...s, ps: 'IDLE', nego: false, lost: false, want: false }, 'PUB.C.any.room_gone', [], ['track.detach', 'app.stopped'], [], [])
-  }
-  if (!s.half && s.ps === 'STAGED') {
+  if (!again && s.ps === 'STAGED') {
     return done(s, { ...s, ps: 'IDLE', nego: false, want: false }, 'PUB.C.STAGED.room_gone', [], ['app.publish_failed'], [], [])
   }
-  if (!s.half && s.ps === 'IDLE' && s.want && !s.mv) {
-    return done(s, { ...s, want: false, lost: false }, 'PUB.C.IDLE.room_gone', [], [], [], [])
+  if (!again && s.ps === 'IDLE' && s.want && !s.mv) {
+    return done(s, { ...s, want: false }, 'PUB.C.IDLE.room_gone', [], [], [], [])
   }
-  return done(s, { ...s, lost: false }, 'PUB.C.any.room_gone_other', [], [], [], [])
+  return done(s, s, 'PUB.C.any.room_gone_other', [], [], [], [])
 }
 
 /** 서버를 건너는 전환 ① — 옛 서버의 내 발행 트랙을 내린다(PUBLISH_TRACKS{remove}) · 읽는 것: here = AFF.pub · AFF.want · ROOM.sfu */
@@ -314,7 +297,7 @@ export function moveIn(s: St, gone: boolean): Step {
 
 /** 갈 방이 없다 — 고르기 · 옮기기가 실패로 끝났거나 가려던 방을 잃었고 발언 방이 비었다(RULE-AFF-NO-ROOM) · 전이중은 끝내고 앱에 알린다 · 반이중은 그대로다 */
 export function noRoom(s: St): Step {
-  if (s.half || s.lost) {
+  if (s.half) {
     return done(s, s, 'PUB.C.any.no_room_other', [], [], [], [])
   }
   if (s.ps === 'SENDING') {
@@ -341,43 +324,37 @@ export function reqExpired(s: St): Step | null {
   if (s.ps === 'STAGED' && !s.nego) {
     return done(s, { ...s, ps: 'IDLE', req: 0, want: false }, 'PUB.C.STAGED.expired', [], ['app.publish_failed'], [], [])
   }
-  if (s.lost) {
-    return done(s, { ...s, dset: false }, 'PUB.C.any.expired_lost', [], ['app.duplex_failed'], [], [])
-  }
-  return done(s, { ...s, dset: false, lost: false }, 'PUB.C.any.expired_set', [], ['app.duplex_failed'], [], [])
+  return done(s, { ...s, dset: false }, 'PUB.C.any.expired_set', [], ['app.duplex_failed'], [], [])
 }
 
 /** 무전 ↔ 회의 전환을 보낸다(TRACK_SET{duplex} — 이 경로로만 · RULE-PUB-SET-PROC) · 응답 전엔 아무것도 바꾸지 않는다 (앱: 앱이 트랙을 반이중 · 전이중으로 바꾸려 한다) — 받는 상태 밖이면 null(사건이 없던 것) */
 export function setDuplex(s: St, d: Duplex): Step | null {
-  if (!((s.ps === 'REGISTERED' || s.ps === 'SENDING') && !s.dset && !s.lost)) return null
+  if (!((s.ps === 'REGISTERED' || s.ps === 'SENDING') && !s.dset)) return null
   return done(s, { ...s, dset: true }, 'PUB.C.any.set_duplex', [{ ws: 'TRACK_SET', part: 'req', duplex: d }], [], [], [])
 }
 
 /** TRACK_SET{duplex} 응답을 받았다 — 적용됐으면 게이트 · 반이중 여부를 바꾼다(RULE-PUB-SET-PROC) (받음: TRACK_SET) */
-export function setDuplexRes(s: St, m: { readonly code: number; readonly duplex: Duplex; readonly noop: boolean; readonly part: Part }): Step {
+export function setDuplexRes(s: St, m: { readonly duplex: Duplex; readonly noop: boolean; readonly part: Part }): Step {
   if (!s.dset) {
     return done(s, s, 'PUB.C.any.set_res_other', [], [], [], [])
   }
   if (s.ps !== 'REGISTERED' && s.ps !== 'SENDING') {
-    return done(s, { ...s, dset: false, lost: false }, 'PUB.C.any.set_res_gone', [], ['app.duplex_failed'], [], [])
-  }
-  if (s.lost && ((m.part === 'res' && m.duplex === 'full') || (m.part !== 'res' && (!s.half || m.code === 3005)))) {
-    return done(s, { ...s, dset: false, lost: false, ps: 'IDLE', nego: false, want: false }, 'PUB.C.any.set_lost_drop', [], ['track.detach', 'app.duplex_failed', 'app.stopped'], [], [])
+    return done(s, { ...s, dset: false }, 'PUB.C.any.set_res_gone', [], ['app.duplex_failed'], [], [])
   }
   if (m.part !== 'res') {
-    return done(s, { ...s, dset: false, lost: false }, 'PUB.C.any.set_fail', [], ['app.duplex_failed'], [], [])
+    return done(s, { ...s, dset: false }, 'PUB.C.any.set_fail', [], ['app.duplex_failed'], [], [])
   }
   if (m.noop && (m.duplex === 'half') === s.half) {
-    return done(s, { ...s, dset: false, lost: false }, 'PUB.C.any.set_noop', [], ['app.duplex'], [], [])
+    return done(s, { ...s, dset: false }, 'PUB.C.any.set_noop', [], ['app.duplex'], [], [])
   }
   if (m.duplex === 'half' && s.ps === 'SENDING') {
-    return done(s, { ...s, dset: false, lost: false, half: true, ps: 'REGISTERED' }, 'PUB.C.SENDING.set_half', [], ['track.detach', 'app.duplex'], [], [])
+    return done(s, { ...s, dset: false, half: true, ps: 'REGISTERED' }, 'PUB.C.SENDING.set_half', [], ['track.detach', 'app.duplex'], [], [])
   }
   if (m.duplex === 'half' && s.ps === 'REGISTERED') {
-    return done(s, { ...s, dset: false, lost: false, half: true }, 'PUB.C.REGISTERED.set_half', [], ['app.duplex'], [], [])
+    return done(s, { ...s, dset: false, half: true }, 'PUB.C.REGISTERED.set_half', [], ['app.duplex'], [], [])
   }
   if (s.half && s.ps === 'REGISTERED') {
-    return done(s, { ...s, dset: false, lost: false, half: false, ps: 'SENDING' }, 'PUB.C.REGISTERED.set_full', [], ['track.attach', 'app.duplex'], [], [])
+    return done(s, { ...s, dset: false, half: false, ps: 'SENDING' }, 'PUB.C.REGISTERED.set_full', [], ['track.attach', 'app.duplex'], [], [])
   }
-  return done(s, { ...s, dset: false, lost: false, half: false }, 'PUB.C.any.set_full', [], ['app.duplex'], [], [])
+  return done(s, { ...s, dset: false, half: false }, 'PUB.C.any.set_full', [], ['app.duplex'], [], [])
 }

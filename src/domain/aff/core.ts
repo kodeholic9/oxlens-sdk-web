@@ -92,6 +92,13 @@ export class AffCore {
     this.enter('implicit', cause, [roomId, sel, p, this.onServer(this.st.pub, sfuId), this.joined(p)])
   }
 
+  /** 이음매 aff.resume_check — 이어받기 응답의 발언 방을 들어가 있는 방의 서버마다 견준다 · 단말 값이 이긴다(연:RULE-SES-RESUME-APP-VALUE) · 응답에 칸이 없으면 견줄 것이 없다 */
+  resumeCheck(pubRooms: readonly string[] | undefined): void {
+    if (!pubRooms) return
+    const servers = new Set([...this.rooms.values()].filter((r) => this.joined(r.id)).map((r) => r.sfuId))
+    for (const s of servers) this.enter('resumeCheck', 'RESUME', [pubRooms.find((r) => this.onServer(r, s)) ?? NONE, this.onServer(this.st.pub, s)])
+  }
+
   // ── 입구 표 — 위 결합 ENTRY 를 지나 한 걸음 ─────────────────────────────
 
   /** 입구 하나 — 위가 안 받으면(null) 받지 않는 사건으로 적는다 · quiet 면 사건이 없던 것으로 둔다 · 받았는지를 돌려준다 */
@@ -103,20 +110,21 @@ export class AffCore {
       return false
     }
     this.carried = fault
-    this.step(step, cause)
+    // 이어받기 · 입장 대조가 낸 빼기는 서버에 남은 것을 지울 뿐이다 — 그 응답은 떠 있는 전환의 것이 아니다(읽는 값 stray)
+    this.step(step, cause, name === 'resumeCheck' || name === 'implicit')
     this.carried = null
     return true
   }
 
   /** 한 걸음의 집행 — plan() 이 돌려준 목록대로(보낼 것 · 이음매 · 이벤트) 직접 한다 */
-  private step(step: AFF.Step, cause: string): void {
+  private step(step: AFF.Step, cause: string, check: boolean): void {
     const prev = this.st
     const plan = AB.plan(step)
     this.st = plan.state
     this.rooms.record('AFF', 'client', show(prev), show(this.st), plan.label, cause)
     // 옮기기 전에 막는다 — 떠나는 방과 갈 방 가운데 하나라도 멈췄으면 전환 요청보다 음소거 알림이 먼저 나간다(연:RULE-PUB-HELD ①)
     if (plan.send.length) this.rooms.media.shutOut(plan.label)
-    for (const tx of plan.send) this.send(tx)
+    for (const tx of plan.send) this.send(tx, check && tx.pub_select === undefined)
     for (const sm of plan.seams) this.seam(sm.fx, prev)
     // 응답이 정한 발언 방이 섰다 — 트랙의 방을 그 방으로 맞추고 그 방의 멈춤을 다시 본다(연:RULE-PUB-HELD ③)
     if (this.st.wait === NONE && this.st.pub !== NONE) this.rooms.media.routed(this.st.pub, plan.label)
@@ -133,34 +141,34 @@ export class AffCore {
 
   // ── 보낼 것 · 받은 응답 ───────────────────────────────────────────────
 
-  private send(tx: AFF.Tx): void {
+  private send(tx: AFF.Tx, stray: boolean): void {
     const body: Record<string, unknown> = {}
     // 방 칸마다 그 방 지금 입장의 join_id(연:RULE-ROOM-JOIN-ID)
     if (tx.pub_deselect !== undefined) { body['pub_deselect'] = tx.pub_deselect; const j = this.rooms.get(tx.pub_deselect)?.joinId; if (j) body['pub_deselect_join_id'] = j }
     if (tx.pub_select !== undefined) { body['pub_select'] = tx.pub_select; const j = this.rooms.get(tx.pub_select)?.joinId; if (j) body['pub_select_join_id'] = j }
     // 응답할 서버 — 고르는 방의 서버(같은 서버 전환이면 빼는 방과 같다) · 빼기만이면 빼는 방의 서버
     const server = this.rooms.get(tx.pub_select ?? tx.pub_deselect ?? '')?.sfuId ?? null
-    // 기한 초과도 응답 실패와 같이 — 서버 값은 이어지는 RESUME 스냅샷의 소속이 준다(연:RULE-TRN-REQ-ABANDON)
-    this.rooms.request('AFFILIATION', body).then((r) => this.reply(r, server), (e: unknown) => {
-      this.enter('res', 'AFFILIATION.closed', [false, NONE, false, false, false], false, e instanceof Fault ? e : closedFault('TRANSPORT'))
+    // 기한 초과도 응답 실패와 같이 — 단말 값은 그대로고 서버 값은 다음 이어받기가 맞춘다(이음매 aff.resume_check · 연:RULE-TRN-REQ-ABANDON)
+    this.rooms.request('AFFILIATION', body).then((r) => this.reply(r, server, stray), (e: unknown) => {
+      this.enter('res', 'AFFILIATION.closed', [false, NONE, false, false, false, stray], false, e instanceof Fault ? e : closedFault('TRANSPORT'))
     })
   }
 
   /** 소속 응답 — 입구 res · pub_room ⊆ sub_rooms 를 깬 응답은 반영하지 않는다(server 실패) */
-  private reply(r: Reply, server: string | null): void {
+  private reply(r: Reply, server: string | null, stray: boolean): void {
     if (!r.ok) {
       const f = fromFailure(r.body)
-      this.enter('res', `AFFILIATION.${f.code}`, [false, NONE, false, false, false], false, f)
+      this.enter('res', `AFFILIATION.${f.code}`, [false, NONE, false, false, false, stray], false, f)
       return
     }
     const b = r.body as AffiliationRes
     if (b.pub_room !== null && !b.sub_rooms.includes(b.pub_room)) {
       this.log.error('pub_room ⊄ sub_rooms 응답 — 반영하지 않는다(서버 결함)', { pub_room: b.pub_room, sub_rooms: b.sub_rooms })
-      this.enter('res', 'AFFILIATION.bad', [false, NONE, false, false, false], false, new Fault({ code: 5003, name: 'AFFILIATION_INCONSISTENT', category: 'server' }))
+      this.enter('res', 'AFFILIATION.bad', [false, NONE, false, false, false, stray], false, new Fault({ code: 5003, name: 'AFFILIATION_INCONSISTENT', category: 'server' }))
       return
     }
     const p = b.pub_room ?? NONE
-    this.enter('res', 'AFFILIATION.res', [true, p, this.onServer(this.st.pub, server), this.onServer(this.st.want, server), this.joined(p)])
+    this.enter('res', 'AFFILIATION.res', [true, p, this.onServer(this.st.pub, server), this.onServer(this.st.want, server), this.joined(p), stray])
   }
 
   // ── 이음매 — 받는 곳은 위가 정했다(발언권: 옛 발언 방 · 새 발언 방 · 발행: 내 트랙 전부) ─────────

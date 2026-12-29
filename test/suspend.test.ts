@@ -488,7 +488,7 @@ test('SDK:RULE-FLR-MIC-POWER — 멈춘 동안은 남이 말해도 데우지 않
 
 // ══ 갈 방이 없다(연:RULE-AFF-NO-ROOM) ════════════════════════════════════════════
 
-test('SD-EFFECT-PUB-APP-STOPPED①② · SD-ENTRY-PUB-NO-ROOM — 말하던 방을 잃으면 전이중은 ended{no_speaking_room} 하나 · SDK 장치만 놓는다 · 다른 방을 골라도 저절로 안 켜진다 · 반이중은 그대로', async () => {
+test('SD-EFFECT-PUB-APP-STOPPED①② · SD-ENTRY-PUB-NO-ROOM — 말하던 방을 잃으면 전이중은 ended{no_speaking_room} 하나 · SDK 장치만 놓는다 · 다른 방을 골라도 저절로 안 켜진다(반이중도 같다 — setfail.test)', async () => {
   assert.deepEqual([PUB.REACTS.noRoom, PBn.effect('app.stopped').event], [['AFF:pub.no_room'], 'ended'], '결합 코드가 정한다')
   const x = await pubUp()
   const m = await mic(x)

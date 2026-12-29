@@ -174,7 +174,7 @@ test('K-sym-RULE-API-APP-WINS-2① · A2 — 미디어 서버가 다시 떠서 S
   await r.c.close()
 })
 
-test('K-sym-RULE-API-APP-WINS-2① · A2 — 멈춘 동안 구독을 새로 받아도 되돌리면 앱이 정한 값이 새 서버에 간다 · 닿았는지 모르는 요청의 값도 다시 낸다', async () => {
+test('K-sym-RULE-API-APP-WINS-2① · A2 — 멈춘 동안 구독을 새로 받아도 되돌리면 앱이 정한 값이 새 서버에 간다 · 닿았는지 모르는 요청 뒤에는 이전 값을 다시 낸다', async () => {
   const http = httpMock(() => ({ status: 200, body: getRoom('r1', 9, [], 'e1', [tr('t2')]) }))
   try {
     const r = await up(); live.push(r)
@@ -193,7 +193,7 @@ test('K-sym-RULE-API-APP-WINS-2① · A2 — 멈춘 동안 구독을 새로 받�
     await assert.rejects(h.tracks[0]!.setLayer({ priority: 88 }))
     r.core.rooms.get('r1')!.request = real
     sub.follow(['t2'], 'test'); await tick(5)
-    assert.equal(served(r, 't2', n).priority, 88, 'K-sym-RULE-API-APP-WINS-2① A2 — 실패한 호출의 값도 적혀 있어 다음에 나간다')
+    assert.equal(served(r, 't2', n).priority, 77, 'K-sym-RULE-API-APP-WINS-2① A2 — 실패한 호출은 이전 값으로 돌아가고 다음에 그 값이 나간다')
   } finally { http.restore() }
 })
 
@@ -478,13 +478,16 @@ test('K-sym-RULE-API-APP-WINS-4③ · J1 — 멈춘 동안 바꿔도 음소거�
   }
 })
 
-test('K-sym-RULE-API-APP-WINS-4④ · J1 — 이어받기가 전이중으로 맞춰도 음소거가 남고 열린 채 얹지 않는다', async () => {
+test('K-sym-RULE-API-APP-WINS-4④ · J1 — 이어받은 서버 값이 전이중이어도 앱이 바꾼 반이중이 남고 다시 알린다 · 그 뒤 전이중으로 돌아오면 음소거가 남아 열린 채 얹지 않는다', async () => {
   const x = await pubUp()
   const t = await mic(x)
   void t.setMuted(true); await tick(5); await ackSet(x)
   await duplexTo(x, t, 'half')
   const seen = mounts(x, 'audio')
   t.core.resumeCheck(true, false); await tick(5)
+  assert.deepEqual([t.duplex, seen, (x.r.ws.last(Op.TRACK_SET).body as { duplex?: string }).duplex], ['half', [], 'half'], 'K-sym-RULE-API-APP-WINS-4④ J1 — 서버 값(전이중)을 따르지 않고 반이중을 다시 보낸다')
+  answerLast(x, Op.TRACK_SET, { duplex: 'half' }); await tick(5)
+  await duplexTo(x, t, 'full')
   assert.deepEqual([t.duplex, t.muted, dv(t).enabled, seen, mutedSets(x)], ['full', true, false, [false], [true, true]], 'K-sym-RULE-API-APP-WINS-4④ J1 — 서버 값(false)을 앱의 음소거에 덮어쓰지 않는다')
 })
 

@@ -207,11 +207,10 @@ test('SD-ENTRY-ROOM-LEAVE · SD-ENTRY-ROOM-LEAVE-RES · SD-EFFECT-ROOM-APP-LEFT 
     const l1 = h1.leave().then(() => { done1 = true })
     await tick()
     assert.equal(spy.n('leave'), 1, 'SD-ENTRY-ROOM-LEAVE — 들어가 있는 방: ENTRY.leave 하나')
-    assert.equal(h1.state, 'leaving')
-    assert.equal(spy.n('leaveRes'), 0)
-    r.ws.answer(leaveFrame(r.ws, 'r1'), {})
     await l1
-    assert.equal(spy.n('leaveRes'), 1, 'SD-ENTRY-ROOM-LEAVE-RES — 퇴장 응답 하나에 ENTRY.leaveRes 하나')
+    assert.equal(h1.state, 'closed', '연:DEV-ROOM-LEAVE-AT-ONCE — 응답을 기다리지 않는다')
+    r.ws.answer(leaveFrame(r.ws, 'r1'), {}); await tick()
+    assert.equal(spy.n('leaveRes'), 0, 'SD-ENTRY-ROOM-LEAVE-RES — 이미 끝난 방의 퇴장 응답은 넣지 않는다')
     assert.deepEqual([done1, left, h1.state, r.c.rooms.has('r1')], [true, 1, 'closed', false], 'SD-EFFECT-ROOM-APP-LEFT — leave() resolve · left 1 · closed · client.rooms 에서 빠짐')
 
     // ② 입장 응답 대기 — 응답 뒤 나간다
@@ -228,7 +227,7 @@ test('SD-ENTRY-ROOM-LEAVE · SD-ENTRY-ROOM-LEAVE-RES · SD-EFFECT-ROOM-APP-LEFT 
     assert.ok(leaveFrame(r.ws, 'r2'), '입장 응답 뒤 ROOM_LEAVE(ROOM.C.JOINING.join_ok_quit) · C-proc-ROOM.C.JOINED.leave② · CP-OP-ROOM-LEAVE③ — 진행 중 JOIN 뒤 순서 보존')
     r.ws.answer(leaveFrame(r.ws, 'r2'), { code: 3001, name: 'NOT_IN_ROOM', permanent: false }, false)
     await l2; await j2
-    assert.equal(spy.n('leaveRes'), 2, 'SD-ENTRY-ROOM-LEAVE-RES — 실패 응답도 ENTRY.leaveRes 하나')
+    assert.equal(spy.n('leaveRes'), 1, 'SD-ENTRY-ROOM-LEAVE-RES — 실패 응답도 ENTRY.leaveRes 하나')
     assert.equal(room2.state, 'closed')
 
     // ③ 과부하 대기 — 대기를 멈추고 바로 닫힌다
@@ -545,14 +544,16 @@ test('SD-EFFECT-ROOM-WS-ABANDON — 그 방에 걸린 요청을 위가 버리면
   const spy = spyEntry()
   try {
     const r = await up()
-    const h1 = await enter(r, 'r1')
     await enter(r, 'r2')
+    // 입장 응답을 기다리는 중에 나갔다 — 응답 뒤 나가는 동안만 「나가는 중」이다
+    r.c.join('r1').catch(() => undefined); await tick()
+    const h1 = r.core.rooms.get('r1')!
     const l = h1.leave()
-    await tick()
+    r.ws.answer(joinFrame(r.ws, 'r1'), joinBody(r, 'r1')); await tick()
     const pending = leaveFrame(r.ws, 'r1')
     assert.ok(pending, 'ROOM_LEAVE 가 떠 있다')
-    // 그 서버 기동이 바뀌었다 → 재구축이 그 서버 방을 내린다(나가던 방은 ROOM.C.LEAVING.down — ws.abandon)
-    await note(r, Op.PARTICIPANT_EVENT, { type: 'joined', room_id: 'r2', user_id: 'u5', select: false, participant_type: 0, version: vers(2, 'e2') })
+    // 재구축이 방을 모두 내린다(나가던 방은 ROOM.C.LEAVING.down — ws.abandon)
+    h1.downAll(); await tick()
     assert.ok(r.labels.some((x) => x.key === 'r1' && x.label === 'ROOM.C.LEAVING.down'))
     await l
     r.ws.answer(pending, {})
@@ -700,7 +701,15 @@ test('SD-API-ROOM-MODE — room.mode 는 입장 시점 값으로 고정 · room.
   await tick()
   r.ws.answer(leaveFrame(r.ws, 'r1'), {})
   await l
-  assert.deepEqual(states, ['joining', 'joined', 'leaving', 'closed'], 'SD-API-ROOM-MODE — 전이 넷(같은 값 되풀이 0) · C-proc-ROOM.C.JOINED.leave①')
+  assert.deepEqual(states, ['joining', 'joined', 'closed'], 'SD-API-ROOM-MODE — 들어간 방의 나가기는 그 자리에서 closed(같은 값 되풀이 0) · C-proc-ROOM.C.JOINED.leave①')
+  // 입장 응답을 기다리는 중에 나가면 그 응답 뒤 leaving 을 지난다
+  r.c.join('rq').catch(() => undefined); await tick()
+  const quit = r.core.rooms.get('rq')!, q: string[] = [quit.state]
+  quit.events.on('state', (x) => q.push(x))
+  const lq = quit.leave()
+  r.ws.answer(joinFrame(r.ws, 'rq'), joinBody(r, 'rq')); await tick()
+  r.ws.answer(leaveFrame(r.ws, 'rq'), {}); await lq
+  assert.deepEqual(q, ['joining', 'leaving', 'closed'], 'SD-API-ROOM-MODE — 입장 대기 중 나가기')
   assert.equal(h.mode, 'listen', 'SD-API-ROOM-MODE — 닫혀도 mode 그대로')
   await r.c.close()
 })
@@ -894,7 +903,7 @@ test('C-proc-RULE-ROOM-LEAVE-RES③ — 퇴장 실패 3001 · 3002 · 5xxx 도 �
     const core = r.core.rooms.get(id)!
     const l = h.leave()
     await tick()
-    assert.deepEqual([h.state, core.st.rs], ['leaving', 'LEAVING'], '전제 — 응답 전 LEAVING')
+    assert.deepEqual([h.state, core.st.rs], ['closed', 'NONE'], '연:DEV-ROOM-LEAVE-AT-ONCE — 응답 전에 이미 끝났다')
     r.ws.answer(leaveFrame(r.ws, id), { code, name, permanent: false }, false)
     const out = await l.then(() => 'ok', (e: unknown) => e)
     await tick()
@@ -1000,13 +1009,11 @@ test('SD-ENTRY-ROOM-REQ-EXPIRED · C-sym-R-SES-RESUME-SYMPTOMS-6 — 기한을 �
     const h = await enter(r, 'r1')
     assert.equal(ws2.requests(Op.ROOM_JOIN).filter((f) => (f.body as { room_id: string }).room_id === 'r1').length, 1, 'C-sym-R-SES-RESUME-SYMPTOMS-6 — 다시 누르면 새 ROOM_JOIN 1(입장 중 잔류가 막지 않는다)')
     const jid = (joinBody(r, 'r1') as { join_id: string }).join_id
-    void h.leave().catch(() => undefined)
-    await tick()
-    const before = spy.n('reqExpired')
-    for (let i = 0; i < 300 && spy.n('reqExpired') === before; i++) await tick(10)
-    assert.equal(spy.n('reqExpired') - before, 1, 'SD-ENTRY-ROOM-REQ-EXPIRED① — 기한 넘긴 퇴장에 입구 reqExpired 1')
-    const outs = log.filter(([op, b]) => op === 'ROOM_LEAVE' && b['join_id'] !== undefined).map(([, b]) => b as { room_id: string; join_id?: string })
-    assert.deepEqual([outs.length, outs.every((b) => b.join_id === jid), r.c.rooms.has('r1')], [2, true, false], 'SD-ENTRY-ROOM-REQ-EXPIRED③ — 퇴장 중이면 떠난 것으로 내리고 같은 값(join_id)으로 ROOM_LEAVE 1 더')
+    await h.leave()
+    const cut = r.ws
+    for (let i = 0; i < 300 && cut.readyState === 1; i++) await tick(10)
+    const outs = (): { room_id: string; join_id?: string }[] => log.filter(([op, b]) => op === 'ROOM_LEAVE' && b['join_id'] !== undefined).map(([, b]) => b as { room_id: string; join_id?: string })
+    assert.deepEqual([spy.n('reqExpired'), outs(), r.c.rooms.has('r1')], [1, [{ room_id: 'r1', join_id: jid }], false], 'SD-ENTRY-ROOM-REQ-EXPIRED③ — 이미 떠난 방의 퇴장이 기한을 넘기면 넣을 것이 없다(서버에 남았으면 이어받기 대조가 지운다 — 연:ROOM.C.NONE.resume_orphan)')
     await r.c.close()
   } finally { spy.restore() }
 })

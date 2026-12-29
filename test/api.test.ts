@@ -69,7 +69,7 @@ test('SD-HANDLE-OX-LENS-CLIENT — 생성 경로는 createClient 하나(공개 �
   assert.deepEqual([x.r.ws.requests(Op.LEAVE).length, x.r.ws.requests(Op.ROOM_LEAVE).length - leaves], [1, 0], 'SD-HANDLE-OX-LENS-CLIENT — LEAVE 1 · ROOM_LEAVE 0')
 })
 
-test('SD-HANDLE-ROOM — join 응답이 Room 을 만든다 · state 전이 넷(joining · joined · leaving · closed) · leave/kick 이 닫으면 client.rooms 에서 빠진다 · 다시 join 하면 새 핸들', async () => {
+test('SD-HANDLE-ROOM — join 응답이 Room 을 만든다 · state 전이(joining · joined · closed) · leave/kick 이 닫으면 client.rooms 에서 빠진다 · 다시 join 하면 새 핸들', async () => {
   const r = await rig()
   const p = r.c.join('r1')
   await tick()
@@ -86,7 +86,7 @@ test('SD-HANDLE-ROOM — join 응답이 Room 을 만든다 · state 전이 넷(j
   await tick()
   r.ws.answer(leaveFrame(r.ws, 'r1'), {})
   await l
-  assert.deepEqual(states, ['joining', 'joined', 'leaving', 'closed'], 'SD-HANDLE-ROOM — state 전이 넷')
+  assert.deepEqual(states, ['joining', 'joined', 'closed'], 'SD-HANDLE-ROOM — 들어간 방의 나가기는 응답을 기다리지 않는다')
   assert.equal(r.c.rooms.has('r1'), false, 'SD-HANDLE-ROOM — leave 로 닫히면 rooms 에서 빠진다')
   const h2 = await enter(r, 'r2')
   const h2States: string[] = []

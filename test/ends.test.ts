@@ -83,11 +83,9 @@ class World {
   }
 
   private aff(): Body { return { sub_rooms: [...this.rooms], pub_room: this.speaking, cause: 'user' } }
-  /** 방을 떠난 사람의 발행을 정리한다 — 반이중은 방에 묶이지 않아 그 서버에 다른 방이 있으면 남는다 */
+  /** 방을 떠난 사람의 그 방 발행을 정리한다 — 전이중 · 반이중 모두(연:PUB.S.room_gone) */
   private forget(room: string): void {
-    const at = (r: string): string => (this.sfu.get(r) ?? SA).sfu_id
-    const stays = [...this.rooms].some((r) => r !== room && at(r) === at(room))
-    for (const p of [...this.pubs.values()]) if (p.room_id === room && !(p.duplex === 'half' && stays)) this.pubs.delete(p.track_id)
+    for (const p of [...this.pubs.values()]) if (p.room_id === room) this.pubs.delete(p.track_id)
   }
 
   /** 나가 있는 요청에 답한다 — 답이 부른 새 요청까지 */
@@ -242,7 +240,7 @@ const ROWS: Row[] = [
   { call: 'enableCamera', hold: Op.PUBLISH_TRACKS, run: (w) => w.c.media.enableCamera(), cells: { none: ['ok', ['camera:full:sending'], 1], ...ENABLE } },
   // 실패해도 획득한 장치는 앱 것이라 남는다 — 발행만 되돌린다
   { call: 'publish(획득한 마이크)', hold: Op.PUBLISH_TRACKS, prep: async (w) => (w.acquired = (await w.c.media.acquire({ microphone: true }))[0]!), run: (w, t) => w.c.media.publish(t!), cells: { none: ['ok', ['microphone:full:sending'], 1], ...keeps('microphone:full:acquired'), close: ENABLE.close } },
-  { call: 'ptt.enable', hold: Op.PUBLISH_TRACKS, run: (w) => w.room.ptt.enable(), cells: { none: ['ok', ['microphone:half:registered'], 1], kick: only('closed:TRANSPORT'), expire: ENABLE.expire, newSession: ENABLE.newSession, linkLost: ENABLE.linkLost, close: ENABLE.close } },
+  { call: 'ptt.enable', hold: Op.PUBLISH_TRACKS, run: (w) => w.room.ptt.enable(), cells: { none: ['ok', ['microphone:half:registered'], 1], kick: ENABLE.kick, expire: ENABLE.expire, newSession: ENABLE.newSession, linkLost: ENABLE.linkLost, close: ENABLE.close } },
   // 이미 켜 둔 트랙이다 — 부른 일만 실패하고 트랙은 남는다
   { call: 'setMuted(false)', hold: Op.TRACK_SET, prep: async (w) => { const t = await w.ok(w.c.media.enableCamera()); await w.ok(t.setMuted(true)); return t }, run: (_w, t) => t!.setMuted(false),
     cells: { none: ['ok', ['camera:full:sending'], 1], expire: ['closed:REQ_EXPIRED', ['camera:full:sending'], 1], newSession: ['closed:TRANSPORT', ['camera:full:sending'], 1], close: ENABLE.close } },
@@ -351,18 +349,9 @@ test('앞 발행을 거두는 중인 트랙을 다시 켜면 성공으로 답하
   assert.deepEqual([a.out, b.out], ['closed:LINK_LOST', 'state:STATE_NOT_PUBLISHED'])
 })
 
-test('setDuplex — 답을 기다리다 방을 잃으면 방이 하나든 둘이든 한 번 끝난다(연:PUB.C.any.set_lost_drop · 연:PUB.C.any.drop_server_lost)', async () => {
+test('setDuplex — 답을 기다리다 방을 잃으면 방이 하나든 둘이든 그 자리에서 한 번 끝난다(연:PUB.C.any.room_gone) — 늦게 온 전환 응답은 되살리지 않는다', async () => {
   const once = ['microphone:no_speaking_room']
-  // hub 는 차례로 답한다 — 내가 나가는 길은 전환의 답이 먼저다: 됐으면 무전 마이크로 남고(방에 묶이지 않는다) 거절이면 끝난다
-  const cases: [string, unknown[], unknown[]?][] = [
-    ['kick', ['closed:CLOSED', once, []]],
-    ['kick · newSession', ['closed:CLOSED', once, []]],
-    ['leave', ['ok', [], ['microphone:half:acquired']], ['ok', [], ['microphone:half:registered']]],
-    ['leave · refused', ['closed:CLOSED', once, []]],
-    ['leave · newSession', ['closed:CLOSED', once, []]],
-  ]
-  for (const two of [false, true]) for (const [how, one, both] of cases) {
-    const want = two ? both ?? one : one
+  for (const two of [false, true]) for (const how of ['kick', 'kick · newSession', 'leave', 'leave · refused', 'leave · newSession']) {
     const w = await World.up()
     if (two) await w.enter('r2')
     const t = w.watchEnd(await w.ok(w.c.media.enableMicrophone()))
@@ -373,7 +362,7 @@ test('setDuplex — 답을 기다리다 방을 잃으면 방이 하나든 둘이
     w.refuseSet = how.endsWith('refused')
     w.held.delete(Op.TRACK_SET); await w.serve()
     w.held.clear(); await w.serve()
-    assert.deepEqual([d.out, w.events, w.left()], want, `SD-ENTRY-PUB-DROP-SERVER③ — ${how} · 방 둘=${String(two)}`)
+    assert.deepEqual([d.out, w.events, w.left()], ['closed:CLOSED', once, []], `SD-ENTRY-PUB-DROP-SERVER③ — ${how} · 방 둘=${String(two)}`)
   }
 })
 

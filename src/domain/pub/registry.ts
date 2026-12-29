@@ -227,15 +227,6 @@ export class MediaRegistry {
   /** 그 방 지금 입장의 join_id — 발행 · 전환 요청이 싣는다(연:RULE-ROOM-JOIN-ID) */
   joinIdIn(roomId: string): { join_id?: string } { return this.rooms.get(roomId)?.joinIdField ?? {} }
 
-  /** 그 서버에서 들어가 있는 방 — 발언 방이 그 서버면 그 방 · 아니면 들어가 있는 아무 방(방을 잃고 남은 반이중의 remove 가 지목한다 — 연:RULE-PUB-REMOVE-FORM) */
-  joinedOn(sfuId: string | null): string | null {
-    if (sfuId === null) return null
-    const sp = this.rooms.aff.speakingRoom
-    if (sp !== null && this.rooms.get(sp)?.sfuId === sfuId && this.joinedIn(sp)) return sp
-    for (const r of this.rooms.values()) if (r.sfuId === sfuId && r.st.rs === 'JOINED') return r.id
-    return null
-  }
-
   /** 그 서버 방들의 발언권 — 게이트 · 해체가 닿는 곳 */
   floorsOn(sfuId: string | null): FloorCore[] {
     return sfuId === null ? [] : [...this.rooms.values()].filter((r) => r.sfuId === sfuId).map((r) => r.floor)
@@ -400,7 +391,7 @@ export class MediaRegistry {
    *  기한을 넘기면 다시 보낸다(멱등 · 연:RULE-TRN-REQ-ABANDON) · 본문은 보낼 때마다 그때의 지목 방 · join_id 로 새로 짓는다 */
   unpublish(at: Standing, done: (r: { ok: boolean; body: unknown }) => void = () => undefined): void {
     const own = this.joinIdIn(at.roomId).join_id
-    const here = this.joinedIn(at.roomId) && (at.joinId === undefined || own === at.joinId) ? at.roomId : at.half ? this.joinedOn(at.sfuId) : null
+    const here = this.joinedIn(at.roomId) && (at.joinId === undefined || own === at.joinId) ? at.roomId : null
     const link = at.sfuId === null ? undefined : this.links.get(at.sfuId)
     if (here === null || !link) { this.log.info('remove 를 보내지 않는다 — 그 방에서 이미 나왔다', { track: at.trackId, room: at.roomId }); return }
     this.removing.add(at.trackId)
@@ -421,7 +412,7 @@ export class MediaRegistry {
     for (const p of pubs) {
       const sfuId = this.rooms.get(p.room_id)?.sfuId ?? null
       const mine = this.removing.has(p.track_id) || this.ownsTrack(p.track_id) || [...this.adding].some((a) => a.mid === p.mid && a.sfuId === sfuId)
-      if (!mine) this.unpublish({ trackId: p.track_id, sfuId, roomId: p.room_id, half: p.duplex === 'half' })
+      if (!mine) this.unpublish({ trackId: p.track_id, sfuId, roomId: p.room_id })
     }
   }
 

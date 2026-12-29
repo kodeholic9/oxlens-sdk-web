@@ -27,6 +27,16 @@ export function writeCell(was: LayerCell | undefined, v: LayerAsk): LayerCell {
   return o as LayerCell
 }
 
+/** 적은 것을 되돌린다 — 준 칸 가운데 지금도 그때 적은 값인 것만 이전 값으로(그 뒤에 앱이 또 적은 칸은 그대로다) */
+export function undoCell(now: LayerCell, o: { readonly was: LayerCell; readonly wrote: LayerCell; readonly given: LayerAsk }): LayerCell {
+  const out: Record<string, unknown> = { ...now }
+  for (const f of FIELDS) {
+    if (o.given[f] === undefined || now[f] !== o.wrote[f]) continue
+    if (o.was[f] === undefined) delete out[f]; else out[f] = o.was[f]
+  }
+  return out as LayerCell
+}
+
 /** 낼 값 — 멈춤 → 앱 → 자동 → 기본값 · 멈춘 동안은 받지 않는다 하나뿐이다(다른 칸은 되돌릴 때 · SDK:RULE-TRK-RECV-PAUSE) · 화질은 앱과 자동 가운데 낮은 단(범위 밖은 자른다) · priority 1~255(SDK:RULE-API-APP-WINS) */
 export function layerOf(o: { hold: boolean; app: LayerCell; auto: LayerCell }, top: LayerTop | null): LayerCell {
   const { hold, app, auto } = o

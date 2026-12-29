@@ -112,23 +112,18 @@ test('연:RULE-PUB-NEGO-OK — 협상 끝은 협상을 기다리는 트랙만 �
   assert.equal(pubReqs(x, 'remove').length, 0, '되돌리기 0')
 })
 
-test('연:RULE-PUB-SET-PROC · 연:RULE-PUB-REMOVE-FORM — 전환 응답을 기다리는 사이 떠나면 그 응답이 정한다: 반이중 적용이면 반이중 발행으로 남고 · 그 트랙의 remove 는 들어가 있는 방으로', async () => {
+test('연:PUB.C.any.room_gone — 전환 응답을 기다리는 사이 떠나면 그 자리에서 끝난다: 늦게 온 적용 응답은 되살리지 않고 · 서버가 함께 지웠으니 remove 도 보내지 않는다', async () => {
   const x = await pubUp()
   await enter(x.r, 'r2', { pub: 'r1' })
   const t = await mic(x)
-  assert.equal(t.duplex, 'full')
-  const d = t.setDuplex('half').catch((e: unknown) => e); await tick()
+  const d = t.setDuplex('half').then(() => 'ok', (e: OxLensError) => `${e.category}:${e.name}`); await tick()
   const l = x.room.leave(); await tick()
-  // 서버는 같은 WS 순서대로 전환을 먼저 처리했다 — 반이중으로 바꾼 뒤 떠남을 처리해 반이중 발행을 남긴다(그 서버에 r2 가 남았다)
+  assert.deepEqual([await d, t.state], ['closed:CLOSED', 'idle'])
   answerLast(x, Op.TRACK_SET, { duplex: 'half' }); await tick()
   x.r.ws.answer(leaveFrame(x.r.ws, 'r1'), {}); await l; await tick()
-  await d
-  assert.deepEqual([t.duplex, t.state], ['half', 'registered'], '떠나기 전 확정값(전이중)으로 내리지 않는다 — 서버와 같이 반이중 발행으로 남는다')
-  const before = pubReqs(x, 'remove').length
+  assert.deepEqual([t.duplex, t.state], ['full', 'idle'])
   void t.stop(); await tick(); await tick()
-  const rm = pubReqs(x, 'remove')
-  assert.equal(rm.length, before + 1, 'stop() 이 remove 하나')
-  assert.equal(rm.at(-1)!.room_id, 'r2', '떠난 방(r1)이 아니라 그 서버에서 들어가 있는 방으로 지목한다 — 떠난 방이면 3002 로 거절되어 서버에 무전 마이크가 남는다')
+  assert.equal(pubReqs(x, 'remove').length, 0)
 })
 
 test('SD-ENTRY-PUB-PUB-RES — 받은 발행 응답 하나가 ENTRY.pubRes 하나(action · code · part · pid — 그 응답이 답한 요청의 번호)', async () => {
@@ -1541,7 +1536,7 @@ test('SD-ENTRY-PUB-SET-DUPLEX-RES — TRACK_SET 응답마다 ENTRY.setDuplexRes 
     spy.reset()
     const d1 = t.setDuplex('half'); await tick()
     answerLast(x, Op.TRACK_SET, { ssrc: 1000, duplex: 'half' }); await d1
-    assert.deepEqual([spy.n('setDuplexRes'), spy.calls['setDuplexRes']![0]], [1, [{ duplex: 'half', noop: false, part: 'res', code: 0 }]], 'SD-ENTRY-PUB-SET-DUPLEX-RES① — 응답 하나에 입구 하나')
+    assert.deepEqual([spy.n('setDuplexRes'), spy.calls['setDuplexRes']![0]], [1, [{ duplex: 'half', noop: false, part: 'res' }]], 'SD-ENTRY-PUB-SET-DUPLEX-RES① — 응답 하나에 입구 하나')
     assert.equal(planOf(spy, 'setDuplexRes').label, 'PUB.C.SENDING.set_half', '결합 코드 ENTRY 를 지난다')
     assert.deepEqual([t.state, t.core.gateOpen, s.replaced.at(-1)], ['registered', false, null], 'SD-ENTRY-PUB-SET-DUPLEX-RES② — 게이트 닫힘 · registered')
     const d2 = t.setDuplex('full'); await tick()
@@ -1696,18 +1691,18 @@ test('연:RULE-TRN-REQ-ABANDON remove — 기한을 넘기면 다시 보낸다(�
   assert.deepEqual([(again.body as { action: string }).action, jidOf(again.body), again.pid > first.pid], ['remove', 'j-r1', true], '버린 뒤 새 요청(새 pid)으로 다시 보낸 remove')
 })
 
-test('연:RULE-TRN-REQ-ABANDON SUBSCRIBE_LAYER — 기한을 넘기면 마지막 값으로 다시 보낸다 · 기다리던 setLayer 는 그 응답이 정한다', async () => {
+test('연:RULE-TRN-REQ-ABANDON SUBSCRIBE_LAYER · SDK:RULE-API-SET-FAIL — 기한을 넘기면 setLayer 는 실패로 끝나고 앱이 정한 값은 부르기 전으로 · 그 값을 스스로 다시 보내지 않는다', async () => {
   const x = await pubUp()
   shortReq(x)
+  const sub = x.room.core.trk.sub
   let out: string | null = null
-  x.room.core.trk.sub.setLayer('t-x', { priority: 11 }).then(() => { out = 'ok' }, (e: { name: string }) => { out = e.name })
+  sub.setLayer('t-x', { priority: 11 }).then(() => { out = 'ok' }, (e: { name: string }) => { out = e.name })
   await tick()
   const ws = await resumeSame(x)
-  await waitFor(() => ws.requests(Op.SUBSCRIBE_LAYER).length > 0)
-  assert.equal(out, null, '버린 요청이 setLayer 를 reject 하지 않는다')
-  assert.deepEqual((ws.last(Op.SUBSCRIBE_LAYER).body as { targets: unknown[] }).targets, [{ track_id: 't-x', priority: 11 }])
-  answerLast(x, Op.SUBSCRIBE_LAYER); await tick(); await tick()
-  assert.equal(out, 'ok')
+  await tick(5)
+  assert.deepEqual([out, ws.requests(Op.SUBSCRIBE_LAYER).length], ['REQ_EXPIRED', 0], '앱에 실패를 알리고 다시 보내지 않는다')
+  sub.follow(['t-x'], 'test'); await tick()
+  assert.deepEqual((ws.last(Op.SUBSCRIBE_LAYER).body as { targets: unknown[] }).targets, [{ track_id: 't-x', priority: 128 }], '서버가 적용했을 수 있으니 다음에 이전 값을 낸다')
 })
 
 test('연:RULE-TRN-REQ-ABANDON READY — 기한을 넘기면 다시 보낸다(멱등)', async () => {

@@ -351,10 +351,11 @@ test('SD-ENTRY-TRK-DROP-ROOM — 방을 떠나면(위 이음매 sub.drop) ENTRY.
     const h = await join(r, 'r1', { tracks: [tr('t2')], mlines: [row('0', 't2')] })
     await note(r, Op.TRACK_EVENT, trackEvent('remove', [tr('t2')], 2))
     assert.equal(spy.n('dropRoom'), 0, 'SD-ENTRY-TRK-DROP-ROOM — 통지(SDK 사건)로 넣는 곳 0')
+    const sub = r.core.rooms.get('r1')!.trk.sub
     const l = h.leave()
     await tick()
     assert.equal(spy.n('dropRoom'), 1, 'SD-ENTRY-TRK-DROP-ROOM — 퇴장에 ENTRY.dropRoom 하나')
-    assert.equal(r.core.rooms.get('r1')!.trk.sub.st.ready, 'NONE')
+    assert.equal(sub.st.ready, 'NONE')
     r.ws.answer(leaveFrame(r.ws, 'r1'), {})
     await l
     await r.c.close()
