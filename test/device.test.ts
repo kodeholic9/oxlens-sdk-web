@@ -78,13 +78,14 @@ test('SDK:RULE-SRC-DEVICE-OWNER 판정표 — 줄마다 카메라 · 회의 마�
     ['5 처음 켜는 중 · 막혔다', { starting: true, blocked: true }, 'leave', 'hold', 'hold'],
     ['7 막혔다', { blocked: true, moving: true }, 'free', 'hold', 'held'],
     ['6 풀기의 답을 기다린다', { blocked: true, unmuting: true }, 'hold', 'hold', null],
-    ['8 옮기거나 다시 올리는 중', { moving: true, talk: 'other' }, 'hold', 'hold', 'held'],
-    ['9 내가 말한다', { talk: 'me', blocked: true }, null, null, 'hold'],
-    ['9 남이 말한다', { talk: 'other' }, null, null, 'hold'],
-    ['9 남이 말하지만 데우지 않는다', { talk: 'other', warms: false }, null, null, 'held'],
-    ['10 조용하다', {}, null, null, 'held'],
-    ['11 정한 시간이 지났다', { rested: true }, null, null, 'free'],
-    ['12 그 밖', {}, 'hold', 'hold', null],
+    ['8 내가 말하거나 앱이 불렀다', { talk: 'me', blocked: true }, null, null, 'hold'],
+    ['8 옮기는 중에 내가 말하거나 앱이 불렀다', { talk: 'me', moving: true }, 'hold', 'hold', 'hold'],
+    ['9 옮기거나 다시 올리는 중', { moving: true, talk: 'other' }, 'hold', 'hold', 'held'],
+    ['10 남이 말한다', { talk: 'other' }, null, null, 'hold'],
+    ['10 남이 말하지만 데우지 않는다', { talk: 'other', warms: false }, null, null, 'held'],
+    ['11 조용하다', {}, null, null, 'held'],
+    ['12 정한 시간이 지났다', { rested: true }, null, null, 'free'],
+    ['13 그 밖', {}, 'hold', 'hold', null],
   ]
   for (const [name, f, ...want] of rows) (['camera', 'mic', 'ptt'] as const).forEach((kind, i) => {
     if (want[i] !== null) assert.equal(deviceVerdict({ ...IDLE, ...f, kind }), want[i], `${name} — ${kind}`)
@@ -157,6 +158,53 @@ test('연결이 닫혀 내려온 사이 그 방을 잃은 트랙도 끝나고 �
   cam.core.roomGone(false, 'test')
   assert.deepEqual([w.events, lit(), w.c.media.tracks.length], [['camera:no_speaking_room'], 0, 0])
   w.pubs.clear()
+})
+
+// ══ 옮기거나 다시 올리는 중에 앱이 부른다 ═══════════════════════════════════════════════
+
+test('SDK:RULE-SRC-DEVICE-OWNER — 무전 마이크를 옮기거나 다시 올리는 중에 앱이 불러도 옮기지 않을 때와 끝이 같다 — 장치 없이 됐다고 하지 않는다', async () => {
+  const calls: Record<string, (w: World) => Promise<unknown>> = {
+    restore: (w) => w.c.restore(),
+    'ptt.enable': (w) => w.room.ptt.enable(),
+  }
+  const bad: string[] = []
+  for (const [name, call] of Object.entries(calls)) for (const lost of ['쉼', '뺏긴 채 쉼'] as const) {
+    const ends: Record<string, string> = {}
+    for (const at of ['그대로', '방을 고르는 중', '새 서버에 올리는 중', '새 세션에 올리는 중'] as const) {
+      const w = await World.up({ micColdAfterMs: 60 })
+      await w.enter('r3', SB)
+      await w.ok(w.room.ptt.enable())
+      const t = trackOf(w, 'microphone')
+      if (lost === '뺏긴 채 쉼') { const d = t.mediaStreamTrack as unknown as FT; d.muted = true; d.fire('mute') }
+      await when(() => t.core.cold)
+      assert.deepEqual([t.core.cold, lit(), t.capture], [true, 0, lost === '쉼' ? 'active' : 'taken'], `판정 불가 — 쉰다(${name} · ${lost})`)
+      const up = (): void => { for (const l of w.r.core.links.values()) injectLink(l, { ls: 'OK', everUp: true }) }
+      if (at === '새 세션에 올리는 중') await w.newSession(Op.PUBLISH_TRACKS)
+      let move: Promise<unknown> | null = null
+      if (at === '방을 고르는 중' || at === '새 서버에 올리는 중') {
+        w.held.add(Op.AFFILIATION)
+        move = w.c.setSpeakingRoom('r3')
+        move.catch(() => undefined)
+        await w.serve()
+        // 빼기 → 옛 서버의 remove → 고르기 → 새 서버의 add 차례로 하나씩 넘긴다
+        if (at === '새 서버에 올리는 중') for (const op of [Op.PUBLISH_TRACKS, Op.AFFILIATION, Op.PUBLISH_TRACKS]) { w.held.clear(); w.held.add(op); await w.serve() }
+      }
+      const ps = { 그대로: 'REGISTERED', '방을 고르는 중': 'IDLE', '새 서버에 올리는 중': 'STAGED', '새 세션에 올리는 중': 'STAGED' }[at]
+      assert.deepEqual([t.core.st.ps, t.core.moving, t.core.cold], [ps, at !== '그대로', true], `판정 불가 — ${at}`)
+      up()
+      const n = nav.gum.length
+      const p = call(w).then(() => 'ok', (e: { name: string }) => e.name)
+      await w.serve()
+      w.held.clear()
+      await w.serve(); up()
+      const got = await w.ok(p)
+      ends[at] = `${got} · ${t.capture} · 연 수 ${nav.gum.length - n}`
+      await move
+    }
+    assert.equal(ends['그대로'], lost === '쉼' ? 'ok · active · 연 수 0' : 'ok · active · 연 수 1', `${name} · ${lost}`)
+    for (const [at, v] of Object.entries(ends)) if (v !== ends['그대로']) bad.push(`${name} · ${lost} · ${at}: ${v} (그대로면 ${ends['그대로']})`)
+  }
+  assert.deepEqual(bad, [])
 })
 
 // ══ 여는 도중에 일이 겹친다 ═════════════════════════════════════════════════════════════

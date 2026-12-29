@@ -27,6 +27,7 @@ export interface DeviceFacts {
   readonly unmuting: boolean
   /** 서버를 옮기거나 다시 올리는 중이다 */
   readonly moving: boolean
+  /** 말하는 쪽 — 나(누름 · 말함 · 줄 섬 · 앱의 부름을 기다리는 동안) · 남 */
   readonly talk: 'me' | 'other' | null
   /** 남이 말하면 데운다 — 누름을 받을 방이 있고 앱이 막지 않았다 */
   readonly warms: boolean
@@ -44,8 +45,9 @@ export function deviceVerdict(f: DeviceFacts): Verdict {
   if (f.starting) return kind === 'camera' && f.blocked ? 'leave' : 'hold'
   if (kind === 'camera') return f.blocked && !f.unmuting ? 'free' : 'hold'
   if (kind === 'mic') return 'hold'
+  if (f.talk === 'me') return 'hold'
   if (f.moving) return 'held'
-  if (f.talk !== null) return f.talk === 'me' || f.warms ? 'hold' : 'held'
+  if (f.talk === 'other') return f.warms ? 'hold' : 'held'
   return f.rested ? 'free' : 'held'
 }
 
