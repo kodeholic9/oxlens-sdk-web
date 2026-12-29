@@ -187,10 +187,10 @@ test('SD-EFFECT-PUB-APP-PUBLISH-FAILED④ — 발언 방을 뺀 동안 서버가
       w.held.clear()
       await w.ok(off)
     }
-    assert.deepEqual([w.events, w.pubs.size, ts.map((t) => t.mediaStreamTrack.readyState)], [[], 0, ['live', 'live']], `${before} — 기다린다`)
+    assert.deepEqual([w.events, w.pubs.size, ts.map((t) => t.mediaStreamTrack.readyState)], [[], 0, ['live', 'live']], `SD-EFFECT-PUB-APP-PUBLISH-FAILED④ — ${before} — 기다린다`)
     if (before === '되찾을 방 없음') assert.equal(wakes(w), 0, '갈 방이 없으면 발행 요청을 보내지 않는다')
     await w.ok(w.c.setSpeakingRoom('r1'))
-    assert.deepEqual([w.left(), w.pubs.size, w.events], [['microphone:full:sending', 'camera:full:sending'], 2, []], `${before} — 발언 방이 서면 켠다`)
+    assert.deepEqual([w.left(), w.pubs.size, w.events], [['microphone:full:sending', 'camera:full:sending'], 2, []], `SD-EFFECT-PUB-APP-PUBLISH-FAILED④ — ${before} — 발언 방이 서면 켠다`)
   }
 })
 
@@ -203,6 +203,6 @@ test('SD-EFFECT-PUB-APP-PUBLISH-FAILED④ — 기다리는 동안 그 방을 나
     if (how === 'leave') await w.ok(w.room.leave())
     else if (how === 'kick') await w.kick()
     else { w.refuseRoom = 'r1'; await w.ok(w.c.setSpeakingRoom('r1').catch(() => undefined)) }
-    assert.deepEqual([w.events, w.left(), nav.gum.filter((g) => g.track.readyState === 'live').length], [['camera:no_speaking_room'], [], 0], how)
+    assert.deepEqual([w.events, w.left(), nav.gum.filter((g) => g.track.readyState === 'live').length], [['camera:no_speaking_room'], [], 0], `SD-EFFECT-PUB-APP-PUBLISH-FAILED④ — ${how}`)
   }
 })

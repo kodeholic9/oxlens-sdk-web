@@ -28,9 +28,9 @@ test('K-sym-RULE-SRC-DEVICE-OWNER-2①② — 이미 켜진 것을 또 켜면 �
   for (const [name, e] of Object.entries(ON)) for (const how of ['차례로', '겹쳐'] as const) {
     const w = await World.up()
     const got = how === '차례로' ? [await w.ok(e.on(w)), await w.ok(e.on(w)), await w.ok(e.on(w))] : await w.ok(Promise.all([e.on(w), e.on(w), e.on(w)]))
-    assert.deepEqual([new Set(got).size, nav.gum.length, w.pubs.size, w.c.media.tracks.length], [1, 1, 1, 1], `${name} · ${how}`)
+    assert.deepEqual([new Set(got).size, nav.gum.length, w.pubs.size, w.c.media.tracks.length], [1, 1, 1, 1], `K-sym-RULE-SRC-DEVICE-OWNER-2① — ${name} · ${how}`)
     await w.ok(trackOf(w, e.source).stop())
-    assert.deepEqual([lit(), w.left(), w.pubs.size], [0, [], 0], `${name} · ${how} — 끈 뒤`)
+    assert.deepEqual([lit(), w.left(), w.pubs.size], [0, [], 0], `K-sym-RULE-SRC-DEVICE-OWNER-2② — ${name} · ${how} — 끈 뒤`)
   }
 })
 
@@ -42,7 +42,7 @@ test('K-sym-RULE-SRC-DEVICE-OWNER-1① · SD-EFFECT-PUB-APP-PUBLISH-FAILED③ �
     w.refuse = true
     await w.newSession()
     w.refuse = false
-    assert.deepEqual([w.events, lit(), w.left()], [[`${e.source}:failed:TRACK_LIMIT`, `${e.source}:publish_failed`], 0, []], name)
+    assert.deepEqual([w.events, lit(), w.left()], [[`${e.source}:failed:TRACK_LIMIT`, `${e.source}:publish_failed`], 0, []], `K-sym-RULE-SRC-DEVICE-OWNER-1① · SD-EFFECT-PUB-APP-PUBLISH-FAILED③ — ${name}`)
     await w.ok(w.c.setSpeakingRoom('r1'))
     await w.ok(e.on(w))
     assert.deepEqual([lit(), w.pubs.size], [1, 1], `${name} — 다시 켠 뒤`)
@@ -59,7 +59,7 @@ test('K-sym-RULE-SRC-DEVICE-OWNER-1② — 발언 방을 다른 서버로 옮기
     const t = trackOf(w, 'microphone')
     assert.deepEqual([t.server, t.state], ['sfu-b', 'registered'], 'stand check — 새 서버에 섰다')
     await when(() => t.core.cold)
-    assert.deepEqual([t.core.cold, lit()], [true, 0], `${ms}ms · 옛 서버의 화자=${String(speaking)}`)
+    assert.deepEqual([t.core.cold, lit()], [true, 0], `K-sym-RULE-SRC-DEVICE-OWNER-1② — ${ms}ms · 옛 서버의 화자=${String(speaking)}`)
   }
 })
 
@@ -101,16 +101,16 @@ test('K-sym-RULE-SRC-DEVICE-OWNER-2③④ — 또 켜면 이번에 준 값만 �
   const cam = await w.ok(w.c.media.enableCamera({ width: 640 }))
   const first = nav.gum.at(-1)!.track
   await w.ok(w.c.media.enableCamera({ width: 640 }))
-  assert.equal(nav.gum.length, 1, '같은 값')
+  assert.equal(nav.gum.length, 1, 'K-sym-RULE-SRC-DEVICE-OWNER-2③ — 같은 값')
   await w.ok(cam.setMuted(true))
   assert.equal(first.readyState, 'ended')
   const again = await w.ok(w.c.media.enableCamera({ frameRate: 10 }))
-  assert.deepEqual([again === cam, cam.muted, lit(), nav.gum.length], [true, true, 0, 1], '음소거해 둔 것은 음소거 그대로 — 장치도 열지 않는다')
+  assert.deepEqual([again === cam, cam.muted, lit(), nav.gum.length], [true, true, 0, 1], 'K-sym-RULE-SRC-DEVICE-OWNER-2④ — 음소거해 둔 것은 음소거 그대로 — 장치도 열지 않는다')
   await w.ok(cam.setMuted(false))
   const c = nav.gum.at(-1)!.c
   assert.deepEqual([lit(), c.width, c.frameRate], [1, { ideal: 640 }, { ideal: 10 }], '풀면 그 사이 준 값으로 연다')
   await w.ok(w.c.media.enableCamera({ facingMode: 'environment' }))
-  assert.deepEqual([lit(), nav.gum.at(-1)!.c.facingMode, w.pubs.size], [1, { ideal: 'environment' }, 1], '바뀌면 갈아 끼운다 — 옛 장치는 닫는다')
+  assert.deepEqual([lit(), nav.gum.at(-1)!.c.facingMode, w.pubs.size], [1, { ideal: 'environment' }, 1], 'K-sym-RULE-SRC-DEVICE-OWNER-2③ — 바뀌면 갈아 끼운다 — 옛 장치는 닫는다')
   const mic = await w.ok(w.c.media.enableMicrophone())
   await w.ok(mic.setMuted(true))
   await w.ok(w.c.media.enableMicrophone())
@@ -146,7 +146,7 @@ test('SD-EFFECT-PUB-APP-PUBLISH-FAILED③ — 켜 둔 앱 소스의 트랙이 �
   w.watchEnd(cam)
   w.refuse = true
   await w.newSession()
-  assert.deepEqual([w.events, mine.readyState, lit(), w.left()], [['camera:failed:TRACK_LIMIT', 'camera:publish_failed'], 'live', 0, []])
+  assert.deepEqual([w.events, mine.readyState, lit(), w.left()], [['camera:failed:TRACK_LIMIT', 'camera:publish_failed'], 'live', 0, []], 'SD-EFFECT-PUB-APP-PUBLISH-FAILED③ — 앱이 넣은 소스는 그대로')
 })
 
 test('연결이 닫혀 내려온 사이 그 방을 잃은 트랙도 끝나고 장치를 놓는다 — 알리는 효과가 없는 끝이다(연:PUB.C.IDLE.room_gone)', async () => {
@@ -193,7 +193,7 @@ test('K-sym-RULE-SRC-DEVICE-OWNER-4 — 못 연 장치를 스스로 되풀이해
     assert.equal(await u, 'DEVICE_IN_USE')
     for (const cause of ['a', 'b', 'c']) cam.core.syncOut(cause)
     await w.serve()
-    assert.deepEqual([s.waiting(), lit()], [0, 0], '스스로 두드리지 않는다')
+    assert.deepEqual([s.waiting(), lit()], [0, 0], 'K-sym-RULE-SRC-DEVICE-OWNER-4 — 스스로 두드리지 않는다')
     s.fail = false
     const again = w.c.media.enableCamera()
     for (let i = 0; i < 20 && !s.waiting(); i++) await tick()
@@ -270,5 +270,5 @@ test('K-sym-RULE-SRC-DEVICE-OWNER-3①② — 여는 도중에 음소거 · 풀�
     x.r.ws.sent.length = 0
   }
   if (had === undefined) FakeWS.auto.delete(Op.TRACK_SET); else FakeWS.auto.set(Op.TRACK_SET, had)
-  assert.deepEqual(bad, [])
+  assert.deepEqual(bad, [], 'K-sym-RULE-SRC-DEVICE-OWNER-3①② — 함께 연 수 · 끝난 뒤의 장치')
 })
