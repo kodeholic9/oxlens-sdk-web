@@ -176,7 +176,7 @@ test('다시 들어가는 사이에 그 방을 잃으면 켜 둔 마이크가 �
 
 const wakes = (w: World): number => w.ws.requests(Op.PUBLISH_TRACKS).filter((f) => (f.body as { action: string }).action === 'add').length
 
-test('발언 방을 뺀 동안 서버가 다시 서도 켜 둔 마이크 · 카메라는 끝나지 않는다 — 다시 발행하지 않고 기다렸다가 발언 방이 서면 켠다', async () => {
+test('SD-EFFECT-PUB-APP-PUBLISH-FAILED④ — 발언 방을 뺀 동안 서버가 다시 서도 켜 둔 마이크 · 카메라는 끝나지 않는다 — 다시 발행하지 않고 기다렸다가 발언 방이 서면 켠다', async () => {
   for (const before of ['되찾을 방 없음', '되찾기 전에 뺌'] as const) {
     const w = await World.up()
     const ts = [w.watchEnd(await w.ok(w.c.media.enableMicrophone())), w.watchEnd(await w.ok(w.c.media.enableCamera()))]
@@ -194,7 +194,7 @@ test('발언 방을 뺀 동안 서버가 다시 서도 켜 둔 마이크 · 카�
   }
 })
 
-test('기다리는 동안 그 방을 나가거나 다시 고르기가 거절되면 끝난다 — 장치를 놓는다', async () => {
+test('SD-EFFECT-PUB-APP-PUBLISH-FAILED④ — 기다리는 동안 그 방을 나가거나 다시 고르기가 거절되면 끝난다 — 장치를 놓는다', async () => {
   for (const how of ['leave', 'kick', 'refused'] as const) {
     const w = await World.up()
     w.watchEnd(await w.ok(w.c.media.enableCamera()))

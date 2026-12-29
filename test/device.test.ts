@@ -24,7 +24,7 @@ const ON: Record<string, { source: string; on(w: World): Promise<unknown> }> = {
   'ptt.enableVideo': { source: 'camera', on: (w) => w.room.ptt.enableVideo() },
 }
 
-test('이미 켜진 것을 또 켜면 같은 트랙이다 — 장치 하나 · 발행 하나 · 끄면 남는 것이 없다', async () => {
+test('K-sym-RULE-SRC-DEVICE-OWNER-2①② — 이미 켜진 것을 또 켜면 같은 트랙이다 — 장치 하나 · 발행 하나 · 끄면 남는 것이 없다', async () => {
   for (const [name, e] of Object.entries(ON)) for (const how of ['차례로', '겹쳐'] as const) {
     const w = await World.up()
     const got = how === '차례로' ? [await w.ok(e.on(w)), await w.ok(e.on(w)), await w.ok(e.on(w))] : await w.ok(Promise.all([e.on(w), e.on(w), e.on(w)]))
@@ -34,7 +34,7 @@ test('이미 켜진 것을 또 켜면 같은 트랙이다 — 장치 하나 · �
   }
 })
 
-test('켜 둔 것을 다시 올리다 거절되면 publishFailed 뒤 ended{publish_failed} — SDK 가 연 장치는 꺼진다 · 다시 켜면 장치 하나', async () => {
+test('K-sym-RULE-SRC-DEVICE-OWNER-1① · SD-EFFECT-PUB-APP-PUBLISH-FAILED③ — 켜 둔 것을 다시 올리다 거절되면 publishFailed 뒤 ended{publish_failed} — SDK 가 연 장치는 꺼진다 · 다시 켜면 장치 하나', async () => {
   for (const [name, e] of Object.entries(ON)) {
     const w = await World.up()
     await w.ok(e.on(w))
@@ -49,7 +49,7 @@ test('켜 둔 것을 다시 올리다 거절되면 publishFailed 뒤 ended{publi
   }
 })
 
-test('발언 방을 다른 서버로 옮기는 도중 쉬는 시간이 끝나도 옮긴 뒤 조용하면 무전 마이크는 꺼진다 — 옛 서버에서 남이 말하던 중이어도', async () => {
+test('K-sym-RULE-SRC-DEVICE-OWNER-1② — 발언 방을 다른 서버로 옮기는 도중 쉬는 시간이 끝나도 옮긴 뒤 조용하면 무전 마이크는 꺼진다 — 옛 서버에서 남이 말하던 중이어도', async () => {
   for (const speaking of [false, true]) for (const ms of [1, 3, 10, 40]) {
     const w = await World.up({ micColdAfterMs: ms })
     await w.enter('r3', SB)
@@ -96,7 +96,7 @@ test('SDK:RULE-SRC-DEVICE-OWNER 판정표 — 줄마다 카메라 · 회의 마�
 
 // ══ 이미 켜진 것을 또 켤 때의 값 ═══════════════════════════════════════════════════════
 
-test('또 켜면 이번에 준 값만 반영한다 — 바뀐 것이 없으면 장치를 건드리지 않고 · 바뀌면 그 장치로 한 번 갈아 끼우고 · 음소거는 그대로다', async () => {
+test('K-sym-RULE-SRC-DEVICE-OWNER-2③④ — 또 켜면 이번에 준 값만 반영한다 — 바뀐 것이 없으면 장치를 건드리지 않고 · 바뀌면 그 장치로 한 번 갈아 끼우고 · 음소거는 그대로다', async () => {
   const w = await World.up()
   const cam = await w.ok(w.c.media.enableCamera({ width: 640 }))
   const first = nav.gum.at(-1)!.track
@@ -117,7 +117,7 @@ test('또 켜면 이번에 준 값만 반영한다 — 바뀐 것이 없으면 �
   assert.deepEqual([mic.muted, mic.mediaStreamTrack.enabled], [true, false], '음소거한 마이크도 같다')
 })
 
-test('카메라 둘째는 acquire → publish 로 올린다 · 앱이 쥔 트랙과 앱이 만든 소스는 켜진 것으로 세지 않는다 · 끄는 중인 것은 돌려주지 않는다', async () => {
+test('K-sym-RULE-SRC-DEVICE-OWNER-2① — 카메라 둘째는 acquire → publish 로 올린다 · 앱이 쥔 트랙과 앱이 만든 소스는 켜진 것으로 세지 않는다 · 끄는 중인 것은 돌려주지 않는다', async () => {
   const w = await World.up()
   const [lobby] = await w.c.media.acquire({ camera: true })
   const a = await w.ok(w.c.media.enableCamera())
@@ -136,7 +136,7 @@ test('카메라 둘째는 acquire → publish 로 올린다 · 앱이 쥔 트랙
   assert.deepEqual([w.pubs.size, lit()], [2, 1], '캔버스 트랙은 카메라가 아니다')
 })
 
-test('켜 둔 앱 소스의 트랙이 다시 올리다 거절되면 끝나지만 앱의 소스는 멈추지 않는다 · 맡아 둔 장치는 놓는다', async () => {
+test('SD-EFFECT-PUB-APP-PUBLISH-FAILED③ — 켜 둔 앱 소스의 트랙이 다시 올리다 거절되면 끝나지만 앱의 소스는 멈추지 않는다 · 맡아 둔 장치는 놓는다', async () => {
   const w = await World.up()
   const cam = await w.ok(w.c.media.enableCamera())
   const mine = ft('video', 'blur')
@@ -178,7 +178,7 @@ function slow(): { open(): Promise<void>; fail: boolean; waiting(): number; rest
   return s
 }
 
-test('못 연 장치를 스스로 되풀이해 열지 않는다 — 앱이 다시 부르면 한 번 연다', async () => {
+test('K-sym-RULE-SRC-DEVICE-OWNER-4 — 못 연 장치를 스스로 되풀이해 열지 않는다 — 앱이 다시 부르면 한 번 연다', async () => {
   const w = await World.up()
   const cam = await w.ok(w.c.media.enableCamera())
   await w.ok(cam.setMuted(true))
@@ -206,7 +206,7 @@ test('못 연 장치를 스스로 되풀이해 열지 않는다 — 앱이 다�
   } finally { s.restore() }
 })
 
-test('여는 도중에 음소거 · 풀기 · 멈춤 · 되돌림 · 끄기 · 뺏김 · 다시 켜기 · 장치 바꾸기 · 열기 실패가 어떤 차례로 와도 — 한 번에 하나만 열고 · 끝나면 쓸 데와 장치가 맞는다', async () => {
+test('K-sym-RULE-SRC-DEVICE-OWNER-3①② — 여는 도중에 음소거 · 풀기 · 멈춤 · 되돌림 · 끄기 · 뺏김 · 다시 켜기 · 장치 바꾸기 · 열기 실패가 어떤 차례로 와도 — 한 번에 하나만 열고 · 끝나면 쓸 데와 장치가 맞는다', async () => {
   const had = FakeWS.auto.get(Op.TRACK_SET)
   FakeWS.auto.set(Op.TRACK_SET, {})
   const bad: string[] = []
