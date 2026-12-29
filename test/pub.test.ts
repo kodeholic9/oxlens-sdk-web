@@ -131,15 +131,15 @@ test('SD-ENTRY-PUB-PUB-RES — 받은 발행 응답 하나가 ENTRY.pubRes 하�
   try {
     const x = await pubUp()
     const t = await mic(x)
-    assert.deepEqual(spy.calls['pubRes'], [[{ action: 'add', code: 0, part: 'res', pid: 1 }]], 'SD-ENTRY-PUB-PUB-RES① — add 응답이 ENTRY.pubRes 하나 · 그 시도의 번호')
+    assert.deepEqual(spy.calls['pubRes'], [[{ action: 'add', code: 0, part: 'res', pid: 1 }, false, true]], 'SD-ENTRY-PUB-PUB-RES① — add 응답이 ENTRY.pubRes 하나 · 그 시도의 번호 · 갈 방이 있다 · 기다리는 호출이 있다')
     assert.equal(planOf(spy, 'pubRes').label, 'PUB.C.STAGED.pub_ok')
     const s = t.stop(); await tick()
     answerLast(x, Op.PUBLISH_TRACKS, {}); await s; await tick()
-    assert.deepEqual(spy.calls['pubRes']!.at(-1), [{ action: 'remove', code: 0, part: 'res', pid: 0 }], 'SD-ENTRY-PUB-PUB-RES — remove 응답도 ENTRY.pubRes 하나(번호 없음)')
+    assert.deepEqual(spy.calls['pubRes']!.at(-1), [{ action: 'remove', code: 0, part: 'res', pid: 0 }, false, false], 'SD-ENTRY-PUB-PUB-RES — remove 응답도 ENTRY.pubRes 하나(번호 없음)')
     const q = x.r.c.media.enableCamera().catch((e: unknown) => e)
     await tick(); await drain(x.r)
     answerLast(x, Op.PUBLISH_TRACKS, { code: 4002, name: 'TRACK_LIMIT', permanent: false }, false); await tick()
-    assert.deepEqual(spy.calls['pubRes']!.at(-1), [{ action: 'add', code: 4002, part: 'fail', pid: 1 }], 'SD-ENTRY-PUB-PUB-RES — 실패 응답은 code · fail')
+    assert.deepEqual(spy.calls['pubRes']!.at(-1), [{ action: 'add', code: 4002, part: 'fail', pid: 1 }, false, true], 'SD-ENTRY-PUB-PUB-RES — 실패 응답은 code · fail')
     const e = await q
     assert.ok(e instanceof OxLensError && e.code === 4002 && e.category === 'limit')
   } finally { spy.restore() }
@@ -446,12 +446,12 @@ test('SD-API-MEDIA-ENABLE-MICROPHONE — 프로필은 트랙 duplex 가 고른�
   assert.equal(nav.gum[0]!.c.channelCount, undefined, 'SD-API-MEDIA-ENABLE-MICROPHONE — 전이중 기본 conference: mono 제약 없음')
   assert.equal(nav.gum[0]!.c.echoCancellation, true)
   assert.equal(maxBitrate(x.peer.slots[0]!.transceiver.sender), 48000, 'SD-API-MEDIA-ENABLE-MICROPHONE — conference 인코딩 music(48k)')
-  await mic(x, 't-2', { profile: 'ptt' })
+  await x.r.c.media.enableMicrophone({ profile: 'ptt' })
   assert.deepEqual([nav.gum[1]!.c.channelCount, nav.gum[1]!.c.echoCancellation], [1, true], 'SD-API-MEDIA-ENABLE-MICROPHONE — profile ptt 가 덮어쓴다: mono · EC 켬')
-  assert.equal(maxBitrate(x.peer.slots[1]!.transceiver.sender), 24000, 'SD-API-MEDIA-ENABLE-MICROPHONE — ptt 인코딩 speech(24k)')
+  assert.deepEqual([x.peer.slots.length, maxBitrate(x.peer.slots[0]!.transceiver.sender)], [1, 24000], 'SD-API-MEDIA-ENABLE-MICROPHONE — ptt 인코딩 speech(24k) · 같은 발행')
   await halfMic(x, 't-3')
   assert.equal(nav.gum[2]!.c.channelCount, 1, 'SD-API-MEDIA-ENABLE-MICROPHONE — 반이중(ptt.enable) 기본 ptt')
-  assert.equal(maxBitrate(x.peer.slots[2]!.transceiver.sender), 24000)
+  assert.equal(maxBitrate(x.peer.slots[1]!.transceiver.sender), 24000)
 })
 
 test('SD-API-LOCAL-TRACK-STOP — stop() 은 remove 하나 · 트랜시버 유지(방향 그대로) · state idle · ended{stopped}', async () => {
@@ -1142,7 +1142,7 @@ test('SDK:RULE-FLR-MIC-POWER 멱등 — TAKEN 이 거듭 오고 그 사이 누�
   assert.equal(h.cold, true, '판정 불가 — 반이중 마이크가 cold 로 갔다')
   const gums = nav.gum.length
   f.receive({ t: 'TAKEN', ack: true, speaker: 'u9', seq: 1 } as never)
-  const pressWarm = h.warm('press')
+  const pressWarm = h.device.ready('press')
   f.receive({ t: 'TAKEN', ack: true, speaker: 'u9', seq: 2 } as never)
   f.receive({ t: 'TAKEN', ack: true, speaker: 'u8', seq: 3 } as never)
   await pressWarm
@@ -1172,11 +1172,11 @@ test('SDK:RULE-FLR-MIC-POWER — micColdAfterMs 0 이면 남의 말에 데우지
 
 /** 무발화 시계를 가짜 시계로 다시 건다 — 진짜 시계로 걸린 것은 먼저 진짜로 거둔다(가짜 clearTimeout 은 진짜 핸들을 못 거둔다) */
 function idleOnMock(h: LocalCore): void {
-  ;(h as unknown as { coldTimer: { stop(): void } }).coldTimer.stop()
+  ;(h.device as unknown as { clock: { stop(): void } }).clock.stop()
   mock.timers.enable({ apis: ['setTimeout'] })
-  h.floorIdle()
+  h.device.recount()
 }
-const coldArmed = (h: LocalCore): boolean => (h as unknown as { coldTimer: { armed: boolean } }).coldTimer.armed
+const coldArmed = (h: LocalCore): boolean => (h.device as unknown as { clock: { armed: boolean } }).clock.armed
 
 test('PL-SDK-MIC-COLD-AFTER-MS① — 안 주면 30,000: 29,999ms 에 cold 0 · 30,000ms 에 cold(트랙 정지 · sender 비움 · registered 유지)', async () => {
   const x = await pubUp()
@@ -1212,7 +1212,7 @@ test('PL-SDK-MIC-COLD-AFTER-MS②-keepWarm — keepWarm(0) 은 클라이언트 �
   const h = await halfMic(x)
   const dev0 = nav.gum[0]!.track
   try {
-    ;(h as unknown as { coldTimer: { stop(): void } }).coldTimer.stop()
+    ;(h.device as unknown as { clock: { stop(): void } }).clock.stop()
     mock.timers.enable({ apis: ['setTimeout'] })
     x.room.ptt.keepWarm(0)
     mock.timers.tick(4999)
@@ -1233,7 +1233,8 @@ test('PL-SDK-MIC-COLD-AFTER-MS③ — 0 = 송출 게이트가 닫히면 곧바�
   assert.deepEqual([h.cold, s.track], [false, dev1], 'PL-SDK-MIC-COLD-AFTER-MS③ — 허가에 데워 게이트를 연다')
   await ungrant(x)
   const f = x.room.core.floor
-  injectFloor(f, { cs: 'NOPERM' })   // 놓기 응답이 왔다
+  f.receive({ t: 'IDLE', seq: 1 } as never)   // 놓기 응답이 왔다
+  assert.equal(f.st.cs, 'NOPERM', '판정 불가 — 놓았다')
   await tick(5)
   assert.deepEqual([h.cold, dev1.stops, s.track], [true, 1, null], 'PL-SDK-MIC-COLD-AFTER-MS③ — 놓아 게이트가 닫히면 곧바로 cold(트랙 정지 · sender 비움)')
 })
@@ -1248,7 +1249,8 @@ test('PL-SDK-MIC-COLD-AFTER-MS④ — Infinity = 내리지 않는다: 시계를 
   grant(x); await tick(5)
   await ungrant(x)
   const f = x.room.core.floor
-  injectFloor(f, { cs: 'NOPERM' })
+  f.receive({ t: 'IDLE', seq: 1 } as never)
+  assert.equal(f.st.cs, 'NOPERM', '판정 불가 — 놓았다')
   await tick(5)
   assert.deepEqual([coldArmed(h), h.cold, dev0.stops, s.track], [false, false, 0, null], 'PL-SDK-MIC-COLD-AFTER-MS④ — 말하고 놓아도 시계 0 · cold 0 · 게이트 닫힘(sender 비움)')
   try {
@@ -1300,7 +1302,7 @@ test('PL-SDK-MIC-COLD-AFTER-MS⑥ — keepWarm 값은 다시 부를 때까지 �
 
 /** 무발화 시계를 건 횟수 */
 function coldStarts(h: LocalCore): () => number {
-  const t = (h as unknown as { coldTimer: { start(ms: number, f: () => void): void } }).coldTimer
+  const t = (h.device as unknown as { clock: { start(ms: number, f: () => void): void } }).clock
   const start = t.start.bind(t)
   let n = 0
   t.start = (ms, f) => { n++; start(ms, f) }
@@ -1326,8 +1328,8 @@ test('SDK:RULE-FLR-MIC-POWER 판정은 상태로 — micColdAfterMs 0 이어도 
 
 test('SDK:RULE-FLR-MIC-POWER — 화자가 있던 서버를 떠나 화자 없는 서버로 옮긴 반이중 마이크도 무발화 창이 지나면 cold', async () => {
   const x = await pubUp()
-  // 옮기는 동안 끝나지 않을 만큼 길게 — 옮기는 도중에 시계가 끝나면 새 서버에서 다시 걸리지 않는다(아직 고치지 않은 결함 · context 202612/20261227c)
-  x.r.core.media.coldAfter = 500
+  // 옮기는 도중에 시계가 끝날 만큼 짧게
+  x.r.core.media.coldAfter = 1
   const h = await halfMic(x)
   await enter(x.r, 'r3', { sc: SB })
   wire(x.r, SB, x.log)

@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/pub/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 07c253302b568cd5 · 영역 PUB 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 340789ac6e4c3318 · 영역 PUB 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
@@ -69,6 +69,8 @@ export const REACTS = {
 /** 읽는 것 — 판단이 다른 영역 상태를 읽는 인자(부르는 쪽이 넣는다 · 무엇을 읽는지는 위가 정한다) */
 export const READS = {
   'on.gone': ['LINK.ls'],
+  'pubRes.nowhere': ['AFF.pub', 'AFF.want', 'AFF.back'],
+  'reregister.nowhere': ['AFF.pub', 'AFF.want', 'AFF.back'],
   'moveOut.here': ['AFF.pub', 'AFF.want', 'ROOM.sfu'],
   'moveIn.gone': ['LINK.ls'],
 } as const
@@ -112,8 +114,8 @@ export function nego(s: St, ok: boolean): Step | null {
   return done(s, { ...s, ps: 'IDLE', nego: false, want: false }, 'PUB.C.STAGED.nego_fail', [], ['app.publish_failed'], [], [])
 }
 
-/** PUBLISH_TRACKS 응답을 받았다(§[PUB.C.STAGED.pub_ok] · §[RULE-PUB-REMOVE-FORM]) (받음: PUBLISH_TRACKS) */
-export function pubRes(s: St, m: { readonly action: PubAction; readonly code: number; readonly part: Part; readonly pid: number }): Step {
+/** PUBLISH_TRACKS 응답을 받았다(§[PUB.C.STAGED.pub_ok] · §[RULE-PUB-REMOVE-FORM]) · waiting = 이 발행의 결과를 기다리는 앱 호출이 있다(CDropServer 와 같다) (받음: PUBLISH_TRACKS) · 읽는 것: nowhere = AFF.pub · AFF.want · AFF.back */
+export function pubRes(s: St, m: { readonly action: PubAction; readonly code: number; readonly part: Part; readonly pid: number }, nowhere: boolean, waiting: boolean): Step {
   if (s.ps === 'IDLE' && m.part === 'res' && m.action === 'add' && m.pid === s.req) {
     return done(s, s, 'PUB.C.IDLE.pub_ok_late', [{ ws: 'PUBLISH_TRACKS', part: 'req', action: 'remove' }], [], [], [])
   }
@@ -128,6 +130,9 @@ export function pubRes(s: St, m: { readonly action: PubAction; readonly code: nu
   }
   if (m.part === 'res') {
     return done(s, { ...s, ps: 'REGISTERED' }, 'PUB.C.STAGED.pub_ok', [], [], [], [])
+  }
+  if (m.code === 3011 && !s.half && nowhere && !waiting) {
+    return done(s, { ...s, ps: 'IDLE' }, 'PUB.C.STAGED.pub_fail_wait', [], [], [], [])
   }
   return done(s, { ...s, ps: 'IDLE', want: false }, 'PUB.C.STAGED.pub_fail', [], ['app.publish_failed'], [], [])
 }
@@ -169,10 +174,13 @@ export function revoked(s: St, m: {  }): Step {
   return done(s, s, 'PUB.C.any.revoked_other', [], [], [], [])
 }
 
-/** 그 서버 재구축 — 다시 발행한다(RULE-LINK-RECOVERY-REBUILD · 절차는 §[PUB.C.IDLE.on]) */
-export function reregister(s: St): Step {
+/** 그 서버 재구축 — 다시 발행한다(RULE-LINK-RECOVERY-REBUILD · 절차는 §[PUB.C.IDLE.on]) · 읽는 것: nowhere = AFF.pub · AFF.want · AFF.back */
+export function reregister(s: St, nowhere: boolean): Step {
   if (s.mv) {
     return done(s, s, 'PUB.C.any.reregister_moving', [], [], [], [])
+  }
+  if (s.want && !s.half && nowhere) {
+    return done(s, { ...s, ps: 'IDLE', nego: false }, 'PUB.C.any.reregister_wait', [], [], [], [])
   }
   if (s.want) {
     return done(s, { ...s, ps: 'STAGED', nego: true }, 'PUB.C.any.reregister', [], [], [{ fx: 'sdp.rebuild', to: 'LINK', at: 'sameServer' }], [])
@@ -283,10 +291,10 @@ export function moveOut(s: St, here: boolean): Step {
 
 /** 서버를 건너는 전환 ② · ③ — 발행 방이 섰다 · 내린 트랙을 그 서버에서 다시 켠다(처음 켤 때와 같은 절차 — §[PUB.C.IDLE.on] · 그 서버엔 내 업링크가 없어 재협상한다 §[RULE-PUB-2PC-1PC]) · 읽는 것: gone = LINK.ls */
 export function moveIn(s: St, gone: boolean): Step {
-  if (s.mv && s.want && gone) {
+  if ((s.mv || s.ps === 'IDLE') && s.want && gone) {
     return done(s, { ...s, mv: false, want: false }, 'PUB.C.any.move_in_lost', [], ['app.publish_failed'], [], [])
   }
-  if (s.mv && s.want) {
+  if ((s.mv || s.ps === 'IDLE') && s.want) {
     return done(s, { ...s, mv: false, ps: 'STAGED', nego: true }, 'PUB.C.any.move_in', [], [], [{ fx: 'sdp.rebuild', to: 'LINK', at: 'sameServer' }], [])
   }
   if (s.mv) {

@@ -1,5 +1,5 @@
 // ★생성 파일 — gen/axis_client.mts 가 원천(context/spec/protocol · areas/aff/behavior)에서 짓는다. 손으로 고치지 않는다.
-// IR sha256 07c253302b568cd5 · 영역 AFF 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
+// IR sha256 340789ac6e4c3318 · 영역 AFF 클라 상태기. 같은 원천의 검증 모형과 한 뿌리다.
 // 집행은 부르는 쪽 몫이다 — out(보낼 것) · fx(이 영역의 효과 — 앱 알림 등) · seams(다른 영역 입구로 — 받는 곳은 위가 정했다) · start(새로 걸 타이머). armed() 밖의 타이머는 멈춘다.
 /* eslint-disable */
 
@@ -94,6 +94,9 @@ export function deselect(s: St): Step | null {
 export function res(s: St, ok: boolean, p: string, onPub: boolean, onWant: boolean, pIn: boolean, stray: boolean): Step {
   if (stray) {
     return done(s, s, 'AFF.C.any.res_stray', [], [], [], [])
+  }
+  if (s.wait === 'DESELECT' && s.want === 'NONE' && s.from === 'NONE' && s.pub === 'NONE' && s.back !== 'NONE') {
+    return done(s, { ...s, wait: 'NONE', back: 'NONE' }, 'AFF.C.NOPUB.res_deselect_back', [], [], [], [])
   }
   if (ok && s.wait === 'DESELECT' && p !== 'NONE' && p !== s.pub && pIn) {
     return done(s, s, 'AFF.C.PUB.deselect_again', [{ ws: 'AFFILIATION', part: 'req', pub_deselect: p }], [], [], [])

@@ -89,8 +89,7 @@ function unit(o: { half?: boolean; tailMs?: number } = {}): U {
     floorOpen: () => { media.opened++ },
     floorClose: () => { media.closed++ },
     floorClosed: () => media.gate ?? Promise.resolve(),
-    floorIdle: () => undefined,
-    floorSpeaker: () => undefined,
+    floorChanged: () => undefined,
   }
   const aff = {
     speakingRoom: 'ch-3' as string | null, selects: [] as string[],
@@ -957,7 +956,7 @@ test('SD-ENTRY-FLR-RTP-TX — 허가(mic.open)로 게이트가 열려 반이중 
   await r.c.close()
 }))
 
-test('SD-API-PTT-ENABLE — 서버당 반이중 발행 하나 · 옵션은 서버당 첫 것이 이긴다 · track 경로(외부 트랙 · 획득 0)', async () => {
+test('SD-API-PTT-ENABLE — 서버당 반이중 발행 하나 · 또 켜면 이번에 준 값을 그 마이크에 반영한다 · track 경로(외부 트랙 · 획득 0)', async () => {
   gum.length = 0
   const r = await up()
   const h1 = await enter(r, 'r1', { mode: 'talk', pub: 'r1' })
@@ -969,7 +968,9 @@ test('SD-API-PTT-ENABLE — 서버당 반이중 발행 하나 · 옵션은 서�
   await h2.ptt.enable({ capture: { autoGainControl: false } })
   await tick()
   assert.equal(adds(r).length, 1, 'SD-API-PTT-ENABLE — 같은 서버 두 방의 enable 에 반이중 발행 하나')
-  assert.deepEqual([gum.length, gum[0]!.c.echoCancellation, gum[0]!.c.autoGainControl], [1, false, true], 'SD-API-PTT-ENABLE — 옵션은 서버당 첫 enable 것(뒤 것은 무시)')
+  assert.deepEqual([gum.length, gum[1]!.c.echoCancellation, gum[1]!.c.autoGainControl], [2, false, false], 'SD-API-PTT-ENABLE — 뒤에 준 값도 그 마이크에 반영한다 · 주지 않은 것은 그대로(같은 마이크를 새 값으로 한 번 다시 연다)')
+  await h2.ptt.enable({ capture: { autoGainControl: false } })
+  assert.equal(gum.length, 2, 'SD-API-PTT-ENABLE — 바뀐 값이 없으면 장치를 건드리지 않는다')
   assert.equal(adds(r)[0]!.tracks[0]!['duplex'], 'half')
   await r.c.close()
 
@@ -1038,7 +1039,7 @@ test('C-proc-RULE-FLR-PROC-PRESS① — 다른 서버 방 누름은 먼저 고�
   await r.c.close()
 })
 
-test('SD-API-PTT-ENABLE — 반이중은 사용자당 하나 · 발언 방이 있으면 다른 서버 방에서 불러도 발언 방에 올린다 · 있으면 아무것도 안 한다(20261124 모형 AH10)', async () => {
+test('SD-API-PTT-ENABLE — 반이중은 사용자당 하나 · 발언 방이 있으면 다른 서버 방에서 불러도 발언 방에 올린다 · 있으면 새로 올리지 않는다(20261124 모형 AH10)', async () => {
   const r = await up()
   await enter(r, 'r1', { mode: 'talk', pub: 'r1' })
   const h3 = await enter(r, 'r3', { sc: SB })
@@ -1051,7 +1052,7 @@ test('SD-API-PTT-ENABLE — 반이중은 사용자당 하나 · 발언 방이 �
   assert.deepEqual([halfOn('sfu-a'), halfOn('sfu-b'), adds(r).length], [1, 0, 1], 'SD-API-PTT-ENABLE — 발언 방(r1 · sfu-a)에 올린다 · 이 방(r3 · sfu-b)이 아니다')
   await h3.ptt.enable()
   await tick()
-  assert.equal(adds(r).length, 1, 'SD-API-PTT-ENABLE — 이미 있으면 아무것도 안 한다(사용자당 하나)')
+  assert.equal(adds(r).length, 1, 'SD-API-PTT-ENABLE — 이미 있으면 그 마이크다(사용자당 하나)')
   await r.c.close()
 })
 

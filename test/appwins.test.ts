@@ -249,7 +249,7 @@ test('K-sym-RULE-API-APP-WINS-1② · B1 — enableMicrophone({ deviceId }) 는 
   assert.equal(dv(m).deviceId, 'mic-2', 'K-sym-RULE-API-APP-WINS-1② B1 — 다시 꽂으면 앱이 고른 마이크로 돌아간다')
 })
 
-test('K-sym-RULE-API-APP-WINS-1② · B1 — ptt.enable · acquire 의 deviceId 도 명시 선택이다 · 뒤에 켠 카메라의 선택이 먼저 켠 카메라를 옮기지 않는다', async () => {
+test('K-sym-RULE-API-APP-WINS-1② · B1 — ptt.enable · acquire 의 deviceId 도 명시 선택이다 · 뒤에 올린 둘째 카메라의 선택이 먼저 켠 카메라를 옮기지 않는다', async () => {
   const x = await pubUp()
   const p = x.room.ptt.enable({ deviceId: 'mic-2' })
   await settlePublish(x, 't-half'); await p; await tick(5)
@@ -259,7 +259,8 @@ test('K-sym-RULE-API-APP-WINS-1② · B1 — ptt.enable · acquire 의 deviceId 
   assert.equal(x.r.c.media.devices.preferred.videoinput, 'cam-2', 'K-sym-RULE-API-APP-WINS-1② B1 — acquire')
   await c1!.stop()
   const a = await camera(x, 't-a')
-  const b = await camera(x, 't-b', { deviceId: 'cam-3' })
+  const [b] = await x.r.c.media.acquire({ camera: { deviceId: 'cam-3' } }) as [LocalTrack]
+  const pb = x.r.c.media.publish(b); await settlePublish(x, 't-b'); await pb
   nav.devices = [...nav.devices, dev('videoinput', 'cam-4')]; nav.fire(); await tick(5)
   assert.deepEqual([dv(a).deviceId, dv(b).deviceId], ['cam-2', 'cam-3'], 'K-sym-RULE-API-APP-WINS-1② B1 — 트랙마다 켤 때의 선택을 따른다')
 })
@@ -397,7 +398,7 @@ test('E2 — keepWarm(Infinity) 는 발언 방을 다른 서버로 옮겨도 남
   await drain(x.r, SB)
   answerAdd(x, 't-half-b'); await tick(); await tick()
   assert.equal(h.server, 'sfu-b', '판정 불가 — 새 서버에 섰다')
-  h.floorIdle()
+  h.device.recount()
   await tick(120)
   assert.equal(h.cold, false, 'E2 — 서버를 옮겨도 내리지 않는다')
 })

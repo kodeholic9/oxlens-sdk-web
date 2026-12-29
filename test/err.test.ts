@@ -281,7 +281,7 @@ test('SD-CATEGORY-CLOSED — 닫힌 핸들에 API 는 closed · CLOSED(닫힌 �
   for (const [what, call] of [['setMuted', () => t!.setMuted(true)], ['setDuplex', () => t!.setDuplex('half')], ['replaceSource', () => t!.replaceSource(null)], ['setEncoding', () => t!.setEncoding({})]] as const) {
     assert.ok(isClosed(await call().then(() => null, (e: unknown) => e)), `SD-CATEGORY-CLOSED — 끝난 트랙 ${what} → CLOSED`)
   }
-  const lc = new LocalCore(r.core.media, 'audio', 'external', devTrack('audio') as unknown as MediaStreamTrack, 'external', {})
+  const lc = new LocalCore(r.core.media, 'audio', 'external', devTrack('audio') as unknown as MediaStreamTrack, {})
   await lc.stop()
   const pe = await lc.publish('r1', 'full').then(() => null, (e: unknown) => e)
   assert.ok(pe && (pe as { category?: string }).category === 'closed' && (pe as { name?: string }).name === 'CLOSED', 'SD-CATEGORY-CLOSED — 끝난 트랙 publish → CLOSED')

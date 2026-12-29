@@ -146,16 +146,16 @@ export class Ptt {
   async enableVideo(o: TrackOptions & { track?: MediaStreamTrack } = {}): Promise<LocalTrack> {
     if (this.room.closed) throw toError(closedFault('CLOSED'))
     if (inHandler()) await nextTick()
-    await wrap(this.room.core.untilActive())
-    if (!this.room.permission.publishVideo) throw toError(stateFault('STATE_NO_PERMISSION', { denied: ['publish_video'] }))
     const media = this.room.core.media
-    let t: LocalCore
-    const taken = o.track ? undefined : media.takenOf('camera', 'half')
-    if (taken) { await wrap(taken.reenable(o)); return localOf(taken) }
-    if (o.track) {
-      t = media.external('video', 'external', o.track, o)
-    } else t = await wrap(media.acquireOne('video', 'camera', { ...o, simulcast: false }, 'sdk'))
-    try { await wrap(t.publish(this.room.id, 'half')) } catch (e) { if (!o.track) await t.stop(); throw e }
+    const allowed = async (): Promise<() => string> => {
+      await this.room.core.untilActive()
+      if (!this.room.permission.publishVideo) throw stateFault('STATE_NO_PERMISSION', { denied: ['publish_video'] })
+      return () => this.room.id
+    }
+    if (!o.track) return localOf(await wrap(media.enable('video', 'camera', 'half', { ...o, simulcast: false }, allowed)))
+    await wrap(allowed())
+    const t = media.external('video', 'external', o.track, o)
+    await wrap(t.publish(this.room.id, 'half'))
     return localOf(t)
   }
 

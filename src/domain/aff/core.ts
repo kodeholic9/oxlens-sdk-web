@@ -46,6 +46,8 @@ export class AffCore {
   get moving(): boolean { return this.st.wait !== NONE }
 
   /** 내 전이중 소리가 지금 갈 수 있는 방들 — 발언 방 · 옮기는 중이면 떠나는 방과 갈 방 모두(연:RULE-PUB-HELD) */
+  /** 발언 방도 · 고르는 중인 방도 · 재구축 뒤 되찾을 방도 없다 — 발행이 읽는 값 nowhere(연:RULE-AFF-NO-ROOM) */
+  get nowhere(): boolean { return this.st.pub === NONE && this.st.want === NONE && this.st.back === NONE }
   get flows(): string[] { return [...new Set([this.st.pub, this.st.want, this.st.from, this.st.back])].filter((r) => r !== NONE) }
 
   /** 떠 있는 전환이 끝날 때까지 */

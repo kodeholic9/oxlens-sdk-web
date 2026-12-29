@@ -3,6 +3,9 @@
 // 시험이 상태를 직접 넣는 자리 — ★넣은 것을 원장에 적는다(SDK.reset · SDK.link_new). 점검기(「전이는 출입구 경유」)가 그 주입을 결함으로 세지 않게,
 // 그리고 주입이 원장에 드러나게(가리지 않는다). 제품 코드는 이 길을 쓰지 않는다.
 
+import { LocalCore } from '../src/domain/pub/local.js'
+import type { MediaRegistry } from '../src/domain/pub/registry.js'
+
 type Rec = { record?: (layer: string, key: string, from: string, to: string, label: string, cause: string) => void }
 
 /** 발언권 상태를 직접 넣는다 — 그 방 원장에 SDK.reset */
@@ -27,4 +30,13 @@ export function putLink(core: unknown, key: string, link: unknown): void {
   c.links.set(key, link)
   const ls = (link as { st?: { ls?: string } }).st?.ls ?? '-'
   c.record?.('LINK', key, ls, ls, 'SDK.link_new', 'test')
+}
+
+/** SDK 가 이미 쥔 장치로 트랙을 세운다 — 켜기를 거치지 않는 시험 틀(장치의 주인이 연 뒤와 같은 자리) */
+export function holding(media: unknown, kind: 'audio' | 'video', source: 'microphone' | 'camera', dev: unknown): LocalCore {
+  const t = new LocalCore(media as MediaRegistry, kind, source, null, {})
+  t.device.track = dev as MediaStreamTrack
+  t.starting = false
+  void t.seat(dev as MediaStreamTrack, 'test')
+  return t
 }

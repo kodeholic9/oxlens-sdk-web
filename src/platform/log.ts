@@ -147,11 +147,16 @@ export class LogBook {
     this.events.emit('transition', t)
     this.write(cause === 'impossible' ? 'warn' : 'debug', layer.toLowerCase(), `${key} ${from}→${to} ${label}`, cause === 'impossible' ? t : undefined)
     const why = this.inv?.observe(t) ?? null
-    if (why) {
-      this.violations.push(why)
-      ;(globalThis as { __OXLENS_INVARIANT_VIOLATIONS__?: string[] }).__OXLENS_INVARIANT_VIOLATIONS__?.push(why)
-      this.write('error', 'domain/diag', `INVARIANT ${why}`)
-    }
+    if (why) this.breach(why)
+  }
+
+  /** 점검기를 켰나 — 원장 전이로 볼 수 없는 불변식은 그 주인이 걸음마다 스스로 재서 breach 로 알린다 */
+  get checking(): boolean { return this.inv !== null }
+
+  breach(why: string): void {
+    this.violations.push(why)
+    ;(globalThis as { __OXLENS_INVARIANT_VIOLATIONS__?: string[] }).__OXLENS_INVARIANT_VIOLATIONS__?.push(why)
+    this.write('error', 'domain/diag', `INVARIANT ${why}`)
   }
 
   /** 받지 않는 사건 — 조용히 무시하지 않는다(SDK:IMPL-LINK-PROJECTION 받지 않는 사건) */

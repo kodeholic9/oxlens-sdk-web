@@ -16,6 +16,7 @@ import type { Core } from '../src/domain/ses/core.js'
 import { createClient, OxLensError, Room } from '../src/index.js'
 import { localOf } from '../src/api/handles.js'
 import { LocalCore } from '../src/domain/pub/local.js'
+import { holding } from './_inject.js'
 import { Fault } from '../src/platform/fault.js'
 
 const ALL: Permission = { publish_audio: true, publish_video: true, publish_screen: true, floor_request: true }
@@ -731,7 +732,7 @@ test('SD-API-ROOM-SERVER — room.server = 그 방 입장 응답의 server_confi
   const ha = await enter(r, 'ra', { mode: 'talk', pub: 'ra' })
   const hb = await enter(r, 'rb', { sc: SB })
   assert.deepEqual([ha.server, hb.server], ['sfu-a', 'sfu-b'], 'SD-API-ROOM-SERVER — room.server = sfu_id')
-  const t = new LocalCore(r.core.media, 'audio', 'external', fakeTrack('audio'), 'external', {})
+  const t = new LocalCore(r.core.media, 'audio', 'external', fakeTrack('audio') as unknown as MediaStreamTrack, {})
   void t.publish('ra', 'full').catch(() => undefined)
   await tick()
   assert.equal(localOf(t).server, ha.server, 'SD-API-ROOM-SERVER — track.server 와 같은 값 공간')
@@ -817,10 +818,16 @@ test('K-sym-RULE-ROOM-PERMISSION-BITS-1①②③ — 비트를 내린 뒤 장치
     const r = await up()
     await enter(r, 'r1', { mode: 'talk', pub: 'r1' })
     const dev1 = Object.assign(fakeTrack('audio'), { stops: 0, stop(): void { dev1.stops++ } })
-    const t = new LocalCore(r.core.media, 'audio', 'microphone', dev1 as unknown as MediaStreamTrack, 'sdk', {})
+    const stood = (dev: unknown): LocalCore => {
+      const s = holding(r.core.media, 'audio', 'microphone', dev)
+      s.roomId = 'r1'; s.sfuId = 'sfu-a'; s.st = { ...s.st, ps: 'SENDING', want: true }
+      r.core.media.register(s)
+      return s
+    }
+    const t = stood(dev1)
     const ends: unknown[] = []
     t.events.on('ended', (x) => ends.push(x))
-    const pubbed = t.publish('r1', 'full').then(() => null, (x: unknown) => x)
+    const pubbed = holding(r.core.media, 'audio', 'microphone', fakeTrack('audio')).publish('r1', 'full').then(() => null, (x: unknown) => x)
     await tick()
     await note(r, Op.PARTICIPANT_STATE, { type: 'permission', room_id: 'r1', user_id: 'u1', permission: NO_AUDIO, version: vers(2) })
     const adds = (): number => FakeWS.made.reduce((n, ws) => n + ws.requests(Op.PUBLISH_TRACKS).filter((f) => (f.body as { action?: string }).action === 'add').length, 0)
@@ -829,9 +836,7 @@ test('K-sym-RULE-ROOM-PERMISSION-BITS-1①②③ — 비트를 내린 뒤 장치
     r.c.diagnostics.on('transition', (x) => { if (x.layer === 'PUB') pub.push(`${x.label}|${x.cause}`) })
     // 장치 복구 — 이미 보내던 마이크(발행 단을 세운 자리)의 장치 트랙이 끝났다
     const dev2 = fakeTrack('audio')
-    const t2 = new LocalCore(r.core.media, 'audio', 'microphone', dev2, 'sdk', {})
-    t2.roomId = 'r1'; t2.sfuId = 'sfu-a'; t2.st = { ...t2.st, ps: 'SENDING', want: true }
-    r.core.media.register(t2)
+    const t2 = stood(dev2)
     dev2.fire('ended'); await tick(5)
     assert.equal(adds(), base, 'K-sym-RULE-ROOM-PERMISSION-BITS-1① · CP-OP-PARTICIPANT-STATE④ — 장치 복구: 자동 재발행 0')
     // 전면 재구축 — 이어받기 실패 뒤 새 세션(pub.reregister_all)
@@ -1154,11 +1159,11 @@ test('PL-SDK-MIC-COLD-AFTER-MS — 기본 30,000 · 반이중 마이크의 무�
   assert.equal(DEFAULTS.micColdAfterMs, 30000, 'PL-SDK-MIC-COLD-AFTER-MS — 기본값 30,000(정책:sdk.micColdAfterMs · 손잡이는 ptt.keepWarm 하나)')
   const r = await up()
   try {
-    const t = new LocalCore(r.core.media, 'audio', 'microphone', fakeTrack('audio'), 'sdk', {})
-    t.st = { ...t.st, half: true }
+    const t = holding(r.core.media, 'audio', 'microphone', fakeTrack('audio'))
+    t.st = { ...t.st, ps: 'REGISTERED', want: true, half: true }
     r.core.media.register(t)
     const starts: number[] = []
-    ;(t as unknown as { coldTimer: unknown }).coldTimer = { armed: false, start: (ms: number) => { starts.push(ms) }, stop: () => undefined }
+    ;(t.device as unknown as { clock: unknown }).clock = { armed: false, start: (ms: number) => { starts.push(ms) }, stop: () => undefined }
     r.core.media.keepWarm(0)
     r.core.media.keepWarm(500)
     assert.deepEqual([(r.core.media as unknown as { coldAfter: number }).coldAfter, starts], [30000, [30000, 500]], 'PL-SDK-MIC-COLD-AFTER-MS — 무발화 cold 시계 = 30,000 · keepWarm(0) = 그 값 · keepWarm(500) = 500')

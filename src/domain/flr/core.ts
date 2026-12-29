@@ -374,9 +374,9 @@ export class FloorCore {
     for (const f of step.fx) this.effect(f, extras)
     if (later.length) void this.media.floorClosed(this.room.sfuId).then(() => { if (!this.disposed) for (const tx of later) this.send(tx) })
     if (this.st.cs === 'NOPERM' && prev.cs !== 'NOPERM' && this.lastEnd === 'released' && extras.length === 0) extras.push('released')
-    if (this.st.cs === 'NOPERM' && prev.cs !== 'NOPERM') this.media.floorIdle(this.room.sfuId)
-    // 화자 유무가 바뀐 때만(SDK:RULE-FLR-MIC-POWER 멱등 — 같은 TAKEN · IDLE 이 거듭 와도 유무가 같으면 아무것도 안 한다)
-    if ((prev.shown !== null) !== (this.st.shown !== null)) this.media.floorSpeaker(this.room.sfuId, this.st.shown !== null)
+    // 내 발언권 · 화자 유무가 바뀐 때만(SDK:RULE-FLR-MIC-POWER 멱등 — 같은 TAKEN · IDLE 이 거듭 와도 유무가 같으면 아무것도 안 한다)
+    const spoke = (prev.shown !== null) !== (this.st.shown !== null)
+    if (spoke || (prev.cs === 'NOPERM') !== (this.st.cs === 'NOPERM')) this.media.floorChanged(this.room.sfuId, spoke && this.st.shown !== null ? 'speaker' : 'floor')
     if (this.st.cs !== 'PERM' && this.st.cs !== 'QUEUED') this.remainingSec = undefined
     this.surface(extras)
     if (this.intentOwed) {

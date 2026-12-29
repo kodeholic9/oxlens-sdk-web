@@ -19,6 +19,9 @@ export function choose(was: Choice, given: Choice | null): Choice {
   return { ...(given.deviceId ? { deviceId: given.deviceId } : {}), ...(facingMode ? { facingMode } : {}) }
 }
 
+/** 같은 것을 골랐나 */
+export function sameChoice(a: Choice, b: Choice): boolean { return a.deviceId === b.deviceId && a.facingMode === b.facingMode }
+
 /** 열 장치 — 앱이 고른 것 → 쥐고 있던 장치(자동) → createClient 의 기본값 · 고른 장치가 지금 없으면 쥐고 있던 것으로 잇는다 ·
  *  장치 없이 방향만 정했으면 기본 장치를 쓰지 않는다(SDK:RULE-API-APP-WINS) */
 export function openWith(o: { choice: Choice; held: string | undefined; base: Choice; present: (deviceId: string) => boolean }): Choice {

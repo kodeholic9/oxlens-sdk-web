@@ -1,5 +1,5 @@
 // author: kodeholic (powered by Claude)
-// spec: v1.2 @d626fda · SDK:IMPL-PUB-API · SDK:RULE-PUB-DUPLEX-SWITCH · SDK:RULE-PUB-DENIED · SDK:RULE-PUB-FMTP · SDK:RULE-SRC-PROFILE · SDK:IMPL-SRC-BLOCKS Source · Encoder · SDK:RULE-FLR-MIC-POWER · SDK:IMPL-DIAG-PROBE · SDK:RULE-SRC-CAMERA-MUTE · SDK:RULE-SRC-MIC-REGRAB · SDK:RULE-API-SUSPEND · SDK:RULE-SRC-SEIZED · 연:RULE-PUB-HELD · 연:RULE-AFF-NO-ROOM · SDK:RULE-MOD-TEARDOWN · SDK:RULE-MOD-AREA-MIRROR domain/pub · model: claude-opus-5-5
+// spec: v1.2 @d626fda · SDK:IMPL-PUB-API · SDK:RULE-PUB-DUPLEX-SWITCH · SDK:RULE-PUB-DENIED · SDK:RULE-PUB-FMTP · SDK:RULE-SRC-PROFILE · SDK:IMPL-SRC-BLOCKS Source · Encoder · SDK:RULE-SRC-DEVICE-OWNER · SDK:IMPL-DIAG-PROBE · SDK:RULE-API-SUSPEND · SDK:RULE-SRC-SEIZED · 연:RULE-PUB-HELD · 연:RULE-AFF-NO-ROOM · SDK:RULE-MOD-TEARDOWN · SDK:RULE-MOD-AREA-MIRROR domain/pub · model: claude-opus-5-5
 import * as PUB from '../gen/publish_client.js'
 import * as PBn from '../gen/pub_binding.js'
 import type { PublishTrack, TrackSetRes } from '../../internal/wire/ws.js'
@@ -8,29 +8,23 @@ import * as Probe from '../../internal/probe.js'
 import { expired, REQ_EXPIRED } from '../../internal/ses/signaling.js'
 import { Emitter } from '../../platform/emitter.js'
 import { Fault, fromFailure, stateFault, closedFault, negotiationFault } from '../../platform/fault.js'
-import { capture } from '../../platform/env.js'
-import { Timer, sleep, wall } from '../../platform/clock.js'
+import { Timer, sleep } from '../../platform/clock.js'
 import type { Layer } from '../defaults.js'
 import { DEFAULTS } from '../gen/sdk_defaults.js'
 import { LADDER } from '../gen/session_client.js'
 import type { LinkCore } from '../link/core.js'
 import type { MediaRegistry, PubRoom } from './registry.js'
-import { choiceIn, choose, mergeOptions, openWith, type Choice } from './choice.js'
+import { choiceIn, choose, mergeOptions, openWith, sameChoice, type Choice } from './choice.js'
+import { Device, type Power } from './device.js'
 import { outBlock, type Hold, type OutBlock } from '../room/hold.js'
 
 export type Owner = 'app' | 'sdk' | 'external'
 export type LocalState = 'idle' | 'acquired' | 'staged' | 'registered' | 'sending'
 export type Source = 'microphone' | 'camera' | 'screen' | 'external'
 export type Profile = 'ptt' | 'conference'
-export type EndReason = 'stopped' | 'revoked' | 'device_lost' | 'link_lost' | 'no_speaking_room'
+export type EndReason = 'stopped' | 'revoked' | 'device_lost' | 'link_lost' | 'no_speaking_room' | 'publish_failed'
 /** 뺏긴 장치 — 뺏기지 않았다 · 뺏겨 지금 못 쓴다 · 돌아왔지만 앱이 되돌리기 전이다(SDK:RULE-SRC-SEIZED) */
 export type CaptureState = 'active' | 'taken' | 'returned'
-/** 장치 전원 — 장치 트랙이 산다 · 반이중 마이크 전원을 놓았다(SDK:RULE-FLR-MIC-POWER) · 내보내지 않는 카메라를 놓았다(SDK:RULE-SRC-CAMERA-MUTE — wire `muted` 와 다른 말이다: 이 값은 장치를 놓았다는 로컬 사실) */
-export type Power = 'live' | 'cold' | 'released'
-
-/** 장치 전환을 지금 잡나 — 캡처를 멈춘 동안은 저장만(다음 데우기 · 풀기가 잡는다 · SDK:RULE-SRC-DEVICES switchDevice) */
-export function switchNow(p: Power): boolean { return p === 'live' }
-
 export interface AudioCapture {
   readonly deviceId?: string
   readonly autoGainControl?: boolean
@@ -105,8 +99,6 @@ function retryWait(e: unknown, i: number): number | null {
 }
 const PRESET: Record<'telephone' | 'speech' | 'music', number> = { telephone: 12000, speech: 24000, music: 48000 }
 const H264_FMTP = 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f'
-/** setTimeout 지연 상한(2³¹−1 ms) — 넘으면 곧바로 쏜다 */
-const TIMER_MAX_MS = 2_147_483_647
 
 /** 캡처 긴 변으로 시뮬캐스트 층을 고른다(정책:sdk.simulcastLayers — 선례 LiveKit publishUtils · libwebrtc 해상도별 층 수 표): 긴 변 ≥ 960 셋 이상 그대로 · ≥ 480 맨 아래와 맨 위 · 그 밖은 맨 위 하나.
  *  축소 값은 기준 폭(ref)에서의 값이라 아래 층은 목표 크기(ref ÷ 축소)를 지키도록 다시 셈한다 · 맨 위(원본)는 늘 남는다 · 크기를 모르면 그대로 */
@@ -128,7 +120,7 @@ function bitIn(r: PubRoom, kind: 'audio' | 'video', source: Source): boolean {
 }
 
 /**
- * 로컬 트랙 하나 — 위가 지은 발행 클라 상태기 하나(트랙마다) · Source(장치 트랙 · owner · 전원) · Encoder(sender · 게이트 · 인코딩) · 변경 락.
+ * 로컬 트랙 하나 — 위가 지은 발행 클라 상태기 하나(트랙마다) · 장치의 주인 하나(device — SDK:RULE-SRC-DEVICE-OWNER) · Encoder(sender · 게이트 · 인코딩) · 변경 락.
  * 절차는 위가 정한다 — 여기는 입구 표(어느 SDK 사건 · 어느 이음매가 어느 입구를) · 효과 표(위 효과를 무엇으로) · 이음매 집행 · wire 에 안 보이는 것(획득 · 소유권 · 처리기 · 장치)만.
  * 발행은 세션 · 트랙 영역을 부르지 않는다(may_use = AFF · FLR · LINK · ROOM) — 요청 · 트랜시버는 그 서버의 연결(LINK)이, 방 사실 · 발언권은 방 목록(registry 가 읽는다)이, 발언 방은 소속(AFF)이, 기록은 원장(DIAG)이 내준다.
  */
@@ -137,8 +129,14 @@ export class LocalCore {
   readonly events = new Emitter<LocalEvents>()
   readonly kind: 'audio' | 'video'
   source: Source
-  owner: Owner
-  track: MediaStreamTrack
+  /** 장치의 주인 — 장치를 열고 닫는 것은 여기만 한다 */
+  readonly device: Device
+  /** 앱이 준 소스 — 있으면 장치 대신 이것이 나간다(replaceSource · 예외 경로) */
+  private app: MediaStreamTrack | null
+  /** 앱이 쥔 트랙이다 — acquire 뒤 발행이 서기 전까지(SDK:IMPL-PUB-API 소유권) */
+  appHolds = false
+  /** 처음 켜는 중이다 — 첫 발행이 서거나 질 때까지 */
+  starting = true
   sfuId: string | null = null
   roomId: string | null = null
   slot: SendSlot | null = null
@@ -147,8 +145,8 @@ export class LocalCore {
   muted = false
   simulcast: boolean
   ended = false
-  /** 장치 전원 하나 — cold · 놓은 카메라를 따로 들지 않는다 */
-  power: Power = 'live'
+  /** 끄는 중인 까닭 — 켜기가 이것을 돌려주지 않는다 */
+  stopping: EndReason | null = null
   /** 뺏김 — LocalTrack.capture */
   capture: CaptureState = 'active'
   /** 서버가 아는 이 발행의 음소거 — 새로 선 발행 · duplex 전환 뒤는 false · 응답을 못 받았으면 모른다(null · 연:RULE-PUB-HELD) */
@@ -157,25 +155,15 @@ export class LocalCore {
   /** 진 알림을 다시 알릴 시각 · 지금까지 다시 알린 수 */
   private readonly retell: Timer
   private retells = 0
-  /** 음소거를 누른 횟수 — 기다리던 풀기가 그 사이 추월당했나를 가른다 */
-  private mutes = 0
-  /** 풀기가 응답을 기다리는 동안 쥔 새 장치 트랙 — 음소거가 곧바로 놓는다 */
-  private unmuting: MediaStreamTrack | null = null
+  /** 답을 기다리는 음소거 풀기 — 음소거가 지우면 추월당한 것이다 */
+  private unmute: object | null = null
   /** 마지막으로 적은 막음 — 전이 기록용 */
   private noted: OutBlock = null
   /** 판정이 닫은 트랙 — 이것만 다시 연다(앱이 스스로 끈 외부 트랙은 건드리지 않는다) */
   private readonly shut = new WeakSet<MediaStreamTrack>()
-  /** 진행 중인 장치 다시 열기 — 겹치면 같이 기다린다 */
-  private reopening: Promise<void> | null = null
   opts: TrackOptions
   /** 앱이 고른 장치 — 켤 때의 명시 선택에서 시작한다 · 앱 조작만 적는다(SDK:RULE-SRC-DEVICES) */
   choice: Choice
-  /** 지금 쥔(또는 마지막에 쥔) 장치 트랙을 열 때의 choice — 다르면 그 뒤에 앱이 다시 골랐다 */
-  private openedFor: Choice
-  /** 외부 소스가 걸린 동안 보관하는 자기 장치 트랙(replaceSource — cold 미적용) */
-  private deviceTrack: MediaStreamTrack | null = null
-  /** 음소거로 캡처를 멈춘 카메라를 풀 때 먼저 잡을 장치(SDK:RULE-SRC-CAMERA-MUTE) */
-  private resumeDevice: string | undefined
   /** Encoder 게이트 — 열렸을 때만 sender 에 source 를 얹는다(SDK:IMPL-SRC-BLOCKS 셋째 축) */
   private gate = false
   private chain: Promise<unknown> = Promise.resolve()
@@ -193,29 +181,21 @@ export class LocalCore {
   private lastFault: Fault | null = null
   /** 지금 발행이 아니라 이것을 지운다 — 늦게 온 add 응답(그 걸음 동안만) */
   private toUndo: Standing | null = null
-  private readonly coldTimer: Timer
-  /** 쉬게 한 시계의 까닭 — 무발화 30초(idle) · keepWarm 이 늦춘 시계(keep_warm) — 진단 전이 기록의 까닭(SDK:IMPL-DIAG-PROBE) */
-  private coldWhy: 'idle' | 'keep_warm' = 'idle'
-  /** 진행 중인 데우기 — 겹쳐 온 데우기는 이것을 같이 기다린다 */
-  private warming: Promise<void> | null = null
-  /** 진행 중인 쥔 마이크 다시 잡기 — 누름 · 게이트 열기가 그 끝을 기다린다(SDK:RULE-SRC-MIC-REGRAB) */
-  private regrabbing: Promise<void> | null = null
-  /** 마지막 데우기 — 시각 · 걸린 ms · 그때 잡힌 장치(SDK:IMPL-DIAG-PROBE pub_tracks warm) */
-  lastWarm: { readonly at: number; readonly ms: number; readonly label: string; readonly deviceId: string | null } | null = null
-
-  constructor(readonly media: MediaRegistry, kind: 'audio' | 'video', source: Source, track: MediaStreamTrack, owner: Owner, opts: TrackOptions, choice: Choice = {}) {
+  constructor(readonly media: MediaRegistry, kind: 'audio' | 'video', source: Source, app: MediaStreamTrack | null, opts: TrackOptions, choice: Choice = {}) {
     this.kind = kind
     this.source = source
-    this.track = track
-    this.owner = owner
+    this.app = app
     this.opts = opts
     this.choice = choice
-    this.openedFor = choice
     this.simulcast = kind === 'video' && source === 'camera' && opts.simulcast === true
-    this.coldTimer = new Timer(media.cfg.wakeDetectMs)
+    this.device = new Device(this)
     this.retell = new Timer(media.cfg.wakeDetectMs)
-    this.watchTrack(track)
+    if (app) this.watchTrack(app)
   }
+
+  /** 지금 내보낼 소스 — 앱 소스가 있으면 그것 · 없으면 장치 */
+  get track(): MediaStreamTrack { return this.app ?? this.device.track! }
+  get owner(): Owner { return this.app ? 'external' : this.appHolds ? 'app' : 'sdk' }
 
   get key(): string { return this.trackId ?? `${this.kind}:${this.source}` }
 
@@ -242,7 +222,9 @@ export class LocalCore {
   get gateOpen(): boolean { return this.gate }
 
   /** 반이중 마이크가 전원을 놓았다(SDK:RULE-FLR-MIC-POWER) */
-  get cold(): boolean { return this.power === 'cold' }
+  get cold(): boolean { return this.device.power === 'cold' }
+  get power(): Power { return this.device.power }
+  get lastWarm(): Device['lastWarm'] { return this.device.lastWarm }
 
   /** 그 서버의 연결 — 요청 · 트랜시버 · 협상 */
   private get link(): LinkCore | undefined { return this.sfuId === null ? undefined : this.media.links.get(this.sfuId) }
@@ -266,11 +248,11 @@ export class LocalCore {
     // 장치 트랙의 mute · unmute · ended 를 그 순간 전이 기록으로(진단 — SDK:IMPL-DIAG-PROBE SDK.track · OS · 통화 모드가 강제로 끊은 순간)
     let st = t.muted ? 'muted' : 'live'
     const note = (to: string, cause: string): void => { if (t === this.track && !this.ended) this.media.book.record('PUB', this.key, st, to, 'SDK.track', cause); st = to }
-    const mine = (): boolean => t === this.track && this.owner === 'sdk' && !this.ended && this.power === 'live'
+    const mine = (): boolean => t === this.track && this.owner === 'sdk' && !this.ended && this.device.live
     t.addEventListener('mute', () => {
       note('muted', 'mute')
       // SDK 가 카메라를 연 직후의 마이크 mute 는 뺏긴 것이 아니다(SDK:RULE-SRC-MIC-REGRAB)
-      if (mine() && !(this.kind === 'audio' && (this.regrabbing || this.media.cameraJustOpened))) this.seized('mute')
+      if (mine() && !(this.kind === 'audio' && (this.device.busy || this.media.cameraJustOpened))) this.seized('mute')
     })
     t.addEventListener('unmute', () => {
       note('live', 'unmute')
@@ -284,32 +266,44 @@ export class LocalCore {
 
   // ── 송출 판정 — enabled 를 켜고 끄는 곳은 여기 하나다(SDK:IMPL-SRC-BLOCKS) ─────
 
-  /** 이 트랙이 흐르는 방들의 멈춤 — 발행하지 않는 트랙은 어디로도 흐르지 않는다(옮기느라 내린 것은 흐르는 중이다) */
-  private get hold(): Hold { return this.st.ps === 'IDLE' && !this.st.mv ? null : this.media.holdNow() }
-  private get blocked(): OutBlock { return this.blockOf(this.capture !== 'active', this.hold) }
+  /** 이 트랙이 흐르는 방들의 멈춤 — 켜지 않은 트랙은 어디로도 흐르지 않는다(옮기느라 · 다시 올리느라 내린 것은 흐르는 중이다) */
+  private get hold(): Hold { return this.st.ps === 'IDLE' && !this.st.mv && !this.st.want ? null : this.media.holdNow() }
+  /** 내보내지 않는 까닭 — 열려 있으면 null */
+  get outBlock(): OutBlock { return this.blockOf(this.capture !== 'active', this.hold) }
   private blockOf(taken: boolean, hold: Hold): OutBlock { return outBlock({ muted: this.muted, half: this.st.half, taken, hold }) }
   /** 서버에 선 발행이 있다 */
   private get published(): boolean { return this.st.ps === 'REGISTERED' || this.st.ps === 'SENDING' }
-  /** 내보내지 않아 놓은 카메라 */
-  private get released(): boolean { return this.power === 'released' && this.owner === 'sdk' }
-  /** 다시 열 장치가 있다 — 뺏긴 것 · 놓은 카메라 */
-  private get needsDevice(): boolean { return this.owner === 'sdk' && !this.ended && (this.capture !== 'active' || this.released) }
+
+  // ── 장치의 주인이 읽는 것(SDK:RULE-SRC-DEVICE-OWNER 판정표) ─────
+
+  /** 음소거 · 멈춤이 막는다(뺏김은 따로 본다) */
+  get barred(): boolean { return this.blockOf(false, this.hold) !== null }
+  /** 풀기의 답을 기다린다 — 멈춘 동안의 풀기는 뜻만 바꾸니 장치를 쥘 까닭이 아니다 */
+  get unmuting(): boolean { return this.unmute !== null && this.hold === null }
+  /** 서버를 옮기거나 다시 올리는 중이다 */
+  get moving(): boolean { return this.st.mv || this.st.ps === 'STAGED' || (this.st.ps === 'IDLE' && this.st.want) }
+  /** 장치를 쓸 트랙이 끝났다 — 앱이 쥔 장치를 SDK 가 끝낸 트랙이면 앱 것으로 남는다 */
+  get over(): boolean { return this.ended && !this.leftToApp }
+  private leftToApp = false
+  /** 켜져 있다 — 켜기가 이것을 돌려준다(SDK:IMPL-PUB-API enable*) · 발행 전인 앱의 트랙 · SDK 가 장치를 잡지 않은 앱 소스는 아니다 */
+  get on(): boolean { return !this.ended && !this.stopping && !this.appHolds && this.device.track !== null && (this.st.ps !== 'IDLE' || this.st.mv || this.st.want) }
+
+  note(label: string, cause: string): void { this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, label, cause) }
 
   /** 판정대로 지금 소스의 enabled 를 둔다 */
   applyEnabled(): void {
-    if (this.blocked !== null) {
+    if (this.outBlock !== null) {
       if (this.track.enabled) { this.track.enabled = false; this.shut.add(this.track) }
     } else if (this.shut.delete(this.track)) this.track.enabled = true
   }
 
-  /** 판정을 다시 본다 — 단말에서 먼저 막고 · 내보내지 않는 카메라는 놓고 · 다시 내보내면 다시 잡고 · 서버에 알린 음소거를 맞춘다 */
+  /** 판정을 다시 본다 — 단말에서 먼저 막고 · 장치를 맞추고 · 서버에 알린 음소거를 맞춘다 */
   syncOut(cause: string): void {
     if (this.ended) return
-    const b = this.blocked
+    const b = this.outBlock
     if (b !== this.noted) { this.media.book.record('PUB', this.key, this.noted ?? 'open', b ?? 'open', 'SDK.out', cause); this.noted = b }
     this.applyEnabled()
-    if (b !== null) { if (this.published && this.releasesOnMute && this.power === 'live') this.release(b === 'muted' ? 'mute' : b) }
-    else if (this.released) void this.reopen(cause).catch((e: unknown) => this.media.log.warn('카메라 다시 잡기 실패 — 안 나가는 채로 남는다', { err: String(e) }))
+    this.device.check(cause)
     this.retells = 0
     this.tell()
   }
@@ -317,11 +311,11 @@ export class LocalCore {
   /** 막을 것만 막는다 — 발언 방을 옮기기 전(여는 것은 응답 뒤 · 연:RULE-PUB-HELD ①) */
   shutOut(cause: string): void { if (this.hold !== null) this.syncOut(cause) }
 
-  /** 서버 값이 바라는 값과 다르면 다시 알린다 — 바라는 값 = 내보내지 않는다(앱의 음소거 · 막음 · 놓은 카메라) · 못 알렸으면 다음 사건에 다시 ·
+  /** 서버 값이 바라는 값과 다르면 다시 알린다 — 바라는 값 = 내보내지 않는다(앱의 음소거 · 막음 · 못 쥔 카메라) · 못 알렸으면 다음 사건에 다시 ·
    *  일시 오류면 사건을 기다리지 않고 사다리 칸마다 최대 3회(retell) ·
    *  duplex 전환 응답을 기다리는 동안은 알리지 않는다(반이중이 되면 mute 가 없다 — 응답 뒤 settleDuplex 가 다시 본다) */
   private tell(): void {
-    const want = this.blocked !== null || this.released
+    const want = this.outBlock !== null || (this.owner === 'sdk' && this.device.power === 'released')
     if (this.ended || this.st.dset || this.st.half || !this.published || want === this.told) return
     this.tellMuted(want).catch((e: unknown) => {
       this.media.log.info('음소거 알림을 못 보냈다', { track: this.key, muted: want, err: String(e) })
@@ -355,9 +349,9 @@ export class LocalCore {
   }
 
   /** 풀기를 알린다 — 지면 다시 보내지 않고 던진다(SDK:RULE-API-SET-FAIL) · 음소거로 남으니 서버가 적용했을지 모르는 풀기를 음소거로 되돌려 알린다 */
-  private async tellOpen(n: number): Promise<void> {
+  private async tellOpen(mine: object): Promise<void> {
     try { await this.tellMuted(false) } catch (e) {
-      if (n === this.mutes) { this.retells = 0; this.tellAgain(e) }
+      if (this.unmute === mine) { this.retells = 0; this.tellAgain(e) }
       throw e
     }
   }
@@ -388,52 +382,51 @@ export class LocalCore {
     if (this.st.half && this.kind === 'audio') for (const f of this.media.floorsOn(this.sfuId)) if (f.st.cs === 'PERM') f.letGo('capture.taken')
   }
 
-  /** 되돌림이 다시 열 트랙인가 — 앱이 음소거해 둔 것 · 아직 멈춘 것은 쓸 데가 없다 */
-  get reopens(): boolean { return this.needsDevice && this.blockOf(false, this.hold) === null }
+  /** 되돌림이 다시 열 트랙인가 — 뺏긴 것 · 놓은 카메라 · 앱이 음소거해 둔 것 · 아직 멈춘 것은 쓸 데가 없다 */
+  get reopens(): boolean { return this.owner === 'sdk' && !this.ended && (this.capture !== 'active' || this.device.power === 'released') && !this.barred }
 
-  /** 장치를 다시 연다 — 못 열면 device 로 거절하고 뺏긴 채(또는 놓은 채)로 남는다 */
-  reopen(cause: string): Promise<void> {
-    if (this.reopening) return this.reopening
-    const run = this.locked(async () => {
-      if (!this.reopens) return
-      await this.adopt(await this.openDevice(), cause)
-      this.syncOut(cause)
-      if (this.st.half) this.armCold()
-    }).finally(() => { if (this.reopening === run) this.reopening = null })
-    this.reopening = run
-    return run
-  }
+  /** 되돌림 — 장치를 다시 연다 · 못 열면 device 로 거절하고 뺏긴 채(또는 놓은 채)로 남는다 */
+  reopen(cause: string): Promise<void> { return this.locked(async () => { if (this.reopens) await this.device.ready(cause) }) }
 
-  /** 켜기로 다시 연다 — 그 켜기에 준 것을 이 트랙의 것 위에 적고 그것으로 연다(SDK:RULE-SRC-SEIZED) */
+  /** 이미 켜진 것을 또 켰다 — 이번에 준 것을 이 트랙의 것 위에 적고 맞춘다 · 음소거는 그대로 · 바뀐 것이 없으면 장치를 건드리지 않는다(SDK:IMPL-PUB-API enable*) */
   async reenable(o: TrackOptions): Promise<void> {
     const { opts, ignored } = mergeOptions(this.opts, o)
     if (ignored.length) this.media.log.info('다시 켜기로 바꾸지 못하는 옵션은 무시한다', { track: this.key, ignored })
+    const asks = (): string => JSON.stringify(this.media.constraintsFor(this.kind, this.source, this.profile, this.opts, {}))
+    const before = asks()
     this.opts = opts
-    if (choiceIn(o)) { this.media.choiceFor(this.kind, o); this.choice = choose(this.choice, choiceIn(o)) }
-    await this.reopen('enable')
-    if (o.encoding) await this.locked(() => this.encodeNow())
+    const choice = choiceIn(o) ? choose(this.choice, choiceIn(o)) : this.choice
+    if (choiceIn(o)) this.media.choiceFor(this.kind, o)
+    const moved = !sameChoice(choice, this.choice)
+    if (moved) this.choice = choice
+    if (this.st.ps === 'STAGED') await settled(this)
+    await this.locked(async () => {
+      if (this.ended) throw closedFault()
+      if (moved || asks() !== before) await this.device.renew('choice')
+      if (this.owner === 'sdk' && this.capture !== 'active') await this.device.ready('enable'); else await this.device.settle('enable')
+      await this.encodeNow()
+    })
   }
 
-  /** 쥐고 있던 장치 — 그 뒤에 앱이 다시 골랐으면 없다 · cold 로 반납한 것은 없다 */
-  private get heldDevice(): string | undefined {
-    if (this.openedFor !== this.choice) return undefined
-    return this.resumeDevice ?? (this.power === 'live' ? this.track.getSettings?.().deviceId : undefined)
+  /** 주인이 연 장치 트랙을 소스로 — enabled 는 판정대로 · 게이트가 열려 있을 때만 sender 에 얹는다(같은 송신기 · 같은 SSRC) */
+  async seat(t: MediaStreamTrack, cause: string): Promise<void> {
+    this.watchTrack(t)
+    if (this.source === 'screen') {
+      const hint = this.opts.encoding?.contentHint ?? this.media.cfg.screenShare.contentHint
+      if (hint) t.contentHint = hint
+    }
+    // 뺏김이 풀리면 판정이 열린다 — 새 트랙이 이미 source 라 옛 트랙이 나가는 틈은 없다
+    this.applyEnabled()
+    this.setCapture('active', cause)
+    await this.mount().catch((e: unknown) => this.media.log.warn('replaceTrack 실패', { err: String(e) }))
+    this.syncOut(cause)
   }
 
-  /** 다시 열 때 잡을 것 — 앱이 고른 것 · 쥐고 있던 장치 · 기본값 순 */
-  private get wanted(): Choice { return this.pickOf(this.choice, this.heldDevice) }
-  private pickOf(choice: Choice, held: string | undefined): Choice { return openWith({ choice, held, base: this.media.baseOf(this.kind), present: (id) => this.media.present(this.kind, id) }) }
-
-  /** 장치 열기 — wanted 로 · 열렸어도 먹통이거나 남이 쥐고 있으면 뺏긴 것이다(device `DEVICE_IN_USE`) */
-  private async openDevice(): Promise<MediaStreamTrack> {
-    try {
-      const t = await this.acquireAgain(this.wanted)
-      if (!t.muted) return t
-      t.stop()
-      throw new Fault({ code: 0, name: 'DEVICE_IN_USE', category: 'device', permanent: false, details: { kind: this.kind } })
-    } catch (e) {
-      if (e instanceof Fault && e.name === 'DEVICE_IN_USE' && !this.ended) this.setCapture('taken', 'open_failed')
-      throw e
+  /** 지금 소스를 sender 에 — 게이트가 열려 있을 때만 · 얹는 사이 소스가 바뀌었으면 다시 얹는다 */
+  private async mount(): Promise<void> {
+    for (let t: MediaStreamTrack | null = null; this.gate && this.sender && t !== this.track;) {
+      t = this.track
+      await this.sender.replaceTrack(t)
     }
   }
 
@@ -447,8 +440,13 @@ export class LocalCore {
     this.lastFault = fault
     this.step(step, cause)
     this.lastFault = null
+    if (this.spent) this.finish(fault ? END_OF[fault.name] ?? 'publish_failed' : 'publish_failed')
+    this.device.check(cause)
     return true
   }
+
+  /** 켜 둘 뜻도 · 서버의 발행도 · 결과를 기다리는 호출도 없다 — 이 트랙은 끝났다(끄는 쪽이 스스로 끝내는 것 · 앱이 쥔 트랙은 빼고) */
+  private get spent(): boolean { return !this.ended && !this.stopping && !this.appHolds && !this.st.want && this.st.ps === 'IDLE' && this.waiter === null && this.media.tracks.has(this) }
 
   /** 한 걸음의 집행 — plan() 의 목록대로: 트랜시버 확보 → 동작(게이트 · inactive) → 이음매 → 이벤트 → 보낼 것(해체 순서 — 게이트 닫기가 remove 앞 · 보낼 것이 부르는 다음 걸음은 이 걸음 뒤) */
   private step(step: PUB.Step, cause: string): void {
@@ -502,16 +500,12 @@ export class LocalCore {
         if (f.code === 3008) f = negotiationFault('SSRC_COLLISION', f)
         this.releaseSlot()
         this.events.emit('publishFailed', f)
-        // 이미 켜져 있던 트랙(기다리는 발행이 없다)의 서버를 포기했다 — 끝낸다 · SDK 가 연 장치만 놓는다(SDK:IMPL-PUB-API 효과 표 app.publish_failed)
-        if (f.name === 'LINK_LOST' && !this.waiter) { this.finish('link_lost', 'own'); return }
-        // 갈 방이 없어졌다 — 이미 켜져 있던 트랙이면 app.stopped 와 같이 끝낸다
-        if (f.name === 'STATE_NO_SPEAKING_ROOM' && !this.waiter) { this.finish('no_speaking_room', 'own'); return }
         this.settle(f)
         return
       }
       // 권한 회수 — 게이트 닫기 → inactive 는 동작이 했다 · Source 를 멈춘다(핸들이 끝나 아무도 못 놓는다 — SDK:RULE-MOD-TEARDOWN 권한 회수 행)
       // 갈 방이 없다 — SDK 가 연 장치만 놓는다(연:RULE-AFF-NO-ROOM)
-      case 'ended': if (nowhere) { this.releaseSlot(); this.finish('no_speaking_room', 'own') } else this.finish('revoked', this.owner !== 'app' ? 'all' : 'none'); return
+      case 'ended': if (nowhere) this.releaseSlot(); this.finish(nowhere ? 'no_speaking_room' : 'revoked'); return
       case 'duplexApplied': this.duplexApplied(prev.half && !this.st.half); return
       case 'duplexFailed': {
         // 그 사이 발행이 끝났으면 closed · 아니면 실패 응답의 분류(SDK:IMPL-PUB-API 효과 표 app.duplex_failed)
@@ -562,8 +556,6 @@ export class LocalCore {
     const base = this.st.half || this.duplexBase === null ? null : this.media.pubRoom(this.duplexBase)
     if (base) this.route(base)
     this.syncOut('duplex')
-    if (this.st.half) this.armCold()
-    else this.coldTimer.stop()
     const sender = this.sender
     if (sender) void this.applyEncoding(sender)
     for (const f of this.media.floorsOn(this.sfuId)) {
@@ -584,12 +576,12 @@ export class LocalCore {
       const pid = this.st.req
       const rid = this.slot && link?.peer ? link.peer.ridFault(this.slot) : null
       if (rid) {
-        this.enter('pubRes', 'PUBLISH_TRACKS.local', [{ action: 'add', code: 1003, part: 'fail', pid }], negotiationFault('RID', rid))
+        this.enter('pubRes', 'PUBLISH_TRACKS.local', [{ action: 'add', code: 1003, part: 'fail', pid }, this.media.aff.nowhere, this.waiter !== null], negotiationFault('RID', rid))
         return
       }
       const info = this.slot && link?.peer ? link.peer.sendInfo(this.slot) : null
       if (!link || !info) {
-        this.enter('pubRes', 'PUBLISH_TRACKS.local', [{ action: 'add', code: 1003, part: 'fail', pid }], negotiationFault('NO_SDP'))
+        this.enter('pubRes', 'PUBLISH_TRACKS.local', [{ action: 'add', code: 1003, part: 'fail', pid }, this.media.aff.nowhere, this.waiter !== null], negotiationFault('NO_SDP'))
         return
       }
       const t: Record<string, unknown> = { ...info.track, duplex: tx.duplex ?? this.duplex, simulcast: this.simulcast }
@@ -637,7 +629,7 @@ export class LocalCore {
         if (mine) { if (id !== undefined) this.trackId = id; this.toldFresh() }
         else if (id !== undefined) this.toUndo = { trackId: id, sfuId: sent.sfuId, roomId: sent.roomId, ...(sent.joinId === undefined ? {} : { joinId: sent.joinId }) }
       }
-      this.enter('pubRes', `PUBLISH_TRACKS.${action}`, [{ action, code: 0, part: 'res', pid }])
+      this.enter('pubRes', `PUBLISH_TRACKS.${action}`, [{ action, code: 0, part: 'res', pid }, this.media.aff.nowhere, this.waiter !== null])
       this.toUndo = null
       if (action === 'add') this.syncOut('publish')
       return
@@ -647,7 +639,7 @@ export class LocalCore {
       const denied = (f.details ?? {})['denied']
       if (Array.isArray(denied)) this.media.denied(this.roomId, denied.map(String))
     }
-    this.enter('pubRes', `PUBLISH_TRACKS.${f.code}`, [{ action, code: f.code, part: 'fail', pid }], f)
+    this.enter('pubRes', `PUBLISH_TRACKS.${f.code}`, [{ action, code: f.code, part: 'fail', pid }, this.media.aff.nowhere, this.waiter !== null], f)
   }
 
   // ── Encoder — sender · 게이트 · 인코딩 값 ──────────────────────────────
@@ -697,10 +689,11 @@ export class LocalCore {
     if (!sender) { this.enter('attach', 'encoder', [false], negotiationFault('ATTACH')); return }
     try {
       await this.applyEncoding(sender)
-      if (!this.st.half) { await sender.replaceTrack(this.track); this.gate = true }
+      if (!this.st.half) { this.gate = true; await this.mount() }
       this.enter('attach', 'encoder', [true])
       if (!this.st.half) this.checkSilence()
     } catch (e) {
+      this.gate = false
       this.enter('attach', 'encoder', [false], negotiationFault('ATTACH', e))
     }
   }
@@ -758,7 +751,7 @@ export class LocalCore {
     this.media.book.record('PUB', this.key, 'closed', 'open', 'SDK.gate', 'mic.open')
     const on = (): void => {
       if (!this.gate) return
-      void sender.replaceTrack(this.track).catch((e) => this.media.log.warn('replaceTrack 실패', { err: String(e) }))
+      void this.mount().catch((e) => this.media.log.warn('replaceTrack 실패', { err: String(e) }))
       if (this.st.half) {
         for (const f of this.media.floorsOn(this.sfuId)) if (f.st.cs === 'PERM') f.rtpTx()
         this.checkSilence()
@@ -766,7 +759,7 @@ export class LocalCore {
     }
     // 못 연 뺏긴 마이크 — 보낼 소리가 없으니 발언권을 놓는다
     const failed = (): void => { if (this.capture !== 'active') this.yieldTalk() }
-    if (this.cold || this.regrabbing || this.stale || (this.st.half && this.capture !== 'active')) void this.warm('gate').then(on, failed)
+    if (this.kind === 'audio' && this.owner === 'sdk' && (!this.device.live || this.device.busy || (this.st.half && (this.device.dead || this.capture !== 'active')))) void this.device.ready('gate').then(on, failed)
     else on()
   }
 
@@ -791,23 +784,12 @@ export class LocalCore {
   /** FLR mic.open */
   floorOpen(): void {
     this.enter('floorOpen', 'mic.open', [])
-    this.coldTimer.stop()
     // 허가를 기다리는 사이 뺏긴 마이크 — 보낼 소리가 없으니 허가 처리가 끝난 뒤 놓는다
-    if (this.capture !== 'active' && !this.regrabbing) queueMicrotask(() => { if (this.capture !== 'active') this.yieldTalk() })
+    if (this.capture !== 'active' && !this.device.busy) queueMicrotask(() => { if (this.capture !== 'active') this.yieldTalk() })
   }
   /** FLR mic.close */
-  floorClose(): void { this.enter('floorClose', 'mic.close', []); this.armCold() }
+  floorClose(): void { this.enter('floorClose', 'mic.close', []) }
   private gateClosed: Promise<void> = Promise.resolve()
-  /** 발언권이 no_permission 으로 돌아왔다(거절 · 철회 · 놓음 끝) — 무발화 30초를 그때부터 다시 센다(SDK:RULE-FLR-MIC-POWER) */
-  floorIdle(): void { this.armCold() }
-  /** 그 서버의 화자 유무가 바뀌었다 — 생기면 시계를 멈추고 cold 면 데운다(까닭 speaker · micColdAfterMs 0 이면 데우지 않는다) · 없어지면 다시 센다(SDK:RULE-FLR-MIC-POWER 「남이 말해도 데운다」) */
-  floorSpeaker(on: boolean): void {
-    if (this.duplex !== 'half' || this.kind !== 'audio' || this.owner !== 'sdk' || this.ended) return
-    if (!on) { this.armCold(); return }
-    this.coldTimer.stop()
-    // 뺏긴 마이크 · 누름을 받을 방이 없는 서버면 데우지 않는다
-    if (this.cold && this.capture === 'active' && this.media.pressableOn(this.sfuId) && this.media.coldAfter > 0) void this.warm('speaker').catch((e: unknown) => this.media.log.warn('남의 말에 마이크 데우기 실패 — cold 그대로', { err: String(e) }))
-  }
   /** LINK pub.drop_server — 그 서버 연결이 닫혔다 · 협상 · 발행을 기다리던 발행은 closed 로 reject(SDK:IMPL-PUB-API 효과 표 app.publish_failed) */
   dropServer(): void { this.enter('dropServer', 'link', [this.waiter !== null], this.media.dropFault()); this.slot = null; this.gate = false }
   /** LINK pub.link_lost — 그 서버의 미디어를 포기했다(연:DEV-LINK-GIVE-UP) */
@@ -827,10 +809,10 @@ export class LocalCore {
   /** AFF pub.move_out — 서버를 건너는 발언 방 전환 ① · 읽는 값 here = 이 트랙의 서버가 떠나는 발행 방의 서버다 */
   moveOut(here: boolean): void { if (!this.ended) this.enter('moveOut', 'aff.move_out', [here]) }
 
-  /** AFF pub.move_in — 발행 방이 섰다 · ★넣기 전에 내린 트랙의 서버를 그 발행 방의 서버로 바꾼다(SDK:IMPL-PUB-API LocalTrack.server) */
+  /** AFF pub.move_in — 발행 방이 섰다 · ★넣기 전에 내린 트랙(옮기던 것 · 발언 방을 기다리던 것)의 서버를 그 발행 방의 서버로 바꾼다(SDK:IMPL-PUB-API LocalTrack.server) */
   moveIn(room: PubRoom | null): void {
     if (this.ended) return
-    if (this.st.mv && room) this.rebind(room)
+    if ((this.st.mv || (this.st.ps === 'IDLE' && this.st.want)) && room) this.rebind(room)
     const gone = this.linkGone
     this.enter('moveIn', 'aff.move_in', [gone], gone ? closedFault('LINK_LOST') : null)
   }
@@ -845,15 +827,16 @@ export class LocalCore {
     this.slot = null
     this.gate = false
     if (!this.allowedNow()) {
+      this.stopping = 'revoked'
       this.enter('off', 'permission', [])
       // 기다리던 앱 발행이 있었으면 그 비트로 거절한다(앱이 명시로 부른 것 — SDK:RULE-ROOM-PERMISSION-BITS)
       this.settle(stateFault('STATE_NO_PERMISSION', { denied: [bitOf(this.kind, this.source)] }))
-      this.finish('revoked', this.owner !== 'app' ? 'all' : 'none')
+      this.finish('revoked')
       return
     }
     const room = this.roomId === null ? null : this.media.pubRoom(this.roomId)
     if (room && room.sfuId !== this.sfuId) this.rebind(room)
-    this.enter('reregister', 'rebuild', [])
+    this.enter('reregister', 'rebuild', [this.media.aff.nowhere])
   }
 
   /** 개체 신원(서버 · 방)을 그 발행 방으로 — 옛 서버의 트랜시버는 놓는다 · 새 서버의 발행은 새 track_id(SDK:RULE-MOD-BINDING-VALUES) */
@@ -895,10 +878,9 @@ export class LocalCore {
       const gone = this.linkGone
       this.enter('on', 'app', [gone], gone ? closedFault('LINK_LOST') : null)
       this.applyEnabled()
-      try { await p } catch (e) { this.applyEnabled(); throw e }
-      if (this.owner === 'app') this.owner = 'sdk'
+      try { await p } catch (e) { this.applyEnabled(); throw e } finally { this.starting = false }
+      this.appHolds = false
       this.syncOut('publish')
-      if (duplex === 'half') this.armCold()
     })
   }
 
@@ -909,6 +891,7 @@ export class LocalCore {
 
   /** 끔 — 반이중이 허가 중이면 먼저 놓고 · 입구 off(게이트 닫기 → remove) → sender 에서 뗀다 → Source 정지(SDK:RULE-MOD-TEARDOWN track.stop · 트랜시버는 그대로) */
   stop(reason: EndReason = 'stopped'): Promise<void> {
+    this.stopping = reason
     return this.locked(async () => {
       if (this.ended) return
       if (this.duplex === 'half') for (const f of this.media.floorsOn(this.sfuId)) if (f.st.cs === 'PERM') await f.release()
@@ -917,7 +900,7 @@ export class LocalCore {
       if (sender) { try { await sender.replaceTrack(null) } catch { /* 닫혔다 */ } }
       this.gate = false
       this.releaseSlot()
-      this.finish(reason, 'all')
+      this.finish(reason)
     })
   }
 
@@ -928,8 +911,8 @@ export class LocalCore {
     return closedFault()
   }
 
-  /** 멈출 소스 — all = 지금 소스와 보관한 장치 트랙 · own = SDK 가 연 장치만(앱이 넣은 external 은 두고 그동안 보관한 장치 트랙은 놓는다) · none = 두기 */
-  private finish(reason: EndReason, stop: 'all' | 'own' | 'none'): void {
+  /** 끝낸다 — 장치는 주인이 놓는다 · 앱이 넣은 소스는 앱이 끈 것 · 권한 회수 · 장치 상실에만 멈춘다(keepApp = 세션이 끝났다 · SDK:IMPL-PUB-API 소유권) */
+  private finish(reason: EndReason, keepApp = !STOPS_APP.includes(reason)): void {
     if (this.ended) return
     this.ended = true
     // 끝난 트랙에 걸린 발행 · duplex 전환을 남기지 않는다(SDK:IMPL-ERR-TYPE 끝난 핸들 = closed)
@@ -937,10 +920,10 @@ export class LocalCore {
     this.settle(f)
     // 전환을 기다리던 호출은 끝난 핸들의 것이다 — 발행 실패의 이름(갈 방 없음)을 쓰지 않는다
     this.settleDuplex(f.category === 'closed' ? f : closedFault())
-    this.coldTimer.stop()
     this.retell.stop()
-    if (stop === 'all' || (stop === 'own' && this.owner !== 'external')) this.track.stop()
-    if (stop !== 'none') this.deviceTrack?.stop()
+    this.leftToApp = this.appHolds && reason === 'revoked'
+    if (!keepApp) this.app?.stop()
+    this.device.check(reason)
     // 멈춤이 닫은 앱의 트랙은 열어서 돌려준다
     if (this.blockOf(false, null) === null && this.shut.delete(this.track)) this.track.enabled = true
     this.media.unregister(this)
@@ -960,65 +943,39 @@ export class LocalCore {
     return this.locked(async () => {
       if (this.ended) throw closedFault()
       if (this.duplex === 'half') throw stateFault('STATE_HALF_DUPLEX_NO_MUTE')
-      if (m) this.muteNow(); else await this.unmute()
+      if (m) this.muteNow(); else await this.open()
     })
   }
 
   private muteNow(): void {
-    this.mutes++
+    this.unmute = null
     this.muted = true
-    this.unmuting?.stop()
     this.syncOut('app')
   }
 
-  /** 풀기 — 응답 뒤에 연다 · 다시 잡기가 실패하면 요청 없이 음소거로 남고 · 요청이 실패하면 잡은 트랙을 멈춘다 · 뺏긴 장치도 여기서 다시 연다(SDK:RULE-SRC-SEIZED) */
-  private async unmute(): Promise<void> {
-    const n = this.mutes
-    const wish = (): void => { this.muted = false; this.syncOut('app') }
-    // 이미 내보내지 않는 동안 — 앱의 뜻만 바꾼다(서버에는 이미 음소거다 · 되돌릴 때 다시 본다)
-    if (this.hold !== null) return wish()
-    let fresh: MediaStreamTrack | null = null
-    if (this.needsDevice) {
-      try { fresh = await this.openDevice() } catch (e) { if (n !== this.mutes) return; throw e }
-      // 여는 사이 다시 음소거했거나 멈췄다 — 늦게 열린 장치를 놓고 풀기를 보내지 않는다
-      if (n !== this.mutes || this.hold !== null) { fresh.stop(); if (n === this.mutes) wish(); return }
+  /** 풀기 — 응답 뒤에 연다 · 놓았거나 뺏긴 장치는 먼저 다시 연다(실패하면 요청 없이 음소거로 남는다 · SDK:RULE-SRC-CAMERA-MUTE · SDK:RULE-SRC-SEIZED) · 그 사이 음소거를 누르면 음소거로 남는다 */
+  private async open(): Promise<void> {
+    const mine = {}
+    // 음소거한 적이 없다 — 뺏긴 장치를 되찾는 부름이다(알리는 것은 되찾은 뒤의 판정이 한다)
+    const back = !this.muted && this.capture !== 'active'
+    this.unmute = mine
+    try {
+      if (this.hold === null && this.owner === 'sdk' && (this.capture !== 'active' || !this.device.live)) await this.device.ready('mute')
+      if (this.unmute !== mine) return
+      if (this.ended) throw closedFault()
+      // 이미 내보내지 않는 동안에는 앱의 뜻만 바꾼다(서버에는 이미 음소거다 · 되돌릴 때 다시 본다)
+      if (this.hold === null && !back) await this.tellOpen(mine)
+      if (this.unmute !== mine) return
+      this.muted = false
+      this.unmute = null
+      this.syncOut('app')
+    } catch (e) {
+      // 다시 음소거한 뒤에 진 장치 열기 — 풀기를 거둔 것이라 오류가 아니다
+      if (this.unmute !== mine && e instanceof Fault && e.category === 'device') return
+      throw e
+    } finally {
+      if (this.unmute === mine) { this.unmute = null; this.device.check('app') }
     }
-    this.unmuting = fresh
-    try { await this.tellOpen(n) } catch (e) { fresh?.stop(); throw e } finally { this.unmuting = null }
-    // 기다리는 사이 다시 음소거했다 — 늦은 응답이 열지 않는다(다시 알리기는 그 음소거가 했다)
-    if (n !== this.mutes) { fresh?.stop(); return }
-    this.muted = false
-    if (fresh) await this.adopt(fresh, 'mute')
-    this.syncOut('app')
-  }
-
-  /** 음소거가 캡처를 멈추는 트랙 — SDK 가 연 카메라만(앱이 준 트랙 · 마이크 · 화면은 enabled 만 — SDK:RULE-SRC-CAMERA-MUTE 대상 밖) */
-  private get releasesOnMute(): boolean { return this.kind === 'video' && this.source === 'camera' && this.owner === 'sdk' }
-
-  /** 카메라 놓기 — 다시 내보낼 때 명시 선택이 없으면 지금 장치를 먼저 잡는다 */
-  private release(cause: string): void {
-    this.resumeDevice = this.track.getSettings?.().deviceId
-    this.power = 'released'
-    this.track.stop()
-    this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.camera_off', cause)
-  }
-
-  /** 다시 연 장치 트랙을 source 로 — enabled 는 판정대로 · 게이트가 열려 있을 때만 sender 에 얹는다(같은 송신기 · 같은 SSRC) · 옛 트랙은 그 뒤에 멈춘다 */
-  private async adopt(t: MediaStreamTrack, cause: string): Promise<void> {
-    // 여는 동안 트랙이 끝났다(세션 끝 · 포기) — 장치를 남기지 않는다
-    if (this.ended) { t.stop(); return }
-    const old = this.track
-    this.track = t
-    this.power = 'live'
-    this.resumeDevice = undefined
-    this.watchTrack(t)
-    if (this.kind === 'video') this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.camera_on', cause)
-    // 뺏김이 풀리면 판정이 열린다 — 새 트랙이 이미 source 라 옛 트랙이 나가는 틈은 없다
-    this.applyEnabled()
-    this.setCapture('active', cause)
-    const sender = this.sender
-    if (sender && this.gate) await sender.replaceTrack(t)
-    old.stop()
   }
 
   /** duplex 전환 — 입구 setDuplex(TRACK_SET{duplex}) · 응답 뒤에만 바꾼다 · 재발행 · 재협상 없음(SDK:RULE-PUB-DUPLEX-SWITCH · 위 PUB.C.any.set_duplex) */
@@ -1053,162 +1010,32 @@ export class LocalCore {
 
   // ── Source — 장치 트랙 · 소유권 · 교체 ───────────────────────────────
 
-  /** 소스 교체 — Encoder.source 갱신 · 게이트가 열려 있을 때만 sender 에 얹는다(SSRC · 발행 · 발언권 보존) */
+  /** 소스 교체 — Encoder.source 갱신 · 게이트가 열려 있을 때만 sender 에 얹는다(SSRC · 발행 · 발언권 보존) · 자기 장치는 주인이 쥔 채 둔다 */
   replaceSource(t: MediaStreamTrack | null): Promise<void> {
     return this.locked(async () => {
       if (this.ended) throw closedFault()
-      let failed: { e: unknown } | null = null
-      if (t) {
-        if (this.owner === 'sdk' && !this.deviceTrack) this.deviceTrack = this.track
-        this.track = t
-        this.owner = 'external'
-        // 앱이 준 소스는 뺏김의 대상이 아니다(SDK:RULE-SRC-SEIZED 대상)
-        this.setCapture('active', 'source')
-      } else {
-        if (!this.deviceTrack) return
-        this.track = this.deviceTrack
-        this.deviceTrack = null
-        this.owner = 'sdk'
-        // 맡겨 둔 사이 앱이 장치를 다시 골랐다 — 그것을 잡아 얹는다 · 못 잡으면 보관하던 장치로 돌아가고 그 까닭으로 거절한다
-        if (this.openedFor !== this.choice) await this.swap(() => this.wanted).catch((e: unknown) => { failed = { e } })
-        // 맡겨 둔 사이 장치를 뺏겼다
-        if (this.power === 'live' && (this.track.readyState === 'ended' || this.track.muted === true)) this.seized('source')
-        // 놓은 카메라인데 그 사이 막음이 풀렸다 — 같은 장치를 다시 잡는다(SDK:RULE-SRC-CAMERA-MUTE)
-        this.applyEnabled()
-        if (this.released && this.blocked === null) { await this.adopt(await this.openDevice(), 'source'); this.syncOut('source'); return }
-      }
+      if (!t && (!this.app || !this.device.track)) return
+      this.app = t
+      // 앱이 준 소스는 뺏김의 대상이 아니다(SDK:RULE-SRC-SEIZED 대상) · 맡겨 둔 사이 장치를 뺏겼으면 돌아온 때 안다
+      if (t) this.setCapture('active', 'source')
+      else if (this.device.live && this.device.dead) this.seized('source')
+      this.applyEnabled()
+      // 맡겨 둔 사이 앱이 장치를 다시 골랐으면 그것을 연다 — 못 열면 쥐고 있던 장치로 돌아가고 그 까닭으로 거절한다
+      const failed = t || this.capture !== 'active' ? null : await this.device.settle('source').then(() => null, (e: unknown) => ({ e }))
       this.syncOut('source')
-      const sender = this.sender
-      if (sender && this.gate) await sender.replaceTrack(this.track)
-      if (failed) throw (failed as { e: unknown }).e
+      await this.mount()
+      if (failed) throw failed.e
     })
   }
 
-  /** 앱이 장치를 다시 골랐다(choice 는 부른 쪽이 적었다) — 그것으로 다시 연다 · 앱 소스를 내보내는 동안은 적어 둔 채 돌아올 때(replaceSource) 연다 */
-  reselect(): Promise<void> { return this.locked(() => this.swap(() => this.wanted)) }
+  /** 앱이 장치를 다시 골랐다(choice 는 부른 쪽이 적었다) — 그것으로 다시 연다 */
+  reselect(): Promise<void> { return this.locked(() => this.device.renew('choice')) }
 
   /** 장치 바뀜을 따라간다(자동) — to = 그 장치 · null = 자동 · 앱이 고른 것(choice)은 건드리지 않는다 · 방향은 앱이 정한 것으로 */
   follow(to: string | null): Promise<void> {
     const { deviceId: _d, ...facing } = this.choice
-    return this.locked(() => this.swap(() => this.pickOf(facing, to ?? undefined)))
-  }
-
-  /** 장치 전환 — sdk 소유만 · replaceTrack 이라 SSRC 보존 · 캡처를 멈춘 동안(cold · 놓은 카메라 · 뺏김)은 지금 열지 않는다(다음 데우기 · 풀기가 고른 것으로 잡는다) */
-  private async swap(pick: () => Choice): Promise<void> {
-    if (this.owner !== 'sdk' || this.ended) return
-    if (this.power === 'released') this.resumeDevice = undefined
-    if (!switchNow(this.power) || this.capture !== 'active') { this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.device_store', this.capture !== 'active' ? this.capture : this.power); return }
-    // 음소거 중에 앱 소스를 걷은 카메라 — 곧 놓는다
-    if (this.releasesOnMute && this.blocked !== null) return
-    const next = await this.acquireAgain(pick())
-    // 여는 사이 끝났거나 음소거 · 멈춤이 카메라를 놓았다 — 늦게 열린 장치를 쥐지 않는다(고른 값은 다시 열 때 쓴다)
-    if (this.ended || (this.power as Power) === 'released') { next.stop(); this.resumeDevice = undefined; return }
-    const old = this.track
-    this.track = next
-    this.watchTrack(next)
-    this.applyEnabled()
-    const sender = this.sender
-    if (sender && this.gate) await sender.replaceTrack(next)
-    old.stop()
-    this.syncOut('device')
-  }
-
-  private async acquireAgain(pick: Choice): Promise<MediaStreamTrack> {
-    const { choice } = this
-    const open = (): Promise<MediaStreamTrack> => capture({ kind: this.kind, screen: this.source === 'screen', deviceId: pick.deviceId, constraints: this.media.constraintsFor(this.kind, this.source, this.profile, this.opts, pick), timeoutMs: this.opts.timeoutMs ?? this.media.cfg.deviceAcquireTimeoutMs })
-    const t = this.kind === 'video' && this.source === 'camera' ? await this.media.openCamera(open) : await open()
-    if (this.kind === 'audio') this.media.micOpened('regrab')
-    this.openedFor = choice
-    return t
-  }
-
-  // ── 쥔 마이크 다시 잡기(SDK:RULE-SRC-MIC-REGRAB) — sdk 소유 반이중 마이크 · 캡처가 살아 있을 때 ─────────
-
-  /** 대기 중 쥔 마이크 — 산 채 소리를 잃을 수 있는 트랙 */
-  get holdsMic(): boolean { return this.kind === 'audio' && this.source === 'microphone' && this.owner === 'sdk' && this.duplex === 'half' && this.power === 'live' && this.capture === 'active' && !this.ended }
-
-  /** 쥔 트랙이 먹통이다 — 산 채 muted */
-  private get stale(): boolean { return this.holdsMic && this.track.muted === true && this.track.readyState === 'live' }
-
-  /**
-   * 다시 잡기 — 명시 선택 · 지금 트랙의 장치 순(사용자가 고른 마이크를 지킨다) · 새 트랙을 잡은 뒤 옛 트랙을 멈춘다 ·
-   * 게이트가 열려 있을 때만 sender 에 얹는다(송신기 · SSRC · 발행 · 발언권 그대로) · 실패하면 옛 트랙 그대로(로그) · 이미 진행 중이면 그것
-   */
-  regrab(why: 'camera' | 'muted'): Promise<void> {
-    if (this.regrabbing) return this.regrabbing
-    if (!this.holdsMic) return Promise.resolve()
-    const run = this.locked(async () => {
-      if (!this.holdsMic) return
-      const old = this.track
-      const next = await this.acquireAgain(this.wanted)
-      if (!this.holdsMic || this.track !== old) { next.stop(); return }
-      this.track = next
-      this.watchTrack(next)
-      this.applyEnabled()
-      this.media.book.record('PUB', this.key, this.st.ps, this.st.ps, 'SDK.mic_regrab', why)
-      const sender = this.sender
-      if (sender && this.gate) await sender.replaceTrack(next)
-      old.stop()
-    }).catch((e: unknown) => this.media.log.warn('쥔 마이크 다시 잡기 실패 — 옛 트랙 그대로', { why, err: String(e) }))
-      .finally(() => { if (this.regrabbing === run) this.regrabbing = null })
-    this.regrabbing = run
-    return run
-  }
-
-  // ── 마이크 전원(SDK:RULE-FLR-MIC-POWER) — sdk 소유 반이중 마이크만 ─────────
-
-  private armCold(): void {
-    if (this.duplex !== 'half' || this.kind !== 'audio' || this.owner !== 'sdk' || this.ended) return
-    const keep = this.media.keepWarmMs
-    this.coldWhy = keep === null ? 'idle' : 'keep_warm'
-    this.startCold(keep ?? this.media.coldAfter)
-  }
-
-  /** 시계 값이 바뀌었다(ptt.keepWarm) — 새 값으로 다시 건다 */
-  rearm(): void { this.armCold() }
-
-  /** Infinity(setTimeout 상한을 넘는 값)는 시계를 걸지 않는다 — 걸면 setTimeout 이 곧바로 쏜다 */
-  private startCold(ms: number): void {
-    if (!(ms <= TIMER_MAX_MS)) { this.coldTimer.stop(); return }
-    this.coldTimer.start(ms, () => this.goCold())
-  }
-
-  private goCold(): void {
-    if (this.st.ps === 'SENDING' || this.owner !== 'sdk' || this.ended || this.cold) return
-    // 누름 응답 · 줄 서기 중 · 그 서버에 화자가 있으면 곧 말한다 — 반납하면 허가 순간 재획득 360~640ms 로 첫 음절이 잘린다(SDK:RULE-FLR-MIC-POWER) · 여기서 다시 걸지 않는다: 시계는 발언권이 no_permission 으로 돌아올 때 floorIdle · 화자가 모두 없어질 때 floorSpeaker(false) 가 새로 켠다
-    if (this.media.floorsOn(this.sfuId).some((f) => f.wantsFloor || f.speaking)) return
-    this.power = 'cold'
-    this.track.stop()
-    this.media.book.record('PUB', this.key, 'hot_standby', 'cold', 'SDK.cold', this.coldWhy)
-    for (const f of this.media.floorsOn(this.sfuId)) f.surface()
-  }
-
-  /** 데우기 — cold 면 저장 제약으로 다시 획득 · source 만 보관(게이트가 열려 있을 때만 sender) · 걸린 시간과 잡힌 장치를 남긴다(진단) ·
-   *  산 트랙이면 진행 중인 다시 잡기를 기다리고 · 먹통(muted)이면 다시 잡는다(SDK:RULE-SRC-MIC-REGRAB — 그 밖에는 획득 0) */
-  warm(why: 'press' | 'gate' | 'speaker' = 'press'): Promise<void> {
-    // 뺏긴 마이크 — 누를 때마다 다시 열어 본다(누름이 곧 켜기 지시다 · 못 열면 그 누름이 device 로 끝난다 · SDK:RULE-SRC-SEIZED)
-    if (!this.cold && this.capture !== 'active') return this.reopen(why)
-    if (!this.cold) return this.regrabbing ?? (this.stale ? this.regrab('muted') : Promise.resolve())
-    // 데우는 중에 또 데우라는 걸음(누름 · 다른 방 화자 · 게이트)은 진행 중인 데우기 하나를 같이 기다린다 — 장치를 두 번 잡지 않는다(SDK:RULE-FLR-MIC-POWER 멱등)
-    if (this.warming) return this.warming
-    const t0 = wall()
-    const run = this.openDevice().then((t) => {
-      // 데우는 동안 트랙이 끝났다 — 잡은 마이크를 곧바로 놓는다
-      if (this.ended) { t.stop(); return }
-      this.track = t
-      this.power = 'live'
-      this.watchTrack(t)
-      this.applyEnabled()
-      this.setCapture('active', why)
-      const set = typeof t.getSettings === 'function' ? t.getSettings() : {}
-      this.lastWarm = { at: wall(), ms: wall() - t0, label: t.label, deviceId: set.deviceId ?? null }
-      this.media.book.record('PUB', this.key, 'cold', this.gate ? 'hot' : 'hot_standby', 'SDK.warm', why)
-      const sender = this.sender
-      if (sender && this.gate) void sender.replaceTrack(t)
-      this.armCold()
-    }).finally(() => { if (this.warming === run) this.warming = null })
-    this.warming = run
-    return run
+    const pick = openWith({ choice: facing, held: to ?? undefined, base: this.media.baseOf(this.kind), present: () => true })
+    return this.locked(() => this.device.renew('follow', pick))
   }
 
   /** 무음 감지 — 그 창 동안 media-source totalAudioEnergy 가 늘지 않았다(SDK:IMPL-PUB-API silence) · 앱 · 외부 소유는 대상 아님 */
@@ -1231,8 +1058,8 @@ export class LocalCore {
     this.slot = null
     this.settle(closedFault())
     this.settleDuplex(closedFault())
-    if (stopSource) this.finish('stopped', 'own')
-    else { this.st = PUB.initial(); this.coldTimer.stop(); this.retell.stop(); this.media.unregister(this); this.applyEnabled() }
+    if (stopSource) this.finish('stopped', true)
+    else { this.st = PUB.initial(); this.retell.stop(); this.media.unregister(this); this.applyEnabled() }
   }
 
   getStats(): Promise<RTCStatsReport> {
@@ -1240,6 +1067,11 @@ export class LocalCore {
     return s ? s.getStats() : Promise.resolve(new Map() as unknown as RTCStatsReport)
   }
 }
+
+/** 실패 이름마다 트랙이 끝난 까닭 — 없으면 publish_failed(SDK:IMPL-PUB-API 효과 표 app.publish_failed) */
+const END_OF: Readonly<Record<string, EndReason>> = { LINK_LOST: 'link_lost', STATE_NO_SPEAKING_ROOM: 'no_speaking_room' }
+/** 앱이 넣은 소스도 멈추는 끝(SDK:IMPL-PUB-API 소유권 · SDK:RULE-MOD-TEARDOWN) */
+const STOPS_APP: readonly EndReason[] = ['stopped', 'revoked', 'device_lost']
 
 /** 발행 중(STAGED)인 트랙의 끝 — published 에 resolve · publishFailed 에 reject · 끝나 버리면 closed */
 export function settled(t: LocalCore): Promise<void> {
