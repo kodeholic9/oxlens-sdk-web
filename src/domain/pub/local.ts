@@ -8,10 +8,9 @@ import * as Probe from '../../internal/probe.js'
 import { expired, REQ_EXPIRED } from '../../internal/ses/signaling.js'
 import { Emitter } from '../../platform/emitter.js'
 import { Fault, fromFailure, stateFault, closedFault, negotiationFault } from '../../platform/fault.js'
-import { Timer, sleep } from '../../platform/clock.js'
+import { sleep } from '../../platform/clock.js'
 import type { Layer } from '../defaults.js'
 import { DEFAULTS } from '../gen/sdk_defaults.js'
-import { LADDER } from '../gen/session_client.js'
 import type { LinkCore } from '../link/core.js'
 import type { MediaRegistry, PubRoom } from './registry.js'
 import { choiceIn, choose, mergeOptions, openWith, sameChoice, type Choice } from './choice.js'
@@ -91,12 +90,6 @@ export interface Standing { readonly trackId: string; readonly sfuId: string | n
 /** 보내고 응답을 기다리는 add — 늦은 응답은 이것으로 지목해 지운다(그 사이 트랙의 송신 자리 · 방이 바뀌어도) */
 export interface SentAdd { readonly mid: string; readonly sfuId: string | null; readonly roomId: string; readonly joinId?: string }
 
-/** 진 요청을 다시 보내는 칸 — 재접속 사다리의 둘째 ~ 넷째(연:RULE-ERR-CLIENT-FAIL-DEFAULT 4) */
-const WAITS = LADDER.waits.slice(1, 4)
-/** i 번 다시 보낸 요청이 e 로 졌다 — 다시 보낼 때까지 ms · null = 다시 보내지 않는다 */
-function retryWait(e: unknown, i: number): number | null {
-  return e instanceof Fault && e.code >= 2000 && !e.permanent ? WAITS[i] ?? null : null
-}
 const PRESET: Record<'telephone' | 'speech' | 'music', number> = { telephone: 12000, speech: 24000, music: 48000 }
 const H264_FMTP = 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f'
 
@@ -152,9 +145,6 @@ export class LocalCore {
   /** 서버가 아는 이 발행의 음소거 — 새로 선 발행 · duplex 전환 뒤는 false · 응답을 못 받았으면 모른다(null · 연:RULE-PUB-HELD) */
   private told: boolean | null = false
   private toldSeq = 0
-  /** 진 알림을 다시 알릴 시각 · 지금까지 다시 알린 수 */
-  private readonly retell: Timer
-  private retells = 0
   /** 답을 기다리는 음소거 풀기 — 음소거가 지우면 추월당한 것이다 */
   private unmute: object | null = null
   /** 마지막으로 적은 막음 — 전이 기록용 */
@@ -189,7 +179,6 @@ export class LocalCore {
     this.choice = choice
     this.simulcast = kind === 'video' && source === 'camera' && opts.simulcast === true
     this.device = new Device(this)
-    this.retell = new Timer(media.cfg.wakeDetectMs)
     if (app) this.watchTrack(app)
   }
 
@@ -304,22 +293,19 @@ export class LocalCore {
     if (b !== this.noted) { this.media.book.record('PUB', this.key, this.noted ?? 'open', b ?? 'open', 'SDK.out', cause); this.noted = b }
     this.applyEnabled()
     this.device.check(cause)
-    this.retells = 0
     this.tell()
   }
 
   /** 막을 것만 막는다 — 발언 방을 옮기기 전(여는 것은 응답 뒤 · 연:RULE-PUB-HELD ①) */
   shutOut(cause: string): void { if (this.hold !== null) this.syncOut(cause) }
 
-  /** 서버 값이 바라는 값과 다르면 다시 알린다 — 바라는 값 = 내보내지 않는다(앱의 음소거 · 막음 · 못 쥔 카메라) · 못 알렸으면 다음 사건에 다시 ·
-   *  일시 오류면 사건을 기다리지 않고 사다리 칸마다 최대 3회(retell) ·
+  /** 서버 값이 바라는 값과 다르면 다시 알린다 — 바라는 값 = 내보내지 않는다(앱의 음소거 · 막음 · 못 쥔 카메라) · 못 알렸으면 짧게 다시 보내지 않고 다음 사건에 다시(연:RULE-TRN-REQ-ABANDON) ·
    *  duplex 전환 응답을 기다리는 동안은 알리지 않는다(반이중이 되면 mute 가 없다 — 응답 뒤 settleDuplex 가 다시 본다) */
   private tell(): void {
     const want = this.outBlock !== null || (this.owner === 'sdk' && this.device.power === 'released')
     if (this.ended || this.st.dset || this.st.half || !this.published || want === this.told) return
     this.tellMuted(want).catch((e: unknown) => {
       this.media.log.info('음소거 알림을 못 보냈다', { track: this.key, muted: want, err: String(e) })
-      this.tellAgain(e)
     })
   }
 
@@ -329,35 +315,17 @@ export class LocalCore {
     if (!this.trackId || !this.roomId || !link) return
     const seq = ++this.toldSeq
     this.told = m
-    this.retell.stop()
     try {
       const r = await link.request('TRACK_SET', { room_id: this.roomId, ...this.media.joinIdIn(this.roomId), track_id: this.trackId, muted: m })
       if (!r.ok) throw fromFailure(r.body)
-      if (seq === this.toldSeq) this.retells = 0
     } catch (e) {
       if (seq === this.toldSeq) this.told = null
       throw e
     }
   }
 
-  /** 알림이 일시 오류로 졌다 — 서버가 처리했는지 모른다. 칸 뒤에 그때의 판정으로 다시 알린다 · 최대 3회 · 접속이 끊긴 것은 다시 붙을 때 알린다 */
-  private tellAgain(e: unknown): void {
-    const wait = retryWait(e, this.retells)
-    if (this.ended || this.told !== null || wait === null) return
-    this.retells++
-    this.retell.start(wait, () => this.tell())
-  }
-
-  /** 풀기를 알린다 — 지면 다시 보내지 않고 던진다(SDK:RULE-API-SET-FAIL) · 음소거로 남으니 서버가 적용했을지 모르는 풀기를 음소거로 되돌려 알린다 */
-  private async tellOpen(mine: object): Promise<void> {
-    try { await this.tellMuted(false) } catch (e) {
-      if (this.unmute === mine) { this.retells = 0; this.tellAgain(e) }
-      throw e
-    }
-  }
-
   /** 서버가 이 발행의 음소거를 false 로 두고 시작했다 — 새 발행 · duplex 전환 */
-  private toldFresh(): void { this.toldSeq++; this.told = false; this.retell.stop() }
+  private toldFresh(): void { this.toldSeq++; this.told = false }
 
   // ── 뺏김(SDK:RULE-SRC-SEIZED) — 켠 뜻은 남고 다시 나가는 것은 앱이 정한다 ─────
 
@@ -920,7 +888,6 @@ export class LocalCore {
     this.settle(f)
     // 전환을 기다리던 호출은 끝난 핸들의 것이다 — 발행 실패의 이름(갈 방 없음)을 쓰지 않는다
     this.settleDuplex(f.category === 'closed' ? f : closedFault())
-    this.retell.stop()
     this.leftToApp = this.appHolds && reason === 'revoked'
     if (!keepApp) this.app?.stop()
     this.device.check(reason)
@@ -953,7 +920,7 @@ export class LocalCore {
     this.syncOut('app')
   }
 
-  /** 풀기 — 응답 뒤에 연다 · 놓았거나 뺏긴 장치는 먼저 다시 연다(실패하면 요청 없이 음소거로 남는다 · SDK:RULE-SRC-CAMERA-MUTE · SDK:RULE-SRC-SEIZED) · 그 사이 음소거를 누르면 음소거로 남는다 */
+  /** 풀기 — 응답 뒤에 연다 · 지면 다시 보내지 않고 던진다(SDK:RULE-API-SET-FAIL) · 놓았거나 뺏긴 장치는 먼저 다시 연다(실패하면 요청 없이 음소거로 남는다 · SDK:RULE-SRC-CAMERA-MUTE · SDK:RULE-SRC-SEIZED) · 그 사이 음소거를 누르면 음소거로 남는다 */
   private async open(): Promise<void> {
     const mine = {}
     // 음소거한 적이 없다 — 뺏긴 장치를 되찾는 부름이다(알리는 것은 되찾은 뒤의 판정이 한다)
@@ -964,7 +931,7 @@ export class LocalCore {
       if (this.unmute !== mine) return
       if (this.ended) throw closedFault()
       // 이미 내보내지 않는 동안에는 앱의 뜻만 바꾼다(서버에는 이미 음소거다 · 되돌릴 때 다시 본다)
-      if (this.hold === null && !back) await this.tellOpen(mine)
+      if (this.hold === null && !back) await this.tellMuted(false)
       if (this.unmute !== mine) return
       this.muted = false
       this.unmute = null
@@ -1059,7 +1026,7 @@ export class LocalCore {
     this.settle(closedFault())
     this.settleDuplex(closedFault())
     if (stopSource) this.finish('stopped', true)
-    else { this.st = PUB.initial(); this.retell.stop(); this.media.unregister(this); this.applyEnabled() }
+    else { this.st = PUB.initial(); this.media.unregister(this); this.applyEnabled() }
   }
 
   getStats(): Promise<RTCStatsReport> {

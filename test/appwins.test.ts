@@ -503,7 +503,7 @@ test('K-sym-RULE-API-APP-WINS-4 · J1 — 대조군: 음소거하지 않은 마�
   }
 })
 
-test('K-sym-RULE-API-APP-WINS-4② · J1 — 막고 · 얹고 · 그다음 알린다 · 그 알림이 실패해도 음소거로 남고 다시 알린다', async () => {
+test('K-sym-RULE-API-APP-WINS-4② · J1 — 막고 · 얹고 · 그다음 알린다 · 그 알림이 실패해도 음소거로 남고 다음 사건에 다시 알린다', async () => {
   const x = await pubUp()
   const t = await mic(x)
   void t.setMuted(true); await tick(5); await ackSet(x)
@@ -514,7 +514,9 @@ test('K-sym-RULE-API-APP-WINS-4② · J1 — 막고 · 얹고 · 그다음 알�
   assert.deepEqual([seen, mutedSets(x).length], [[[false, 1]], 2], 'K-sym-RULE-API-APP-WINS-4② J1 — 얹을 때 이미 막혔고 알림은 그 뒤다')
   answerLast(x, Op.TRACK_SET, { code: 5002, name: 'SFU_ERROR', permanent: false }, false); await tick(5)
   assert.deepEqual([t.muted, dv(t).enabled], [true, false], 'K-sym-RULE-API-APP-WINS-4② J1 — 실패해도 음소거')
-  for (let i = 0; i < 400 && mutedSets(x).length < 3; i++) await tick(10)
+  await tick(500)
+  assert.equal(mutedSets(x).length, 2, '연:RULE-TRN-REQ-ABANDON — 짧게 다시 보내지 않는다')
+  void t.setMuted(true); await tick(5)
   assert.deepEqual([mutedSets(x), t.muted, dv(t).enabled], [[true, true, true], true, false], 'K-sym-RULE-API-APP-WINS-4② J1 — 다시 알린다')
 })
 
