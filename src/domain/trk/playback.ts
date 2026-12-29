@@ -70,6 +70,17 @@ export class Playback {
     this.mark(ok)
   }
 
+  /** 고른 출력이 뽑히면 기본으로 내리고 다시 꽂히면 그 장치로 되돌린다(SDK:RULE-SRC-DEVICES 명시) — 크로뮴은 다시 꽂혀도 기본에 머물고, 내려 두지 않은 요소는 같은 id 를 다시 걸어도 옮기지 않는다 · id 가 빈 칸인 목록(권한 없음)으로는 뽑혔다고 보지 않는다 */
+  follow(list: readonly MediaDeviceInfo[], d: { readonly added: readonly MediaDeviceInfo[]; readonly removed: readonly MediaDeviceInfo[] }): void {
+    const id = this.sink
+    if (!id || !canSetSink()) return
+    const has = (l: readonly MediaDeviceInfo[], want: string): boolean => l.some((x) => x.kind === 'audiooutput' && x.deviceId === want)
+    const to = has(d.added, id) ? id : has(d.removed, id) && !has(list, '') ? '' : null
+    if (to === null) return
+    this.log.info(to ? '고른 출력이 다시 꽂혔다 — 그 장치로' : '고른 출력이 뽑혔다 — 기본으로', { device: id.slice(0, 12) })
+    for (const el of this.els) void (el as HTMLAudioElement & { setSinkId(id: string): Promise<void> }).setSinkId(to).catch((e: unknown) => this.log.warn('출력 되돌리기 실패', { err: rejectName(e) }))
+  }
+
   async output(deviceId: string | null): Promise<void> {
     this.sink = deviceId
     if (!canSetSink()) { this.log.warn('setSinkId 가 없다 — audioOutput 은 동작하지 않는다'); return }

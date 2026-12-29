@@ -243,6 +243,51 @@ test('SD-EVENT-RECEIVING — 첫 디코딩 프레임(로컬 관측)에 receiving
   await r.c.close()
 })
 
+test('SDK:RULE-SRC-DEVICES 명시 · 출력 — 고른 스피커가 뽑히면 기본으로 · 다시 꽂히면 그 장치로 · 이웃: 고른 적 없음 · 다른 장치 꽂음 · 뽑힌 사이 다른 것을 고름 · 뽑힌 사이 붙은 소리 · 권한이 걷힌 목록 · setSinkId 없는 브라우저', async () => {
+  const g = globalThis as { HTMLMediaElement?: unknown }
+  const had = g.HTMLMediaElement
+  const run = async (pick: string | null, steps: (string | [string] | null)[], sinkable = true): Promise<string[]> => {
+    g.HTMLMediaElement = sinkable ? class { setSinkId(): void { /* 브라우저가 가진 것 */ } } : class { /* setSinkId 없음 */ }
+    const out = (...ids: string[]): MediaDeviceInfo[] => [dev('audioinput', 'mic-1'), ...ids.map((i) => dev('audiooutput', i))]
+    nav.devices = out('default', 'spk-1', 'spk-2')
+    const c = createClient({ base: 'https://hub.example', tokenProvider: async () => 'tok' })
+    await tick(5)
+    const log: string[] = []
+    const el = (name: string): HTMLAudioElement => ({ setSinkId: async (id: string) => { if (id && !nav.devices.some((d) => d.deviceId === id)) throw Object.assign(new Error('x'), { name: 'NotFoundError' }); log.push(`${name}:${id}`) }, pause: () => undefined, remove: () => undefined, isConnected: true }) as unknown as HTMLAudioElement
+    c.core.rooms.playback.add(el('a'))
+    if (pick) await c.media.audioOutput(pick)
+    for (const s of steps) {
+      if (s === null) c.core.rooms.playback.add(el('b'))
+      else if (Array.isArray(s)) await c.media.audioOutput(s[0])
+      else { nav.devices = s === '권한 없음' ? [dev('audioinput', ''), dev('audiooutput', '')] : out(...s.split(' ')); nav.fire() }
+      await tick(5)
+    }
+    await c.close()
+    nav.change.length = 0   // 가짜 navigator 는 떼기를 하지 않는다
+    return log
+  }
+  try {
+    const seen = {
+      '뽑았다 꽂음': await run('spk-2', ['default spk-1', 'default spk-1 spk-2']),
+      '고른 적 없음': await run(null, ['default spk-1', 'default spk-1 spk-2']),
+      '다른 장치 꽂음': await run('spk-2', ['default spk-1 spk-2 spk-3', 'default spk-1 spk-2']),
+      '뽑힌 사이 다른 것': await run('spk-2', ['default spk-1', ['spk-1'], 'default spk-1 spk-2']),
+      '뽑힌 사이 붙은 소리': await run('spk-2', ['default spk-1', null, 'default spk-1 spk-2']),
+      '권한이 걷힘': await run('spk-2', ['권한 없음']),
+      'setSinkId 없음': await run('spk-2', ['default spk-1', 'default spk-1 spk-2'], false),
+    }
+    assert.deepEqual(seen, {
+      '뽑았다 꽂음': ['a:spk-2', 'a:', 'a:spk-2'],
+      '고른 적 없음': [],
+      '다른 장치 꽂음': ['a:spk-2'],
+      '뽑힌 사이 다른 것': ['a:spk-2', 'a:', 'a:spk-1'],
+      '뽑힌 사이 붙은 소리': ['a:spk-2', 'a:', 'a:spk-2', 'b:spk-2'],
+      '권한이 걷힘': ['a:spk-2'],
+      'setSinkId 없음': [],
+    })
+  } finally { if (had === undefined) delete g.HTMLMediaElement; else g.HTMLMediaElement = had; nav.reset() }
+})
+
 test('SD-EVENT-AUDIO-PLAYBACK — autoplay 가 막히면 audioPlayback(false) · startAudio 로 풀리면 audioPlayback(true) · media.audio.playbackAllowed 가 같은 값', async () => {
   const c = createClient({ base: 'https://hub.example', tokenProvider: async () => 'tok' })
   const seen: boolean[] = []

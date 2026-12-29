@@ -617,6 +617,7 @@ export class MediaRegistry {
 
   /** 장치 바뀜의 처리 — 트랙마다 판정(followPlan) · 사유는 전이 기록에 · 그 뒤 change 한 번 */
   private async devicesChanged(list: MediaDeviceInfo[], diff: DeviceDiff, cause: WatchCause): Promise<void> {
+    this.rooms.playback.follow(list, diff)
     for (const t of [...this.tracks]) {
       if (t.owner !== 'sdk' || t.source === 'screen' || t.ended || !t.allowedNow()) continue
       const kind = inputOf(t.kind)
