@@ -3,9 +3,14 @@
 # SDK 를 바꾼 push 는 그 커밋의 3층 통과 기록(.archive/gate-live/latest.json)이 있어야 나간다(마스터 §시험 체계).
 top=$(git rev-parse --show-toplevel)
 rec="$top/.archive/gate-live/latest.json"
+refs=$(cat)
+check="$top/../../context/spec/tools/commit_check.py"
+# 보고하지 않은 시험 완화(Test-Change:) · 스스로 정한 것(Decided:)이 나가지 않게 한다
+if [ -f "$check" ]; then printf '%s\n' "$refs" | python3 -B "$check" --push || exit 1; fi
 zero=0000000000000000000000000000000000000000
 need=0
 while read lref lsha rref rsha; do
+  [ -n "$lsha" ] || continue
   [ "$lsha" = "$zero" ] && continue
   # ★annotated 태그는 태그 객체 SHA 로 온다 — 가리키는 커밋으로 푼다(oxlens-sfu 훅 20261025 와 같은 수리)
   lsha=$(git rev-parse "$lsha^{commit}" 2>/dev/null || echo "$lsha")
@@ -14,7 +19,9 @@ while read lref lsha rref rsha; do
   if [ "$rsha" = "$zero" ]; then range="$lsha^!"; else range="$rsha..$lsha"; fi
   # ★대조 대상은 push 하는 커밋이다(HEAD 가 아니다 — 앞 커밋까지만 올리는 push 도 있다 · 20261023)
   git diff --name-only $range -- src qa scripts package.json 2>/dev/null | grep -q . && need=1 && want="$want $(git rev-parse --short=12 $lsha)"
-done
+done <<EOF
+$refs
+EOF
 [ "$need" = 0 ] && exit 0
 python3 - "$rec" $want <<'PY'
 import json, sys
