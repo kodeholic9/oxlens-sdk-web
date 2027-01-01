@@ -408,7 +408,8 @@ export class FloorCore implements Presser {
     this.surface(extras)
     if (this.intentOwed) {
       this.intentOwed = false
-      if (this.held && this.input === 'hold') this.enter('intent', 'hold', [])
+      // 다른 방으로 옮기는 중이면 차례가 와도 받지 않는다 — 여기서 말을 시작하면 답이 오는 순간 끊긴다(SDK:RULE-FLR-ROOM-SWITCH)
+      if (this.held && this.input === 'hold' && !this.aff.moving && this.pressing.busy(this.room.id) === null) this.enter('intent', 'hold', [])
     }
   }
 

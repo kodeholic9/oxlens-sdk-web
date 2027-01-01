@@ -17,7 +17,7 @@ const STAYS: readonly Stay[] = ['none', 'regrab', 'select', 'register', 'transpo
 const IDS = ['r1', 'r2', 'r3', 'r4']
 const BUSY = 'STATE_SPEAKING_ROOM_BUSY'
 
-interface Case { readonly at: Stay; readonly far: readonly string[]; readonly pub: string | null; readonly half: boolean; readonly play: readonly string[] }
+interface Case { readonly at: Stay; readonly far: readonly string[]; readonly pub: string | null; readonly half: boolean; readonly toggle?: boolean; readonly busy?: string; readonly play: readonly string[] }
 
 /** 장치가 마이크를 늦게 내준다 — 부르면 그 뒤로 낸 것을 모두 내준다 */
 function slowMic(): () => void {
@@ -39,6 +39,7 @@ async function run(c: Case): Promise<string[]> {
   const on = (id: string): ServerConfig => c.far.includes(id) ? SB : SA
   const rooms: Record<string, Room> = { r1: c.far.includes('r1') ? await w.enter('r1', SA) : w.room }
   for (const id of IDS.slice(1)) rooms[id] = await w.enter(id, on(id))
+  if (c.toggle) for (const r of Object.values(rooms)) r.ptt.input = 'toggle'
   if (c.half) await w.ok(rooms['r1']!.ptt.enable())
   await w.ok(w.c.setSpeakingRoom(c.pub))
   const base = w.ws.requests(Op.AFFILIATION).length
@@ -48,13 +49,16 @@ async function run(c: Case): Promise<string[]> {
 
   // 서버의 답 — 발언 방의 요청이면 허가 · 아니면 거절(101) · 놓으면 거둔다
   const links = [...new Set(IDS.map(on))]
+  /** 진행 중인 방 · 앱이 옮기는 중인 갈 방 · 빼는 답을 기다리는 중 */
+  let cur: string | null = null
   for (const sc of links) {
     const link = linkOf(w.r, sc)
     const down = (m: C.Message): void => { setTimeout(() => link.fact({ t: 'dcData', data: Mbcp.wrap(C.encode(m)) }), 0) }
     Object.assign(link.peer as object, { sendDc: (b: Uint8Array) => {
       const m = C.decode(Mbcp.unwrap(b)!)!
       const room = C.readRequest(m).value.room as string
-      if (m.type === C.Type.REQUEST && w.speaking === room) down(C.buildGranted({ priority: 0, duration: 30, room }))
+      if (m.type === C.Type.REQUEST && w.speaking === room && room === c.busy) { down(C.buildQueueInfo({ info: { position: 2, priority: 0 }, room })); if (cur === room) cur = null }
+      else if (m.type === C.Type.REQUEST && w.speaking === room) down(C.buildGranted({ priority: 0, duration: 30, room }))
       else if (m.type === C.Type.REQUEST) { bad.add('발언 방이 아닌 방에서 청했다'); down(C.buildDeny({ cause: 101, room })) }
       else if (m.type === C.Type.RELEASE) down(C.buildIdle({ seq: 1, room }))
       return true
@@ -73,8 +77,6 @@ async function run(c: Case): Promise<string[]> {
   if (c.at === 'select') w.held.add(Op.AFFILIATION)
   if (c.at === 'register') w.held.add(Op.PUBLISH_TRACKS)
 
-  /** 진행 중인 방 · 앱이 옮기는 중인 갈 방 · 빼는 답을 기다리는 중 */
-  let cur: string | null = null
   let going: { id: string; w: { readonly out: string | null } } | null = null
   let leaving = false
   let moves = 0
@@ -122,6 +124,18 @@ async function run(c: Case): Promise<string[]> {
         judge('setSpeakingRoom', by, was, err)
         if (by === null) { moves++; if (cur === null && q.out === null) going = { id: to, w: q } }
       }
+    } else if (v === 'turn') {
+      // 기다리던 차례가 왔다 — 눌린 채면 말한다 · 옮기는 중이면 받지 않는다
+      const moving = going !== null || (cur !== null && cur !== id) || w.held.has(Op.AFFILIATION)
+      linkOf(w.r, on(id)).fact({ t: 'dcData', data: Mbcp.wrap(C.encode(C.buildGranted({ priority: 0, duration: 30, room: id }))) })
+      await tick()
+      if (moving && st(id).phase !== 'queued') bad.add(`옮기는 중인데 옛 방에서 말이 시작됐다(${st(id).phase})`)
+      if (st(id).phase === 'has_permission') cur = id
+    } else if (v === 'waiting') {
+      if (st(id).phase !== 'queued') bad.add(`판정 불가 — 줄 서지 않았다(${st(id).phase})`)
+      for (const x of IDS) if (x !== id && !st(x).canRequest) bad.add('기다리는 중인데 다른 방을 누를 수 없다고 한다')
+    } else if (v === 'moved') {
+      if (!idle(id) || st(id).lastEnd !== 'moved') bad.add(`옛 방의 끝이 ${st(id).phase} ${String(st(id).lastEnd)}`)
     } else if (v === 'leave') {
       await w.ok(r!.leave())
       if (cur === id) cur = null
@@ -138,6 +152,7 @@ async function run(c: Case): Promise<string[]> {
   await w.serve()
   stand()
   const settled = (): boolean => IDS.every((id) => idle(id) || st(id).phase === 'has_permission')
+  if (c.busy) { for (let i = 0; i < 3; i++) { await w.serve(); await when(settled, 150) } look(); await step(`moved ${c.busy}`) }
   for (let i = 0; i < 6 && (i < 1 || !settled()); i++) { await w.serve(); await when(settled, 150); look() }
 
   for (const id of IDS) {
@@ -150,7 +165,7 @@ async function run(c: Case): Promise<string[]> {
   // 놓으면 모든 방을 다시 누를 수 있고 말이 된다
   if (cur !== null) await step(`release ${cur}`)
   await when(() => IDS.every(idle), 150)
-  const inside = IDS.filter((id) => rooms[id]!.state === 'joined')
+  const inside = IDS.filter((id) => rooms[id]!.state === 'joined' && id !== c.busy)
   for (const id of inside) if (!st(id).canRequest) bad.add('놓은 뒤 누를 수 없다')
   const next = inside.at(-1)!
   await step(`press ${next}`)
@@ -195,13 +210,26 @@ export const MANY = [
 ]
 
 /** 걸음마다 시험 하나 — 파일 하나의 시한이 60초라 서버 짜임마다 파일을 나눈다 */
-export function table(name: string, far: readonly string[], plays: readonly (readonly string[])[]): void {
+export function table(name: string, far: readonly string[], plays: readonly (readonly string[])[], toggle = false): void {
   for (const at of STAYS) test(`SDK:RULE-FLR-ROOM-SWITCH — ${name} · 앞 누름이 머문 걸음 ${at} — 한 방의 발언이 진행 중이면 다른 방은 그 자리에서 거절되고 진행 중이던 방은 그대로 말한다`, async () => {
     const bad = new Map<string, string[]>()
     // 카메라는 발언 방이 있어야 켠다 — 다시 잡기는 발언 방이 있을 때만 본다
     for (const [pub, half] of at === 'regrab' ? [['r1', true], ['r2', true]] as const : [[null, false], ['r1', true], ['r2', true]] as const) for (const play of plays) {
-      for (const why of await run({ at, far, pub, half, play })) bad.set(why, [...(bad.get(why) ?? []), `발언 방 ${String(pub)} · 미리 발행 ${String(half)} · ${play.join(' → ')}`])
+      for (const why of await run({ at, far, pub, half, play, toggle })) bad.set(why, [...(bad.get(why) ?? []), `발언 방 ${String(pub)} · 미리 발행 ${String(half)} · ${play.join(' → ')}`])
     }
     assert.equal([...bad].map(([why, xs]) => `${why} = ${xs.length} · 예 ${xs.slice(0, 2).join(' | ')}`).join('\n'), '')
+  })
+}
+
+/** 차례를 기다리는 중에는 옮긴다 — 옛 방은 moved · 옮기는 사이(고르기의 답이 아직) 옛 방의 차례가 와도 거기서 말이 시작되지 않는다 */
+export function waiting(): void {
+  for (const far of [[], ['r2']]) for (const toggle of [false, true]) test(`SDK:RULE-FLR-ROOM-SWITCH — 차례를 기다리는 중에는 다른 방으로 옮긴다 · ${far.length ? '다른' : '같은'} 서버 · ${toggle ? '토글' : '누르고 말하기'}`, async () => {
+    const bad: string[] = []
+    for (const go of [['press r2'], ['set r2'], ['press r2', 'release r2']]) for (const late of [false, true]) {
+      const play = ['press r1', 'waiting r1', ...go, ...(late ? ['turn r1'] : [])]
+      const why = await run({ at: late ? 'select' : 'none', far, pub: 'r1', half: true, toggle, busy: 'r1', play })
+      if (why.length) bad.push(`${play.join(' → ')} · ${why.join(' · ')}`)
+    }
+    assert.equal(bad.join('\n'), '')
   })
 }
