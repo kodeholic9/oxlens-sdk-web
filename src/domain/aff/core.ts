@@ -7,6 +7,7 @@ import { Emitter } from '../../platform/emitter.js'
 import type { Logger } from '../../platform/log.js'
 import { Fault, fromFailure, closedFault, stateFault } from '../../platform/fault.js'
 import type { RoomTable } from '../room/table.js'
+import { BUSY } from '../flr/press.js'
 
 export interface AffEvents extends Record<string, unknown[]> {
   speakingRoom: [string | null]
@@ -34,6 +35,10 @@ export class AffCore {
   private waiter: Waiter | null = null
   /** 떠 있는 전환이 끝나기를 기다리는 setSpeakingRoom() 들 */
   private idlers: (() => void)[] = []
+  /** 앱이 부른 고르기 · 빼기의 번호 — 복구 중이면 마지막 것만 산다 */
+  private later = 0
+  /** 입장이 건 발언 방 고르기가 떠 있다 — 끝나면 부른다 */
+  private joining: (() => void) | null = null
   /** 지금 넣는 사건이 실어 온 실패 응답 — 위가 app.aff_failed 를 내면 이것으로 알린다 · 없으면 STATE_AFF_ABANDONED(SDK:IMPL-AFF-SPEAKING-ROOM 효과 표 — 사유는 입구로 정한다) */
   private carried: Fault | null = null
 
@@ -55,10 +60,36 @@ export class AffCore {
 
   // ── 앱 조작 ──────────────────────────────────────────────────────────
 
-  /** 발언 방 고르기 · 빼기 — 입구 select · deselect(SDK:IMPL-AFF-SPEAKING-ROOM) · 떠 있는 전환은 끝나기를 기다린다 */
+  /** 앱의 발언 방 고르기 · 빼기(SDK:IMPL-AFF-SPEAKING-ROOM) — 다른 방의 발언이 진행 중이면 그 자리에서 거절한다(SDK:RULE-FLR-ROOM-SWITCH) */
   async setSpeakingRoom(roomId: string | null): Promise<void> {
+    const turn = ++this.later
+    if (roomId === null) this.rooms.press.drop()
+    else this.free(roomId)
+    if (!this.rooms.active) {
+      // 복구 중 — 마지막 의도 하나만 붙은 뒤에 낸다(SDK:RULE-API-ASYNC 복구 중 입력)
+      await this.rooms.untilActive()
+      if (turn !== this.later) throw stateFault('STATE_AFF_ABANDONED')
+      if (roomId !== null) this.free(roomId)
+    }
+    if (roomId === null) return this.move(null)
+    const end = this.rooms.press.head(roomId)
+    try { await this.move(roomId) } finally { end() }
+  }
+
+  /** 다른 방의 발언이 진행 중이면 던진다 */
+  private free(roomId: string): void { const f = this.rooms.press.busy(roomId); if (f) throw f }
+
+  /** talk 입장 뒤의 고르기 — 입장은 그대로다 · 다른 방의 발언이 진행 중이라 못 고른 것도 speakingRoomFailed 로 안다(연:RULE-ROOM-JOIN-START 2) */
+  async afterJoin(roomId: string): Promise<void> {
+    await this.setSpeakingRoom(roomId).catch((e: unknown) => { if (e instanceof Fault && e.name === BUSY) this.events.emit('speakingRoomFailed', e) })
+  }
+
+  /** 입구 select · deselect — 떠 있는 전환은 끝나기를 기다린다 · wanted = 차례가 왔을 때 아직 필요한가(밀려난 누름은 보내지 않는다) */
+  async move(roomId: string | null, wanted: () => boolean = () => true): Promise<void> {
     await this.rooms.untilActive()
-    await this.idle()
+    // 함께 깨어난 것끼리도 하나씩 — 앞 것이 새 전환을 띄웠으면 다시 줄 선다(idle() 을 거치면 둘 다 비었다고 본다)
+    while (this.st.wait !== NONE) await new Promise<void>((r) => this.idlers.push(r))
+    if (!wanted()) return
     if (roomId !== null) {
       if (roomId === this.speakingRoom) return
       const room = this.rooms.get(roomId)
@@ -76,7 +107,9 @@ export class AffCore {
   /** select:true 로 들어가나 — 입구 joinSelect(talk 입장) · 4009 되풀이는 앞 입장이 건 기다림을 그대로 잇는다 */
   joinSelect(roomId: string, talk: boolean): boolean {
     if (this.st.wait === 'JOIN' && this.st.want === roomId) return true
-    return talk && this.enter('joinSelect', 'app', [roomId], true)
+    if (!talk || this.rooms.press.busy(roomId) !== null || !this.enter('joinSelect', 'app', [roomId], true)) return false
+    this.joining = this.rooms.press.head(roomId)
+    return true
   }
 
   /** 이음매 aff.leave — 듣던 방을 떠났다 */
@@ -136,6 +169,7 @@ export class AffCore {
 
   /** 전환이 끝났다 — 기다리던 setSpeakingRoom() resolve(실패는 효과가 먼저 reject 했다) · 뒤에 줄 선 전환을 깨운다 */
   private settle(): void {
+    this.joining?.(); this.joining = null
     const w = this.waiter; this.waiter = null
     w?.resolve()
     for (const r of this.idlers.splice(0)) r()

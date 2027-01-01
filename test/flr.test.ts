@@ -14,6 +14,7 @@ import { Timers } from '../src/internal/wire/floor_consts.js'
 import { Op, type TrackEntry, type MlineEntry, type ServerConfig } from '../src/internal/wire/ws.js'
 import { FloorCore, type PttState, type ArmingStage, type Extra } from '../src/domain/flr/core.js'
 import { Ptt, type PttState as ApiPttState, type Room } from '../src/index.js'
+import { Press } from '../src/domain/flr/press.js'
 import { Fault } from '../src/platform/fault.js'
 import type { Logger } from '../src/platform/log.js'
 import type { LinkCore } from '../src/domain/link/core.js'
@@ -93,9 +94,9 @@ function unit(o: { half?: boolean; tailMs?: number } = {}): U {
   }
   const aff = {
     speakingRoom: 'ch-3' as string | null, selects: [] as string[],
-    setSpeakingRoom: async (id: string) => { aff.selects.push(id); aff.speakingRoom = id },
+    move: async (id: string) => { aff.selects.push(id); aff.speakingRoom = id },
   }
-  const f = new FloorCore(room as never, media as never, aff as never, { wakeDetectMs: 1000, pttTailMs: o.tailMs ?? 0 }, LOG)
+  const f = new FloorCore(room as never, media as never, aff as never, { wakeDetectMs: 1000, pttTailMs: o.tailMs ?? 0 }, LOG, new Press(new Map()))
   const states: PttState[] = []
   const ev: Record<Extra | 'speaker', unknown[]> = { granted: [], denied: [], revoked: [], queued: [], released: [], speaker: [] }
   f.events.on('state', (s) => states.push(s))
@@ -858,8 +859,8 @@ test("SD-ENTRY-FLR-PUB-SELECT · SD-ENTRY-FLR-PUB-AWAY — 소속 응답에 새 
   const h2 = await enter(r, 'r2', { pub: 'r1' })
   wire(r); linkUp(r); halfReady(r)
   await pressRoom(r, 'r1')
-  dcIn(r, C.buildGranted({ priority: 0, duration: 30, room: 'r1' }))
-  assert.equal(h1.ptt.state.phase, 'has_permission')
+  dcIn(r, C.buildQueueInfo({ info: { position: 2, priority: 0 }, room: 'r1' }))
+  assert.equal(h1.ptt.state.phase, 'queued')
   const sel = spy.n('pubSelect')
   const away = spy.n('pubAway')
   const p = r.c.setSpeakingRoom('r2')
@@ -1026,6 +1027,7 @@ test('C-proc-RULE-FLR-PROC-PRESS① — 다른 서버 방 누름은 먼저 고�
   assert.deepEqual([halfOn('sfu-a'), halfOn('sfu-b')], [0, 1], 'C-proc-RULE-FLR-PROC-PRESS① — 반이중은 사용자당 하나(새 서버에 하나 · 옛 서버 0)')
   assert.deepEqual([msgs(pb.sent), h3.ptt.state.phase], [[C.Type.REQUEST], 'pending_request'], 'C-proc-RULE-FLR-PROC-PRESS② — 발행 응답 뒤 그 서버 DC 로 REQUEST 하나')
 
+  await h3.ptt.release()
   const back = r.c.setSpeakingRoom('r1')
   await affReply(r, ['r3'], null)
   answerRemove(r)
@@ -1272,7 +1274,7 @@ test('SD-API-PTT-PRESS②⑥ — 입장 직후(DC 전) press 는 reject 0 · arm
   await r.c.close()
 }))
 
-test('C-proc-RULE-FLR-PROC-PRESS② — 발언 방 아닌 방에서 press() 하면 옛 발언 방(pending Request)은 pub_select 응답 뒤에 has no permission · 타이머 0', () => spying(async () => {
+test('C-proc-RULE-FLR-PROC-PRESS② — 발언 방 아닌 방에서 press() 하면 옛 발언 방(놓는 중)은 pub_select 응답 뒤에 has no permission · 타이머 0', () => spying(async () => {
   const r = await up()
   const h1 = await enter(r, 'r1', { mode: 'talk', pub: 'r1' })
   const h2 = await enter(r, 'r2', { pub: 'r1' })
@@ -1281,11 +1283,14 @@ test('C-proc-RULE-FLR-PROC-PRESS② — 발언 방 아닌 방에서 press() 하�
   await pressRoom(r, 'r1')
   const held = FLR.armed(floorOf(r, 'r1').st)
   assert.deepEqual([floorOf(r, 'r1').st.cs, held.includes('T101')], ['PREQ', true], 'C-proc-RULE-FLR-PROC-PRESS③ — press 뒤 pending Request · T101 시작(옛 방 양성 대조)')
+  await h1.ptt.release()
+  const held2 = FLR.armed(floorOf(r, 'r1').st)
+  assert.deepEqual([h1.ptt.state.phase, held2.includes('T100')], ['pending_release', true], '판정 불가 — 놓는 중이 아니다')
   const st0 = h1.ptt.state.phase
   const sent0 = msgs(peer.sent).length
   await h2.ptt.press()
   await tick(20)
-  assert.deepEqual([h1.ptt.state.phase, FLR.armed(floorOf(r, 'r1').st), msgs(peer.sent).slice(sent0)], [st0, held, []], 'C-proc-RULE-FLR-PROC-PRESS② — 응답 전에는 옛 방 그대로 · REQUEST 0')
+  assert.deepEqual([h1.ptt.state.phase, FLR.armed(floorOf(r, 'r1').st), msgs(peer.sent).slice(sent0)], [st0, held2, []], 'C-proc-RULE-FLR-PROC-PRESS② — 응답 전에는 옛 방 그대로 · REQUEST 0')
   await affReply(r, ['r1', 'r2'], 'r2')
   await tick(80)
   assert.deepEqual([h1.ptt.state.phase, FLR.armed(floorOf(r, 'r1').st)], ['no_permission', []], 'C-proc-RULE-FLR-PROC-PRESS② — 응답 뒤 옛 방 has no permission · 타이머 정지')

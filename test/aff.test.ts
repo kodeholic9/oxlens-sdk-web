@@ -484,7 +484,7 @@ test('SD-API-CLIENT-SPEAKING-ROOM — pub_room 이 바뀔 때마다 speakingRoom
   await r.c.close()
 })
 
-test('SD-API-CLIENT-SET-SPEAKING-ROOM — 전환은 AFFILIATION 만(발언권 REQUEST 0) · 옛 방 has_permission 이면 클라 RELEASE 0(pub_select 가 대신) · 응답 뒤 그 방 no_permission · lastEnd moved', async () => {
+test('SD-API-CLIENT-SET-SPEAKING-ROOM — 전환은 AFFILIATION 만(발언권 REQUEST 0) · 옛 방이 말하는 중이면 그 자리에서 거절(요청 0 · 그 방 그대로) · 놓은 뒤면 클라 RELEASE 0(pub_select 가 대신) · 응답 뒤 그 방 no_permission · lastEnd moved', async () => {
   const r = await up()
   const h1 = await enter(r, 'r1', { mode: 'talk', pub: 'r1' })
   await enter(r, 'r2', { pub: 'r1' })
@@ -496,9 +496,13 @@ test('SD-API-CLIENT-SET-SPEAKING-ROOM — 전환은 AFFILIATION 만(발언권 RE
   floor.surface()
   assert.equal(h1.ptt.state.phase, 'has_permission')
   const before = r.ws.frames().filter((x) => x.kind === 'request').length
+  const no = await r.c.setSpeakingRoom('r2').catch((x: unknown) => x) as OxLensError
+  assert.deepEqual([no.category, no.name, no.details, h1.ptt.state.phase, affs(r)], ['state', 'STATE_SPEAKING_ROOM_BUSY', { room: 'r1' }, 'has_permission', 0], 'SD-API-CLIENT-SET-SPEAKING-ROOM② — 말하는 중이면 reject · 진행 중인 방을 알린다 · 요청 0')
+  injectFloor(floor, { cs: 'PREL', want: false })
+  floor.surface()
   const p = r.c.setSpeakingRoom('r2')
   await tick()
-  assert.equal(h1.ptt.state.phase, 'has_permission', 'SD-API-CLIENT-SET-SPEAKING-ROOM — SDK 가 먼저 release() 를 내지 않는다(응답 전 그대로)')
+  assert.equal(h1.ptt.state.phase, 'pending_release', 'SD-API-CLIENT-SET-SPEAKING-ROOM — SDK 가 먼저 release() 를 내지 않는다(응답 전 그대로)')
   const f = await affReply(r, res(['r1', 'r2'], 'r2'))
   await p
   assert.deepEqual(f.body, { pub_deselect: 'r1', pub_deselect_join_id: 'j-r1', pub_select: 'r2', pub_select_join_id: 'j-r2' }, 'SD-API-CLIENT-SET-SPEAKING-ROOM — 같은 서버면 소속 요청 하나')
@@ -532,21 +536,60 @@ test('C-proc-RULE-AFF-CHANGE-PROC③ — 옛 방에서 큐 대기(queued)였어�
   await r.c.close()
 })
 
-test('연:RULE-ROOM-JOIN-START 2 — select:true 입장이 떠 있는 동안의 setSpeakingRoom() 은 그 입장 응답을 기다렸다가 낸다(옛 결합은 받지 않는 사건으로 버리고 요청 없이 resolve 했다)', async () => {
+test('연:RULE-ROOM-JOIN-START 2 — select:true 입장이 떠 있는 동안의 setSpeakingRoom(null) 은 그 입장 응답을 기다렸다가 낸다 · 다른 방 고르기는 그 자리에서 거절한다(옛 결합은 받지 않는 사건으로 버리고 요청 없이 resolve 했다)', async () => {
   const r = await up()
   await enter(r, 'r1')
   const p = r.c.join('ra', { mode: 'talk' })
   await tick()
   assert.equal(r.core.rooms.aff.st.wait, 'JOIN')
   let done = false
-  const s = r.c.setSpeakingRoom('r1').then(() => { done = true })
+  const no = await r.c.setSpeakingRoom('r1').catch((x: unknown) => x) as OxLensError
+  assert.deepEqual([no.name, no.details], ['STATE_SPEAKING_ROOM_BUSY', { room: 'ra' }], 'ra 로 옮기는 중이다')
+  const s = r.c.setSpeakingRoom(null).then(() => { done = true })
   await tick()
   assert.deepEqual([affs(r), done], [0, false], '입장 응답 전에는 소속 요청 0 · 기다린다')
   r.ws.answer(joinFrame(r.ws, 'ra'), joinBody(r, 'ra', { pub: 'ra' }))
   await tick(); await drain(r)
   await p
-  const f = await affReply(r, res(['r1', 'ra'], 'r1'))
+  const f = await affReply(r, res(['r1', 'ra'], null))
   await s
-  assert.deepEqual([f.body, done, r.c.speakingRoom?.id], [{ pub_deselect: 'ra', pub_deselect_join_id: 'j-ra', pub_select: 'r1', pub_select_join_id: 'j-r1' }, true, 'r1'], '입장이 정한 발언 방에서 고른 방으로 옮긴다')
+  assert.deepEqual([f.body, done, r.c.speakingRoom], [{ pub_deselect: 'ra', pub_deselect_join_id: 'j-ra' }, true, null], '입장이 정한 발언 방을 뺀다')
+  await r.c.close()
+})
+
+test('SDK:RULE-FLR-ROOM-SWITCH — 발언이 진행 중일 때 talk 로 들어가면 입장은 되고 발언 방은 그대로 · speakingRoomFailed 로 안다(요청 0)', async () => {
+  const r = await up()
+  const h1 = await enter(r, 'r1', { mode: 'talk', pub: 'r1' })
+  const media = r.core.media as unknown as { hasHalfMic(): boolean }
+  media.hasHalfMic = () => true
+  injectFloor(h1.core.floor, { cs: 'PERM' })
+  h1.core.floor.surface()
+  const failed: unknown[] = []
+  r.c.on('speakingRoomFailed', (e) => failed.push([e.name, e.details]))
+  const h2 = await enter(r, 'r2', { mode: 'talk', pub: 'r1' })
+  assert.deepEqual([h2.state, r.c.speakingRoom?.id, h1.ptt.state.phase, affs(r), failed], ['joined', 'r1', 'has_permission', 0, [['STATE_SPEAKING_ROOM_BUSY', { room: 'r1' }]]])
+  await r.c.close()
+})
+
+test('SDK:RULE-API-ASYNC 복구 중 입력 — 끊긴 동안 부른 setSpeakingRoom() 은 마지막 하나만 붙은 뒤에 낸다 · 앞의 것은 STATE_AFF_ABANDONED', async () => {
+  const r = await up()
+  for (const id of ['r1', 'r2', 'r3']) await enter(r, id)
+  const core = r.core as unknown as { untilActive(): Promise<void>; ses: { cs: string } }
+  const real = core.untilActive
+  const was = core.ses.cs
+  core.ses.cs = 'RECONNECTING'
+  const gates: (() => void)[] = []
+  core.untilActive = () => new Promise<void>((f) => gates.push(f))
+  const a = r.c.setSpeakingRoom('r1').catch((x: unknown) => x)
+  const b = r.c.setSpeakingRoom('r2').catch((x: unknown) => x)
+  await tick()
+  assert.equal(affs(r), 0, '붙기 전에는 내지 않는다')
+  core.untilActive = real
+  core.ses.cs = was
+  for (const g of gates) g()
+  const e = await a as OxLensError
+  const f = await affReply(r, res(['r1', 'r2', 'r3'], 'r2'))
+  await b
+  assert.deepEqual([e.name, (f.body as { pub_select: string }).pub_select, affs(r)], ['STATE_AFF_ABANDONED', 'r2', 1])
   await r.c.close()
 })

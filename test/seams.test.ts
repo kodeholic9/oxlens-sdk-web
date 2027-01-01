@@ -2,6 +2,7 @@
 // SDK:IMPL-MOD-TABLE 영역 사이 이음매 — 위(생성 상태기)가 낸 이음매 효과가 손 결합에서 받는 영역의 입구에 닿는가.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { Press } from '../src/domain/flr/press.js'
 import * as ROOM from '../src/domain/gen/room_client.js'
 import * as FLR from '../src/domain/gen/floor_client.js'
 import { RoomCore } from '../src/domain/room/core.js'
@@ -15,7 +16,7 @@ function fakeCore(): Core {
     linkFor: () => undefined,
     log: { debug: () => undefined, warn: () => undefined, error: () => undefined },
     media: { hasHalfMic: () => false, halfMicCold: () => true, floorClose: () => undefined, floorOpen: () => undefined },
-    rooms: { playback: {}, aff: {} },
+    rooms: { playback: {}, aff: {}, press: new Press(new Map()) },
   } as unknown as Core
 }
 

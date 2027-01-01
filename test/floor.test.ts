@@ -4,6 +4,7 @@
 // 다른 모형 한계(연:ASM-FLR-HUMAN-SPEED · 연:ASM-FLR-STALE-GUARD · 연:ASM-FLR-T20-OVER-RTP · 연:ASM-FLR-TIMER-EMPTY)가 깨질 때 클라가 하는 일도 여기서 잰다(서버 쪽 결말은 oxlens-sfu tests/flr_limits.rs).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { Press } from '../src/domain/flr/press.js'
 import * as C from '../src/internal/wire/floor_codec.js'
 import * as Mbcp from '../src/internal/flr/mbcp.js'
 import * as FLR from '../src/domain/gen/floor_client.js'
@@ -32,7 +33,7 @@ function rig(): Rig {
     ses: { cs: 'ACTIVE' },
     log: { debug: () => undefined, warn: () => undefined, error: () => undefined },
     media: { hasHalfMic: () => true, halfMicCold: () => false, floorClose: () => undefined, floorClosed: () => Promise.resolve(), floorOpen: () => undefined, floorChanged: () => undefined },
-    rooms: { playback: {}, aff: {} },
+    rooms: { playback: {}, aff: {}, press: new Press(new Map()) },
   } as unknown as Core
   const room = new RoomCore(core, 'ch-3', {})
   const speakers: (string | null)[] = []

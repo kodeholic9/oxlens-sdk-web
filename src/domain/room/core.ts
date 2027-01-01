@@ -115,7 +115,7 @@ export class RoomCore {
   constructor(readonly core: Core, readonly id: string, opts: JoinOptions) {
     this.mode = opts.mode ?? 'listen'
     this.role = opts.role ?? 255
-    this.floor = new FloorCore(this, core.media, core.rooms.aff, core.cfg, core.log)
+    this.floor = new FloorCore(this, core.media, core.rooms.aff, core.cfg, core.log, core.rooms.press)
     this.trk = new RoomTracks(this, core.media, core.rooms.playback, core.cfg, core.log)
     this.retryTimer = new Timer(core.cfg.wakeDetectMs)
     this.settleTimer = new Timer(core.cfg.wakeDetectMs)

@@ -13,6 +13,7 @@ import type { RoomCore } from '../room/core.js'
 import type { MediaRegistry } from '../pub/registry.js'
 import type { AffCore } from '../aff/core.js'
 import { TalkTail, tailPlan, type TailDrop } from './tail.js'
+import type { Press, Presser } from './press.js'
 
 export type Phase = 'off' | 'no_permission' | 'pending_request' | 'has_permission' | 'pending_release' | 'queued'
 export type LastEnd = 'released' | 'revoked' | 'denied' | 't132_expired' | 'no_response' | 'moved' | 'left' | 'rebuilt' | 'arm_failed'
@@ -69,7 +70,7 @@ const ARM_POLL_MS = 50
  * 절차 · 보낼 것 · 타이머 · 효과는 위가 정한다 — 여기는 입구 표(어느 SDK 사건이 어느 입구를) · 효과 표(위 효과를 어느 표면으로) · 이음매 집행만.
  * 발언권은 세션 · 연결 · 트랙 영역을 부르지 않는다(may_use = AFF · PUB · ROOM) — DC 송신 · 연결 단계 · 슬롯 트랙 · 기록은 방이 내준다.
  */
-export class FloorCore {
+export class FloorCore implements Presser {
   st: FLR.Cl = FLR.initial()
   readonly events = new Emitter<FloorEvents>()
   priority = 0
@@ -80,7 +81,6 @@ export class FloorCore {
   /** 손 뗀 뒤 말끝(SDK:RULE-FLR-TALK-TAIL) — has_permission 동안만 산다 */
   private readonly tail: TalkTail
   private held = false
-  private arming = false
   private armingStage: ArmingStage | undefined
   private cancel = false
   /** 지금 arming 의 번호 — 복구 중이 되어 거절하면 올린다(떠 있던 단계가 돌아와도 이어 가지 않는다) */
@@ -108,7 +108,7 @@ export class FloorCore {
   private lastSpeaker: string | null | undefined
   private disposed = false
 
-  constructor(private readonly room: RoomCore, private readonly media: MediaRegistry, private readonly aff: AffCore, private readonly cfg: FlrSettings, private readonly log: Logger) {
+  constructor(private readonly room: RoomCore, private readonly media: MediaRegistry, private readonly aff: AffCore, private readonly cfg: FlrSettings, private readonly log: Logger, private readonly pressing: Press) {
     for (const t of ['T101', 'T100', 'T104', 'T132'] as const) this.timers.set(t, new Timer(cfg.wakeDetectMs))
     this.t9 = new Timer(cfg.wakeDetectMs)
     this.tail = new TalkTail(cfg.wakeDetectMs)
@@ -119,11 +119,14 @@ export class FloorCore {
     return PHASE[this.st.cs]
   }
 
+  /** 이 방의 누름이 준비 중이다 — 사용자에 하나라 Press 가 쥔다 */
+  private get arming(): boolean { return this.pressing.at === this }
+
   get acceptPending(): boolean { return this.st.cs === 'QUEUED' && this.st.sub === 'GRANTED' }
 
   get canRequest(): boolean {
     const p = this.phase
-    return this.room.st.rs === 'JOINED' && this.trusted && this.room.permission.floorRequest && (p === 'off' || p === 'no_permission') && !this.t9.armed && this.blocked() === null && !this.arming
+    return this.room.st.rs === 'JOINED' && this.trusted && this.room.permission.floorRequest && (p === 'off' || p === 'no_permission') && !this.t9.armed && this.blocked() === null && !this.arming && this.pressing.busy(this.room.id) === null
   }
 
   /** 발언권을 원하거나 쥔 중(no_permission 밖) — 마이크를 반납하지 않는다(SDK:RULE-FLR-MIC-POWER) */
@@ -162,6 +165,7 @@ export class FloorCore {
       this.events.emit('state', s)
     }
     for (const e of extras) this.events.emit(e, s)
+    this.pressing.changed()
   }
 
   // ── 버튼 계약(SDK:IMPL-FLR-BUTTON) ────────────────────────────────────
@@ -172,36 +176,57 @@ export class FloorCore {
     this.source = o.source ?? 'user'
     // 멈춘 동안의 누름은 그 자리에서 거절한다 — 되돌린 뒤에 넣지 않는다(SDK:RULE-API-SUSPEND)
     if (this.room.hold !== null) { this.refuse(stateFault('STATE_SUSPENDED')); return }
+    // 다른 방의 발언이 진행 중이면 그 자리에서 거절한다 — 진행 중이던 방은 그대로다(SDK:RULE-FLR-ROOM-SWITCH)
+    const busy = this.pressing.busy(this.room.id)
+    if (busy) { this.refuse(busy); return }
     this.held = true
     if (this.acceptPending && this.input === 'toggle') { this.enter('intent', 'press', []); return }
     // 말끝 중 다시 누름 — 놓지 않고 말을 잇는다(발언권을 쥔 채다 · 위 입구에 넣지 않는다)
-    if (this.tail.pending) { this.dropTail('press'); return }
+    if (this.tail.pending) { this.dropTail('press'); this.pressing.changed(); return }
     // arming 중 다시 누름 — 앞의 release 가 건 취소를 되살린다(버튼은 눌려 있다 · 연:RULE-FLR-PROC-PRESS)
-    if (this.arming) { this.cancel = false; return }
+    if (this.arming) { this.cancel = false; this.pressing.changed(); return }
     if (this.st.cs !== 'NOPERM') { this.enter('press', 'press', [this.priority]); return }
     const no = this.blocked()
     if (no) { this.refuse(no); return }
-    this.arming = true
     this.cancel = false
     this.lastError = undefined
+    const run = ++this.armSeq
+    this.pressing.take(this)
     this.surface()
-    void this.arm(++this.armSeq)
+    void this.arm(run)
   }
+
+  /** 이 방의 발언이 진행 중이다 — 준비 · 요청 · 말하는 중. 차례 대기와 놓은 뒤(말끝 · 반환 · 취소한 준비)는 아니다(SDK:RULE-FLR-ROOM-SWITCH) */
+  get engaged(): boolean { return !this.disposed && ((this.arming && !this.cancel) || this.st.cs === 'PREQ' || (this.st.cs === 'PERM' && !this.tail.pending)) }
+
+  /** 발언 방이 이 방을 떠난다 — 준비를 그 자리에서 끝낸다(오류가 아니다 · 손을 뗀 뒤 다른 방을 눌렀으면 취소 · 앱이 발언 방을 뺐으면 옮김) */
+  overtaken(): void {
+    this.log.debug('발언 방이 떠나 누름의 준비를 끝낸다', { room: this.room.id, stage: this.armingStage ?? null })
+    if (!this.stopIfCancelled(this.armSeq)) this.stop('moved')
+  }
+
+  /** 발언 방을 골라야 한다 — 이 방이 발언 방이 아니거나 · 전환이 떠 있어 그 답이 발언 방을 바꾼다 */
+  private get away(): boolean { return this.aff.speakingRoom !== this.room.id || this.aff.moving }
 
   /** 복구 중이라 지금 할 수 없는 누름인가 — 발언 방이 이 방이고 마이크가 이미 발행돼 있으면 WS 없이도 된다(발언권은 DC 로 간다) */
   private blocked(): Fault | null {
-    return this.room.floorBlocked(this.aff.speakingRoom !== this.room.id || !this.media.halfMicReady(this.room.sfuId))
+    return this.room.floorBlocked(this.away || !this.media.halfMicReady(this.room.sfuId))
   }
 
   /** 누름을 그 자리에서 거절한다 — 기억했다가 복구 뒤에 넣지 않는다(SDK:RULE-API-ASYNC 복구 중 입력) */
   private refuse(f: Fault): void {
+    this.lastError = f
+    this.stop('arm_failed')
+  }
+
+  /** 누름의 준비를 끝낸다 — 떠 있던 단계가 돌아와도 이어 가지 않는다 */
+  private stop(end: LastEnd, extras: readonly Extra[] = []): void {
     this.armSeq++
-    this.arming = false
+    this.pressing.end(this)
     this.armingStage = undefined
     this.cancel = false
-    this.lastEnd = 'arm_failed'
-    this.lastError = f
-    this.surface()
+    this.lastEnd = end
+    this.surface(extras)
   }
 
   /** 멈춤이 바뀌었다 — 멈췄으면 쥔 것 · 기다리던 것 · 밟던 누름을 말끝 없이 놓는다 · 풀렸으면 누름의 가부만 다시 낸다(발언권은 다시 잡지 않는다 · SDK:RULE-API-SUSPEND) */
@@ -224,7 +249,7 @@ export class FloorCore {
   private async arm(run: number): Promise<void> {
     try {
       this.stage('select')
-      if (this.aff.speakingRoom !== this.room.id) await this.aff.setSpeakingRoom(this.room.id)
+      if (this.away) await this.aff.move(this.room.id, () => run === this.armSeq)
       if (this.stopIfCancelled(run)) return
       this.stage('register')
       await this.media.ensureHalfMic(this.room.id)
@@ -239,7 +264,7 @@ export class FloorCore {
       }
       await this.media.warmHalf(this.room.sfuId)
       if (this.stopIfCancelled(run)) return
-      this.arming = false
+      this.pressing.end(this)
       this.armingStage = undefined
       this.enter('press', 'press', [this.priority])
     } catch (e) {
@@ -257,19 +282,14 @@ export class FloorCore {
   private stopIfCancelled(run: number): boolean {
     if (run !== this.armSeq) return true
     if (!this.cancel) return false
-    this.armSeq++
-    this.arming = false
-    this.armingStage = undefined
-    this.cancel = false
-    this.lastEnd = 'released'
-    this.surface(['released'])
+    this.stop('released', ['released'])
     return true
   }
 
   /** 발언 끝 · 대기 철회 · 허가 전에 뗌 — 입구에 닿으면 resolve(확인은 state) */
   async release(): Promise<void> {
     this.held = false
-    if (this.arming) { this.cancel = true; return }
+    if (this.arming) { this.cancel = true; this.pressing.changed(); return }
     // ★쥔 채 뗐으면 말끝을 보낸 뒤 놓는다 — 그동안 has_permission · 게이트 열림(SDK:RULE-FLR-TALK-TAIL)
     const plan = tailPlan(this.st.cs, this.cfg.pttTailMs)
     if (plan.why === 'on' || this.tail.pending) {
@@ -277,7 +297,10 @@ export class FloorCore {
         this.room.record('FLR', this.room.id, this.st.cs, this.st.cs, 'SDK.tail', 'release')
         this.log.debug('손 뗌 — 말끝을 보낸 뒤 놓는다', { room: this.room.id, ms: plan.ms })
       }
-      await this.tail.hold(plan.ms, () => this.enter('release', 'release', [], { quiet: true, end: 'released' }))
+      const done = this.tail.hold(plan.ms, () => this.enter('release', 'release', [], { quiet: true, end: 'released' }))
+      // 놓은 뒤다 — 말끝이 나가는 동안에도 다른 방을 누를 수 있다
+      this.pressing.changed()
+      await done
       return
     }
     this.enter('release', 'release', [], { quiet: true, end: 'released' })
@@ -299,7 +322,11 @@ export class FloorCore {
   /** 내 반이중 트랙이 전이중이 됐다 — 서버는 쥔 발언권을 통지 없이 거둔다(연:FLR.S.ws.half_away · 화자에게 따로 알리지 않는다) ·
    *  위는 발행 → 발언권 이음매를 두지 않는다(연:DEV-FLR-RECVONLY-TRIGGER) — SDK 가 말끝 없이 입구 release 를 넣어 스스로 내린다 · 요청 중 · 줄 선 것도 같이(그 사이 난 허가가 응답 뒤에 닿을 수 있다 · SDK:RULE-PUB-DUPLEX-SWITCH 발언권 행) */
   halfAway(): void { this.enter('release', 'pub.half_away', [], { quiet: true, end: this.holding('released') }) }
-  leave(): void { this.enter('leave', 'room', [], { end: this.holding('left') }) }
+  leave(): void {
+    // 나간 방이 사용자에 하나인 누름의 준비를 쥐고 있지 않는다
+    if (this.arming && !this.stopIfCancelled(this.armSeq)) this.stop('left')
+    this.enter('leave', 'room', [], { end: this.holding('left') })
+  }
   join(): void { this.enter('join', 'room', []) }
   down(): void { this.enter('down', 'rebuild', [], { end: this.holding('rebuilt') }) }
   dcDown(): void { this.enter('dcDown', 'link', []) }
@@ -455,6 +482,7 @@ export class FloorCore {
 
   dispose(): void {
     this.disposed = true
+    this.pressing.end(this)
     this.dropTail('disposed')
     for (const t of this.timers.values()) t.stop()
     this.t9.stop()

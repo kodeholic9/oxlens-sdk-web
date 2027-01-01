@@ -5,6 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { FakeWS, tick, type Frame } from './_ws.js'
+import { Press } from '../src/domain/flr/press.js'
 import { decodeFrame, encodeFrame } from '../src/internal/ses/signaling.js'
 import { BIND_OK, SA, SB, up, linkOf, drain, joinBody, joinFrame, leaveFrame, FAIL, enter, vers, note, httpMock, getRoom, mem, type Rig, type JB } from './_rig.js'
 import * as ROOM from '../src/domain/gen/room_client.js'
@@ -34,7 +35,7 @@ function fake(): { core: Core; sent: { op: string; body: unknown }[] } {
     linkFor: () => ({ sdpArev: 7, flushPendingTable: () => undefined }),
     log: { debug: () => undefined, warn: () => undefined, error: () => undefined },
     media: { hasHalfMic: () => false, halfMicCold: () => true, ownsTrack: () => false },
-    rooms: { playback: {} },
+    rooms: { playback: {}, press: new Press(new Map()) },
     sig: { request: (op: string, body: unknown) => { sent.push({ op, body }); return new Promise(() => undefined) } },
   } as unknown as Core
   return { core, sent }
@@ -77,7 +78,7 @@ test('연:DEV-ROOM-HIDDEN-SELF-PSTATE — version 없는 내 PARTICIPANT_STATE �
 /** 방을 내리거나 트랙을 붙이는 길이 지나는 곳만 더한 가짜(소속 · 연결 없음) */
 function fakeWide(): { core: Core; sent: { op: string; body: unknown }[] } {
   const f = fake()
-  Object.assign(f.core, { rooms: Object.assign(new Map(), { aff: { left: () => undefined, implicit: () => undefined, joinFailed: () => undefined, joinSelect: () => false }, drop: () => undefined }), roomsOn: () => [], linkFor: () => undefined })
+  Object.assign(f.core, { rooms: Object.assign(new Map(), { aff: { left: () => undefined, implicit: () => undefined, joinFailed: () => undefined, joinSelect: () => false }, press: new Press(new Map()), drop: () => undefined }), roomsOn: () => [], linkFor: () => undefined })
   return f
 }
 

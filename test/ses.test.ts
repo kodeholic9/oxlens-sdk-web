@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { decodeFrame, encodeFrame } from '../src/internal/ses/signaling.js'
 import { Op } from '../src/internal/wire/ws.js'
 import { createClient, OxLensError, type OxLensClient, type ClientOptions, type SessionInfo, type LinkInfo } from '../src/index.js'
+import { Press } from '../src/domain/flr/press.js'
 import * as SES from '../src/domain/gen/session_client.js'
 import * as SB from '../src/domain/gen/session_binding.js'
 import * as ROOM from '../src/domain/gen/room_client.js'
@@ -820,7 +821,7 @@ test('K-sym-IMPL-SES-EVENTS-1 — 재구축 중 press 는 그 자리에서 거�
   const core = {
     cfg: { wakeDetectMs: 1000 },
     ses: { cs: 'ACTIVE' },
-    rooms: { aff: { speakingRoom: 'ch-1' }, playback: {} },
+    rooms: { aff: { speakingRoom: 'ch-1' }, playback: {}, press: new Press(new Map()) },
     record: () => undefined,
     impossible: () => undefined,
     linkFor: () => link,

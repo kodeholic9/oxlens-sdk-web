@@ -7,6 +7,7 @@ import * as ROOM from '../gen/room_client.js'
 import type { Reply } from '../../internal/ses/signaling.js'
 import { RoomCore, type JoinOptions } from './core.js'
 import { AffCore } from '../aff/core.js'
+import { Press } from '../flr/press.js'
 import { Playback } from '../trk/playback.js'
 import { closedFault, stateFault } from '../../platform/fault.js'
 import { Restores } from './hold.js'
@@ -15,6 +16,8 @@ import type { MediaRegistry } from '../pub/registry.js'
 /** 클라이언트 객체 하나의 방 목록 — 소속(발언 방)은 방 목록 위에 하나다 */
 export class RoomTable extends Map<string, RoomCore> {
   readonly aff: AffCore
+  /** 지금 발언이 진행 중인 방 — 사용자에 하나(SDK:RULE-FLR-ROOM-SWITCH) */
+  readonly press = new Press(this)
   /** 받는 오디오 재생 — 방 전부가 한 재생을 쓴다(SDK:IMPL-SRC-BLOCKS Playback = rooms · RemoteTrack) */
   readonly playback: Playback
   /** 전체 멈춤 — 방마다의 것은 RoomCore 가 든다(SDK:RULE-API-SUSPEND) */
@@ -38,7 +41,7 @@ export class RoomTable extends Map<string, RoomCore> {
     this.set(roomId, room)
     const joined = await room.start()
     // select:false 로 들어간 talk 입장 — 입장 뒤 소속 전환으로 옮긴다 · 전환이 실패해도 입장은 그대로(speakingRoomFailed 로 안다 · 연:RULE-ROOM-JOIN-START 2)
-    if (joined.mode === 'talk' && !joined.joinSel && this.aff.speakingRoom !== roomId) await this.aff.setSpeakingRoom(roomId).catch(() => undefined)
+    if (joined.mode === 'talk' && !joined.joinSel && this.aff.speakingRoom !== roomId) await this.aff.afterJoin(roomId)
     return joined
   }
 
@@ -114,6 +117,8 @@ export class RoomTable extends Map<string, RoomCore> {
   // ── 소속(AFF)이 방 목록을 지나 쓰는 것 — 소속은 세션 영역을 부르지 않는다(may_use) ─────
 
   untilActive(): Promise<void> { return this.core.untilActive() }
+  /** 세션이 붙어 있다 */
+  get active(): boolean { return this.core.ses.cs === 'ACTIVE' }
 
   /** 발행 무리 — 소속 이음매 pub.move_out · pub.move_in 이 닿는 곳(AFF → PUB) */
   get media(): MediaRegistry { return this.core.media }
